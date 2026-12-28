@@ -334,10 +334,16 @@ impl MasonryLayout {
     pub fn next_append_column(&self) -> usize {
         let mut best = 0;
         let mut best_h = self.col_heights[0];
-        for c in 1..self.effective_columns {
-            if self.col_heights[c] < best_h {
+        for (c, &h) in self
+            .col_heights
+            .iter()
+            .enumerate()
+            .take(self.effective_columns)
+            .skip(1)
+        {
+            if h < best_h {
                 best = c;
-                best_h = self.col_heights[c];
+                best_h = h;
             }
         }
         best
