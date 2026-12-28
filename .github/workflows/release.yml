@@ -30,8 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [ubuntu24.04, ubuntu26.04, debian13]
-    if: github.event_name != 'pull_request' || matrix.target == 'ubuntu24.04'
+        target: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu24.04"]') || fromJSON('["ubuntu24.04","ubuntu26.04","debian13"]') }}
     steps:
       - uses: actions/checkout@v4
 
