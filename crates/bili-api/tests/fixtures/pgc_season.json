@@ -1,0 +1,35 @@
+{
+  "code": 0,
+  "result": {
+    "season_id": 1000,
+    "media_id": 2000,
+    "type": 1,
+    "title": "测试作品",
+    "evaluate": "测试简介",
+    "cover": "http://images.example.test/fixture-season.jpg",
+    "rights": { "is_preview": 1, "area_limit": 328 },
+    "episodes": [
+      {
+        "id": 3001, "ep_id": 3001, "aid": 4001,
+        "bvid": "BV1GJ411x7h7", "cid": 5001,
+        "title": "1", "long_title": "测试第一集",
+        "duration": 1441000, "status": 2
+      },
+      {
+        "id": 3002, "aid": 4002,
+        "bvid": "BV1xx411c7mD", "cid": 5002,
+        "title": "2", "long_title": "测试第二集",
+        "duration": 1452000, "status": 13, "badge": "会员"
+      },
+      { "id": 3003, "title": "3", "long_title": "测试无媒体条目" }
+    ],
+    "section": [
+      { "id": 6001, "title": "PV&其他", "episodes": [
+        { "id": 3011, "aid": 4011, "cid": 5011, "title": "PV", "duration": 120000 }
+      ] },
+      { "id": 6002, "title": "OP&ED", "episodes": [
+        { "ep_id": 3012, "aid": 4012, "cid": 5012, "title": "OP", "duration": 90000 }
+      ] }
+    ]
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "code": 0,
+  "message": "0",
+  "ttl": 1,
+  "data": {
+    "groups": [
+      {
+        "group_name": "我的关注",
+        "group_type": 2,
+        "items": [
+          {
+            "uid": "1000",
+            "name": "测试关注甲",
+            "face": "http://i0.hdslb.com/bfs/face/fixture-a.jpg",
+            "fans": 12,
+            "official_verify_type": -1
+          },
+          {
+            "uid": "3546589855484501",
+            "name": "测试关注乙",
+            "face": "https://i0.hdslb.com/bfs/face/fixture-b.jpg",
+            "fans": 3,
+            "official_verify_type": 0
+          },
+          {
+            "name": "测试缺uid",
+            "face": "https://i0.hdslb.com/bfs/face/fixture-c.jpg",
+            "fans": 0,
+            "official_verify_type": -1
+          },
+          {
+            "uid": "0",
+            "name": "测试零uid",
+            "face": "",
+            "fans": 0,
+            "official_verify_type": -1
+          }
+        ]
+      },
+      {
+        "group_name": "其他",
+        "group_type": 4,
+        "items": [
+          {
+            "uid": 2222,
+            "name": "测试路人丙",
+            "face": "//i0.hdslb.com/bfs/face/fixture-d.jpg",
+            "fans": 99999,
+            "official_verify_type": 1
+          },
+          {
+            "uid": "3333",
+            "name": "",
+            "face": "",
+            "fans": 0,
+            "official_verify_type": -1
+          }
+        ]
+      },
+      {
+        "group_name": "测试空组",
+        "group_type": 9,
+        "items": null
+      }
+    ]
+  }
+}

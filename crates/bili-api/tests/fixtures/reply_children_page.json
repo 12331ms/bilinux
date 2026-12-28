@@ -1,0 +1,85 @@
+{
+  "code": 0,
+  "message": "0",
+  "ttl": 1,
+  "data": {
+    "page": {"num": 1, "size": 20, "count": 4},
+    "upper": {"mid": 1000},
+    "root": {
+      "rpid": 2001, "oid": 900001, "type": 1, "mid": 2222,
+      "root": 0, "parent": 0, "dialog": 0, "rcount": 4, "like": 1234, "ctime": 1762300000,
+      "member": {"mid": "2222", "uname": "测试大会员", "avatar": "", "level_info": {"current_level": 5}},
+      "content": {"message": "楼主正文"}
+    },
+    "replies": [
+      {
+        "rpid": 3001, "rpid_str": "3001",
+        "oid": 900001, "type": 1, "mid": 3333,
+        "root": 2001, "root_str": "2001", "parent": 2001, "parent_str": "2001", "dialog": 3001, "dialog_str": "3001",
+        "count": 0, "rcount": 0, "like": 3, "action": 1, "ctime": 1762300100,
+        "member": {
+          "mid": "3333", "uname": "测试路人甲", "avatar": "https://i0.hdslb.com/bfs/face/fixture-b.jpg",
+          "level_info": {"current_level": 3},
+          "vip": {"vipType": 0, "vipStatus": 0, "nickname_color": ""}
+        },
+        "content": {"message": "一楼回复", "members": [], "emote": null},
+        "up_action": {"like": false, "reply": false},
+        "card_label": null,
+        "reply_control": {"location": "IP属地：广东"}
+      },
+      {
+        "rpid": 3002, "rpid_str": "3002",
+        "oid": 900001, "type": 1, "mid": 1000,
+        "root": 2001, "root_str": "2001", "parent": 3001, "parent_str": "3001", "dialog": 3001, "dialog_str": "3001",
+        "count": 0, "rcount": 0, "like": 9, "action": 2, "ctime": 1762300200,
+        "member": {
+          "mid": "1000", "uname": "测试UP主", "avatar": "https://i0.hdslb.com/bfs/face/fixture-up.jpg",
+          "level_info": {"current_level": 6},
+          "vip": {"vipType": 2, "vipStatus": 1, "nickname_color": "#fb7299"}
+        },
+        "content": {
+          "message": "回复 @测试路人甲 :二楼回复[微笑]",
+          "members": [{"mid": "3333", "uname": "测试路人甲"}],
+          "at_name_to_mid": {"测试路人甲": 3333},
+          "emote": {"[微笑]": {"url": "https://i0.hdslb.com/bfs/emote/fixture-smile.png", "meta": {"size": 1}}}
+        },
+        "up_action": {"like": false, "reply": false},
+        "card_label": null,
+        "reply_control": {}
+      },
+      {
+        "rpid": 3003, "rpid_str": "3003",
+        "oid": 900001, "type": 1, "mid": 4444,
+        "root": 2001, "root_str": "2001", "parent": 3002, "parent_str": "3002", "dialog": 3001, "dialog_str": "3001",
+        "count": 0, "rcount": 0, "like": 0, "ctime": 1762300300,
+        "member": {
+          "mid": "4444", "uname": "测试路人乙", "avatar": "https://i0.hdslb.com/bfs/face/fixture-c.jpg",
+          "level_info": {"current_level": 1}
+        },
+        "content": {
+          "message": "回复 @测试UP主 :三楼回复",
+          "members": [{"mid": "1000", "uname": "测试UP主"}],
+          "emote": null,
+          "pictures": [
+            {"img_src": "//i0.hdslb.com/bfs/new_dyn/fixture-pic3.webp", "img_width": 640, "img_height": 640}
+          ]
+        },
+        "up_action": {"like": false, "reply": false},
+        "card_label": [{"text_content": "UP主觉得很赞"}],
+        "reply_control": {}
+      },
+      {
+        "rpid": 3004, "rpid_str": "3004",
+        "oid": 900001, "type": 1, "mid": 5555,
+        "root": 2001, "root_str": "2001", "parent": 2001, "parent_str": "2001", "dialog": 3004, "dialog_str": "3004",
+        "count": 0, "rcount": 0, "like": 2, "ctime": 1762300400,
+        "member": {
+          "mid": "5555", "uname": "测试路人丙", "avatar": "https://i0.hdslb.com/bfs/face/fixture-d.jpg",
+          "level_info": {"current_level": 4}
+        },
+        "content": {"message": "另起一条"},
+        "reply_control": {}
+      }
+    ]
+  }
+}

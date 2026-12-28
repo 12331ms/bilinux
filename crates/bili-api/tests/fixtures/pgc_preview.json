@@ -1,0 +1,19 @@
+{
+  "code": 0,
+  "result": {
+    "video_info": {
+      "quality": 16, "accept_quality": [120, 80, 32, 16],
+      "accept_description": ["高清", "清晰", "流畅"],
+      "format": "mp4", "is_preview": 1, "is_drm": false,
+      "timelength": 1452000,
+      "durl": [
+        { "order": 1, "length": 180137,
+          "url": "https://media.example.test/fixture-preview.mp4",
+          "backup_url": ["https://backup.example.test/fixture-preview.mp4"] }
+      ]
+    },
+    "play_view_business_info": {
+      "episode_info": { "ep_id": 3002, "aid": 4002, "bvid": "BV1xx411c7mD", "cid": 5002 }
+    }
+  }
+}

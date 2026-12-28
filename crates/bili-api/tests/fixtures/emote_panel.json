@@ -1,0 +1,126 @@
+{
+  "code": 0,
+  "message": "0",
+  "ttl": 1,
+  "data": {
+    "setting": {
+      "recent_limit": 150,
+      "attr": 0,
+      "focus_pkg_id": 1,
+      "schema": "https://www.bilibili.com/h5/mall/emoji-package/home?navhide=1"
+    },
+    "packages": [
+      {
+        "id": 1,
+        "text": "测试小黄脸",
+        "url": "https://i0.hdslb.com/bfs/emote/fixture-pkg-1.png",
+        "mtime": 1700000000,
+        "type": 1,
+        "attr": 322,
+        "meta": {"size": 1, "item_id": 958},
+        "flags": {"added": true},
+        "emote": [
+          {
+            "id": 101, "package_id": 1, "text": "[测试微笑]",
+            "url": "https://i0.hdslb.com/bfs/emote/fixture-smile.png",
+            "type": 1, "attr": 0,
+            "meta": {"size": 1, "alias": "测试微笑"},
+            "flags": {"no_access": false, "unlocked": true}
+          },
+          {
+            "id": 102, "package_id": 1, "text": "[测试锁定]",
+            "url": "https://i0.hdslb.com/bfs/emote/fixture-locked.png",
+            "type": 1, "attr": 0,
+            "meta": {"size": 1, "alias": "测试锁定"},
+            "flags": {"no_access": true, "unlocked": false}
+          },
+          {
+            "id": 103, "package_id": 1, "text": "[测试doge]",
+            "url": "http://i0.hdslb.com/bfs/emote/fixture-doge.png",
+            "gif_url": "http://i0.hdslb.com/bfs/emote/fixture-doge.gif",
+            "type": 1, "attr": 0,
+            "meta": {"size": 1, "alias": "测试doge"},
+            "flags": {"no_access": false, "unlocked": true}
+          },
+          {
+            "id": 104, "package_id": 1, "text": "[测试无图]",
+            "url": "",
+            "type": 1, "attr": 0,
+            "meta": {"size": 1},
+            "flags": {}
+          }
+        ]
+      },
+      {
+        "id": 5,
+        "text": "测试大会员",
+        "url": "http://i0.hdslb.com/bfs/emote/fixture-pkg-5.png",
+        "type": 2,
+        "meta": {"size": 2, "vip_no_access_text": "开通大会员即可使用本套表情"},
+        "flags": {"no_access": true},
+        "emote": [
+          {
+            "id": 501, "package_id": 5, "text": "[测试大会员_一]",
+            "url": "http://i0.hdslb.com/bfs/emote/fixture-vip-1.png",
+            "type": 2, "meta": {"size": 2},
+            "flags": {"no_access": true}
+          }
+        ]
+      },
+      {
+        "id": 100,
+        "text": "测试大表情",
+        "url": "http://i0.hdslb.com/bfs/emote/fixture-pkg-100.png",
+        "type": 3,
+        "meta": {"size": 2},
+        "flags": {},
+        "emote": [
+          {
+            "id": 1001, "package_id": 100, "text": "[测试大表情_好]",
+            "url": "http://i0.hdslb.com/bfs/emote/fixture-big-1.png",
+            "webp_url": "http://i0.hdslb.com/bfs/emote/fixture-big-1.webp",
+            "gif_url": "http://i0.hdslb.com/bfs/emote/fixture-big-1.gif",
+            "type": 3, "meta": {"size": 2, "alias": "好"},
+            "flags": {"no_access": false, "unlocked": true}
+          }
+        ]
+      },
+      {
+        "id": 7,
+        "text": "测试全锁",
+        "url": "https://i0.hdslb.com/bfs/emote/fixture-pkg-7.png",
+        "type": 1,
+        "meta": {"size": 1},
+        "flags": {},
+        "emote": [
+          {
+            "id": 701, "package_id": 7, "text": "[测试全锁_一]",
+            "url": "https://i0.hdslb.com/bfs/emote/fixture-all-locked.png",
+            "type": 1, "meta": {"size": 1},
+            "flags": {"no_access": true}
+          }
+        ]
+      },
+      {
+        "id": 4,
+        "text": "测试颜文字",
+        "url": "https://i0.hdslb.com/bfs/emote/fixture-pkg-4.png",
+        "type": 4,
+        "meta": {"size": 1},
+        "flags": {},
+        "emote": [
+          {
+            "id": 401, "package_id": 4, "text": "(⌒▽⌒)", "url": "(⌒▽⌒)",
+            "type": 4, "meta": {"size": 1, "alias": "(⌒▽⌒)"},
+            "flags": {"no_access": false}
+          },
+          {
+            "id": 402, "package_id": 4, "text": "(￣▽￣)", "url": "(￣▽￣)",
+            "type": 4, "meta": {"size": 1, "alias": "(￣▽￣)"},
+            "flags": {"no_access": false}
+          }
+        ]
+      }
+    ]
+  }
+}

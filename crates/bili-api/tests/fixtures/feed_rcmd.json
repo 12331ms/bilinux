@@ -1,0 +1,81 @@
+{
+  "code": 0,
+  "message": "0",
+  "data": {
+    "item": [
+      {
+        "goto": "av",
+        "bvid": "BV16Gnz6FENp",
+        "cid": 42924966526,
+        "title": "iPhone Duo 首发评测：苹果的双屏奇谋",
+        "duration": 1595,
+        "pubdate": 1792584000,
+        "pic": "http://i1.hdslb.com/bfs/archive/03c74ecc5651ba17a4c002d553c7ef991d0accd6.jpg",
+        "owner": {
+          "mid": 25910292,
+          "name": "钟文泽",
+          "face": "http://i0.hdslb.com/bfs/face/6f7ef32a25419744130c42f63ff6b11c624f19e3.jpg"
+        },
+        "stat": {
+          "view": 705221,
+          "like": 22261,
+          "danmaku": 5477
+        }
+      },
+      {
+        "goto": "av",
+        "bvid": "BV12gnm6YEi9",
+        "cid": 42955966867,
+        "title": "康师傅桶面103种口味大测评（第一期）经典款",
+        "duration": 833,
+        "pubdate": 1792666450,
+        "pic": "http://i0.hdslb.com/bfs/archive/37554ef9a7ef3cb2fa00ee3dd2208188b00673f2.jpg",
+        "owner": {
+          "mid": 24506508,
+          "name": "我叫老王qhd",
+          "face": "https://i0.hdslb.com/bfs/face/f13f2b41b2dc21d1e9628337b7ac70709145b030.jpg"
+        },
+        "stat": {
+          "view": 96868,
+          "like": 16271,
+          "danmaku": 382
+        }
+      },
+      {
+        "goto": "av",
+        "bvid": "BV1Wknz6zEwk",
+        "cid": 42926278804,
+        "title": "这谁发明的随机色彩化妆？！",
+        "pic": "http://i0.hdslb.com/bfs/archive/bdf69c43fe5ae0928d71edd0a9bb8126564e9ea2.jpg",
+        "owner": {
+          "mid": 30726847,
+          "name": "阿里北杯",
+          "face": "https://i1.hdslb.com/bfs/face/46dca38b4748f88da4c9e88634917b3678ade326.jpg"
+        }
+      },
+      {
+        "goto": "ad",
+        "id": 1,
+        "pic": "http://i1.hdslb.com/bfs/archive/03c74ecc5651ba17a4c002d553c7ef991d0accd6.jpg",
+        "uri": "BV16Gnz6FENp"
+      },
+      {
+        "goto": "av",
+        "bvid": "",
+        "cid": 123,
+        "title": "dropped: empty bvid",
+        "pic": "http://i0.hdslb.com/bfs/archive/none.jpg",
+        "owner": {
+          "mid": 1,
+          "name": "x",
+          "face": ""
+        },
+        "stat": {
+          "view": 1,
+          "like": 0,
+          "danmaku": 0
+        }
+      }
+    ]
+  }
+}

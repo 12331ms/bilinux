@@ -1,0 +1,20 @@
+[package]
+name = "danmaku"
+version = "0.1.0"
+description = "Danmaku data model, store, and ASS layout (no I/O, no GTK)"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "danmaku"
+path = "src/lib.rs"
+
+[dependencies]
+regex.workspace = true
+
+[lints]
+workspace = true

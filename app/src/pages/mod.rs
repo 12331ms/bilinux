@@ -1,0 +1,29 @@
+//! Application pages (code-built, no Blueprint). One module per page.
+
+pub mod account;
+pub mod article;
+pub mod article_list;
+pub mod detail;
+pub mod discover;
+pub mod dyn_home;
+pub mod dynamic;
+pub mod fans;
+pub mod fav;
+pub mod fav_folders;
+pub mod follow;
+pub mod history;
+pub mod home;
+pub mod later;
+pub mod layout_editor;
+pub mod live;
+pub mod live_discover;
+pub mod live_follow;
+pub mod messages;
+pub mod pgc_discover;
+pub mod pgc_follow;
+pub mod player;
+pub mod search;
+pub mod season;
+pub mod settings;
+pub mod shortcuts;
+pub mod space;

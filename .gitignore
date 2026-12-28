@@ -1,0 +1,5 @@
+/target
+**/__pycache__/
+
+# Packaged .deb output (scripts/package/build-deb.sh)
+/dist/

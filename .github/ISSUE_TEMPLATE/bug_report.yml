@@ -1,0 +1,62 @@
+name: Bug 反馈
+description: 报告崩溃、黑屏、播放异常或界面问题
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！粘贴日志前请确认已移除任何 `SESSDATA`、`bili_jct`、`refresh_token` 或完整取流 URL。
+  - type: input
+    id: version
+    attributes:
+      label: bilinux 版本
+      description: 运行 `bilinux --version` 或填写 commit SHA
+      placeholder: bilinux 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 系统环境
+      description: 发行版、Wayland 合成器 / X11、GPU 与驱动版本、`libmpv` 版本
+      placeholder: Arch Linux / niri / RTX 4060 (nvidia 620) / libmpv 0.40
+    validations:
+      required: true
+  - type: dropdown
+    id: video_path
+    attributes:
+      label: 渲染路径（--video-path）
+      options:
+        - 默认（surface）
+        - offload
+        - glarea
+        - 不确定
+    validations:
+      required: true
+  - type: input
+    id: hwdec
+    attributes:
+      label: 硬解参数（--hwdec）
+      placeholder: 默认（nvdec,vaapi 自动选择）
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 启动 bilinux
+        2. 打开...
+        3. 观察到...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为与实际行为
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志（可选）
+      description: 可通过 `BILINUX_LOG=info bilinux` 获取；请勿粘贴凭据或完整链接
+      render: text

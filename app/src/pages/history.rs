@@ -1,0 +1,2168 @@
+//! Own watch-history list: cursor-paginated cover rows with play and
+//! delete, pushed from the mine overview's "观看记录" heading. Category
+//! chips (全部 / 视频 / 直播 / 专栏) pick the cursor `type`; they hide while
+//! the search bar is open. HeaderBar search submits on Enter and switches
+//! to numbered `history_search`; closing the bar returns to the cursor
+//! list. The HeaderBar menu clears the current category (confirm first)
+//! and toggles "暂停记录观看历史"; while paused a banner offers "恢复".
+//! The pause state is read once when the page opens.
+//!
+//! Loading mirrors the followings list (see `pages/follow.rs` and the
+//! home-feed spec): scroll-driven pages behind the shared [`ScrollTrigger`]
+//! hysteresis, idle autofill for short content, kid/input dedup, and a
+//! generation counter that discards in-flight responses. No timers drive
+//! anything. `hidden` does not cancel loads — covering this page with a
+//! player page must not empty it.
+//!
+//! End detection is cursor-first when idle: an empty `list` (`ended`) or a
+//! cursor that did not advance stops requests. A three-empty-batch streak
+//! is the defensive fallback. Search uses empty pages or
+//! `pn * PREVIEW_PS >= total`; a search empty page is the real end (do
+//! not keep pulling the way later-list filters do).
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use bili_api::{
+    Client, HistoryCursor, HistoryItem, HistoryKind, HistoryPage as HistoryCursorPage,
+    HistorySearchPage, PREVIEW_PS, PgcId, PgcRef,
+};
+use gtk4::prelude::*;
+use gtk4::{gio, glib};
+use libadwaita as adw;
+
+use crate::cover_cache::CoverCache;
+use crate::feed_model::{ScrollTrigger, content_shorter_than_viewport};
+use crate::live::LiveSession;
+use crate::runtime;
+use crate::tab_open::TabOpenHooks;
+use crate::vod::{self, VodRequest};
+use crate::widgets::chips::group_chip;
+use crate::widgets::history_card::{
+    BUSY, HistoryDateBucket, HistoryObject, HistorySectionModel, bind_history_row,
+};
+use crate::widgets::library_row::LibraryRow;
+
+/// Consecutive all-duplicate (or empty) batches after which pagination
+/// stops. The server empty page is the primary end detector.
+const MAX_EMPTY_BATCHES: u32 = 3;
+
+/// Identifies one in-flight request so a late answer from a previous
+/// generation can be discarded. Cursor mode uses `kind` + `cursor`;
+/// search mode uses `page`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryTicket {
+    pub generation: u32,
+    pub kind: HistoryKind,
+    pub cursor: HistoryCursor,
+    pub page: u32,
+}
+
+/// History batch state. One request may be in flight at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryPhase {
+    Idle,
+    Loading,
+    Failed,
+}
+
+/// Pagination state machine. The page owns the widgets; this struct owns
+/// every decision, so the rules are testable without a main loop.
+/// Past-the-end requests are never sent (`ended` / stalled cursor when
+/// idle; empty page or `pn * ps >= total` when searching).
+#[derive(Debug)]
+pub struct HistoryModel {
+    phase: HistoryPhase,
+    cursor: HistoryCursor,
+    next_page: u32,
+    generation: u32,
+    seen: HashSet<String>,
+    /// Search-hit total from the first search response; `None` until then.
+    /// Ignored in cursor mode.
+    total: Option<i64>,
+    end: bool,
+    empty_streak: u32,
+    scroll: ScrollTrigger,
+    /// Server search keyword. Empty means the cursor list. [`Self::restart`]
+    /// keeps this; write the new value first.
+    keyword: String,
+    /// Cursor category. [`Self::restart`] keeps this; write it first.
+    kind: HistoryKind,
+}
+
+impl Default for HistoryModel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HistoryModel {
+    pub fn new() -> Self {
+        Self {
+            phase: HistoryPhase::Idle,
+            cursor: HistoryCursor::default(),
+            next_page: 1,
+            generation: 0,
+            seen: HashSet::new(),
+            total: None,
+            end: false,
+            empty_streak: 0,
+            scroll: ScrollTrigger::new(),
+            keyword: String::new(),
+            kind: HistoryKind::All,
+        }
+    }
+
+    pub fn keyword(&self) -> &str {
+        &self.keyword
+    }
+
+    pub fn kind(&self) -> HistoryKind {
+        self.kind
+    }
+
+    /// Store the cursor category. Call before [`Self::restart`].
+    pub fn set_kind(&mut self, kind: HistoryKind) {
+        self.kind = kind;
+    }
+
+    /// Trim and store the search keyword. Empty restores the cursor list.
+    /// Call before [`Self::restart`].
+    pub fn set_keyword(&mut self, keyword: &str) {
+        self.keyword = keyword.trim().to_string();
+    }
+
+    fn searching(&self) -> bool {
+        !self.keyword.is_empty()
+    }
+
+    /// Search page `p` exists iff its first slot `(p-1)*ps` is below `total`.
+    /// Cursor mode never uses this math.
+    fn past_last_page(&self) -> bool {
+        if !self.searching() {
+            return false;
+        }
+        self.total.is_some_and(|t| {
+            let t = u64::try_from(t.max(0)).unwrap_or(0);
+            u64::from(self.next_page.saturating_sub(1)) * u64::from(PREVIEW_PS) >= t
+        })
+    }
+
+    /// Begin loading the next page. Returns the ticket to hand back on
+    /// completion, or `None` while a request is already in flight or the
+    /// list is known to have ended.
+    pub fn begin_load(&mut self) -> Option<HistoryTicket> {
+        if self.phase == HistoryPhase::Loading || self.end {
+            return None;
+        }
+        if self.past_last_page() {
+            self.end = true;
+            return None;
+        }
+        self.phase = HistoryPhase::Loading;
+        Some(HistoryTicket {
+            generation: self.generation,
+            kind: self.kind,
+            cursor: self.cursor.clone(),
+            page: self.next_page,
+        })
+    }
+
+    /// Merge a cursor page: kid (else input) dedup; an ended page, a stalled
+    /// cursor, or a third consecutive all-duplicate batch marks the end.
+    /// `None` means the ticket's generation no longer matches.
+    pub fn loaded(
+        &mut self,
+        ticket: HistoryTicket,
+        page: HistoryCursorPage,
+    ) -> Option<Vec<HistoryItem>> {
+        if ticket.generation != self.generation {
+            return None;
+        }
+        self.phase = HistoryPhase::Idle;
+        let cursor_stalled = !page.ended && page.next == ticket.cursor;
+        if page.ended || cursor_stalled {
+            self.end = true;
+        } else {
+            self.cursor = page.next;
+        }
+        Some(self.merge_items(page.items))
+    }
+
+    /// Merge a search page: kid (else input) dedup; an empty list,
+    /// `pn * PREVIEW_PS >= total`, or a third consecutive all-duplicate
+    /// batch marks the end. An empty search page is the real end — do not
+    /// keep pulling. `None` means the ticket's generation no longer matches.
+    pub fn loaded_search(
+        &mut self,
+        ticket: HistoryTicket,
+        page: HistorySearchPage,
+    ) -> Option<Vec<HistoryItem>> {
+        if ticket.generation != self.generation {
+            return None;
+        }
+        self.phase = HistoryPhase::Idle;
+        self.total = Some(page.total);
+        self.next_page = self.next_page.saturating_add(1);
+        let server_empty = page.items.is_empty();
+        let total = u64::try_from(page.total.max(0)).unwrap_or(0);
+        let last = u64::from(ticket.page) * u64::from(PREVIEW_PS) >= total;
+        let fresh = self.merge_items(page.items);
+        self.end = self.end || last || server_empty;
+        Some(fresh)
+    }
+
+    fn merge_items(&mut self, items: Vec<HistoryItem>) -> Vec<HistoryItem> {
+        let mut fresh = Vec::new();
+        for item in items {
+            match dedup_key(&item) {
+                Some(key) => {
+                    if self.seen.insert(key) {
+                        fresh.push(item);
+                    }
+                }
+                None => fresh.push(item),
+            }
+        }
+        if fresh.is_empty() {
+            self.empty_streak = self.empty_streak.saturating_add(1);
+        } else {
+            self.empty_streak = 0;
+        }
+        if self.empty_streak >= MAX_EMPTY_BATCHES {
+            self.end = true;
+        }
+        fresh
+    }
+
+    /// Mark the in-flight request failed. Loading may start again. Returns
+    /// `false` for a stale ticket.
+    pub fn failed(&mut self, ticket: HistoryTicket) -> bool {
+        if ticket.generation != self.generation {
+            return false;
+        }
+        self.phase = HistoryPhase::Failed;
+        true
+    }
+
+    /// Forget seen keys and start again at the first page / cursor.
+    /// Used by search/clear so a late answer from the previous attempt
+    /// cannot land in the new list. Keeps [`Self::keyword`].
+    pub fn restart(&mut self) {
+        self.phase = HistoryPhase::Idle;
+        self.cursor = HistoryCursor::default();
+        self.next_page = 1;
+        self.generation = self.generation.wrapping_add(1);
+        self.seen.clear();
+        self.total = None;
+        self.end = false;
+        self.empty_streak = 0;
+        self.scroll = ScrollTrigger::new();
+    }
+
+    /// Near-bottom scroll trigger with hysteresis (see [`ScrollTrigger`]).
+    pub fn scroll_should_load(&mut self, upper: f64, value: f64, page: f64) -> bool {
+        self.scroll.on_scroll(upper, value, page)
+    }
+
+    /// Whether an unfilled viewport may pull the next page: false while a
+    /// request is in flight or after the end was detected.
+    pub fn can_autofill(&self) -> bool {
+        !self.end && self.phase != HistoryPhase::Loading && !self.past_last_page()
+    }
+
+    pub fn end(&self) -> bool {
+        self.end
+    }
+}
+
+fn dedup_key(item: &HistoryItem) -> Option<String> {
+    if item.kid > 0 {
+        if !item.business.is_empty() {
+            Some(format!("k:{}:{}", item.business, item.kid))
+        } else {
+            Some(format!("k:{}", item.kid))
+        }
+    } else if let Some(pgc) = item.pgc {
+        match pgc {
+            PgcId::Episode(ep) => Some(format!("p:ep:{ep}")),
+            PgcId::Season(ss) => Some(format!("p:ss:{ss}")),
+        }
+    } else if !item.input.is_empty() {
+        Some(format!("i:{}", item.input))
+    } else {
+        None
+    }
+}
+
+fn open_guard_valid(
+    current_gen: u32,
+    ticket_gen: u32,
+    current_switches: u64,
+    ticket_switches: u64,
+) -> bool {
+    current_gen == ticket_gen && current_switches == ticket_switches
+}
+
+type OnRemove = Rc<dyn Fn(&HistoryObject, &str)>;
+type OnActivate = Rc<dyn Fn(&HistoryObject)>;
+
+/// Shell callbacks, connected right after construction.
+#[derive(Default)]
+struct Handlers {
+    open_prepared: Option<Rc<dyn Fn(vod::PreparedVod) -> anyhow::Result<()>>>,
+    open_live: Option<Rc<dyn Fn(LiveSession) -> anyhow::Result<()>>>,
+    /// Open the article reader (article rows).
+    open_article: Option<Rc<dyn Fn(bili_api::ArticleRef)>>,
+    on_activate: Option<OnActivate>,
+    on_remove: Option<OnRemove>,
+}
+
+pub struct HistoryPage {
+    nav_page: adw::NavigationPage,
+    toasts: adw::ToastOverlay,
+    client: Client,
+    model: RefCell<HistoryModel>,
+    handlers: Rc<RefCell<Handlers>>,
+    opening: Cell<bool>,
+    open_gen: Cell<u32>,
+    search_bar: gtk4::SearchBar,
+    search_entry: gtk4::SearchEntry,
+    search_btn: gtk4::ToggleButton,
+    chip_bar: adw::Clamp,
+    chips: Vec<(gtk4::ToggleButton, HistoryKind)>,
+    banner: adw::Banner,
+    clear_action: gio::SimpleAction,
+    pause_action: gio::SimpleAction,
+    /// A clear request is in flight.
+    clearing: Cell<bool>,
+    stack: gtk4::Stack,
+    status: adw::StatusPage,
+    status_spinner: gtk4::Spinner,
+    retry_btn: gtk4::Button,
+    #[cfg(test)]
+    grid: gtk4::ListView,
+    items: HistorySectionModel,
+    vadj: gtk4::Adjustment,
+}
+
+impl HistoryPage {
+    /// Build the page and fire the first request. Every widget callback
+    /// holds a weak reference: the shell's slot is the only strong owner,
+    /// so popping the page finalizes the whole subtree (see the widgets
+    /// spec). Loads are not cancelled on `hidden`.
+    pub fn new(
+        client: Client,
+        cache: Rc<CoverCache>,
+        toasts: adw::ToastOverlay,
+        tab_open: Option<TabOpenHooks>,
+    ) -> Rc<Self> {
+        let this = Self::build_page(client, cache, toasts, tab_open);
+        this.load_page();
+        this.load_paused();
+        this
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_offline(
+        client: Client,
+        cache: Rc<CoverCache>,
+        toasts: adw::ToastOverlay,
+    ) -> Rc<Self> {
+        Self::build_page(client, cache, toasts, None)
+    }
+
+    fn build_page(
+        client: Client,
+        cache: Rc<CoverCache>,
+        toasts: adw::ToastOverlay,
+        tab_open: Option<TabOpenHooks>,
+    ) -> Rc<Self> {
+        let header = crate::widgets::page_chrome::header_bar();
+        header.set_title_widget(Some(&gtk4::Label::new(Some("观看记录"))));
+        let search_btn = gtk4::ToggleButton::builder()
+            .icon_name(crate::icons::SEARCH)
+            .tooltip_text("搜索")
+            .css_classes(["flat", crate::theme::ICON_BTN])
+            .build();
+        let menu = gio::Menu::new();
+        menu.append(Some("清空观看记录"), Some("history.clear"));
+        menu.append(Some("暂停记录观看历史"), Some("history.pause"));
+        let menu_btn = crate::theme::menu_button(&menu);
+        menu_btn.set_icon_name(crate::icons::MENU);
+        menu_btn.set_tooltip_text(Some("菜单"));
+        menu_btn.add_css_class("flat");
+        menu_btn.add_css_class(crate::theme::ICON_BTN);
+        header.pack_end(&menu_btn);
+        header.pack_end(&search_btn);
+
+        let clear_action = gio::SimpleAction::new("clear", None);
+        // Disabled until the first `history_paused` answer arrives.
+        let pause_action = gio::SimpleAction::new_stateful("pause", None, &false.to_variant());
+        pause_action.set_enabled(false);
+
+        let banner = adw::Banner::builder()
+            .title("观看记录已暂停")
+            .button_label("恢复")
+            .revealed(false)
+            .css_classes([crate::theme::LIBRARY_BANNER])
+            .build();
+
+        let mut chips: Vec<(gtk4::ToggleButton, HistoryKind)> = Vec::new();
+        let chip_row = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(6)
+            .margin_start(16)
+            .margin_end(16)
+            .margin_top(8)
+            .margin_bottom(8)
+            .build();
+        for kind in HistoryKind::ALL {
+            let chip = group_chip(kind.label());
+            if let Some((first, _)) = chips.first() {
+                chip.set_group(Some(first));
+            } else {
+                chip.set_active(true);
+            }
+            chip_row.append(&chip);
+            chips.push((chip, kind));
+        }
+        let chip_scroller = gtk4::ScrolledWindow::new();
+        chip_scroller.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Never);
+        chip_scroller.set_propagate_natural_height(true);
+        chip_scroller.set_child(Some(&chip_row));
+        let chip_bar = adw::Clamp::builder()
+            .maximum_size(880)
+            .tightening_threshold(880)
+            .child(&chip_scroller)
+            .build();
+        chip_bar.add_css_class(crate::theme::LIBRARY_CHIP_BAR);
+
+        let search_entry = gtk4::SearchEntry::builder()
+            .placeholder_text("搜索观看记录")
+            .hexpand(true)
+            .max_width_chars(80)
+            .css_classes([crate::theme::LIBRARY_SEARCH])
+            .build();
+        let search_clamp = adw::Clamp::builder()
+            .maximum_size(520)
+            .tightening_threshold(520)
+            .hexpand(true)
+            .child(&search_entry)
+            .build();
+        let search_bar = gtk4::SearchBar::builder()
+            .show_close_button(true)
+            .css_classes([crate::theme::LIBRARY_SEARCHBAR])
+            .child(&search_clamp)
+            .build();
+        search_bar.connect_entry(&search_entry);
+
+        let items = HistorySectionModel::new();
+        let handlers = Rc::new(RefCell::new(Handlers::default()));
+        let grid = build_history_list(&items, &cache, &handlers, tab_open);
+        let scrolled = gtk4::ScrolledWindow::new();
+        let clamp = adw::ClampScrollable::builder()
+            .maximum_size(880)
+            .tightening_threshold(880)
+            .child(&grid)
+            .build();
+        scrolled.set_child(Some(&clamp));
+        scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        let vadj = scrolled.vadjustment().clone();
+
+        let status_spinner = gtk4::Spinner::new();
+        status_spinner.set_size_request(32, 32);
+        let retry_btn = gtk4::Button::builder()
+            .label("重试")
+            .css_classes([crate::theme::STATUS_PILL])
+            .build();
+        let status = adw::StatusPage::builder()
+            .title("加载中")
+            .child(&status_spinner)
+            .build();
+        status.add_css_class(crate::theme::STATUS_PAGE);
+
+        let stack = gtk4::Stack::new();
+        stack.add_named(&scrolled, Some("list"));
+        stack.add_named(&status, Some("status"));
+        stack.set_visible_child_name("status");
+
+        let toolbar = crate::widgets::page_chrome::page_toolbar(
+            &header,
+            &[
+                search_bar.upcast_ref(),
+                banner.upcast_ref(),
+                chip_bar.upcast_ref(),
+            ],
+            stack.upcast_ref(),
+        );
+
+        let nav_page = adw::NavigationPage::with_tag(&toolbar, "观看记录", "history");
+        search_bar.set_key_capture_widget(Some(&nav_page));
+
+        let this = Rc::new(Self {
+            nav_page,
+            toasts,
+            client,
+            model: RefCell::new(HistoryModel::new()),
+            handlers,
+            opening: Cell::new(false),
+            open_gen: Cell::new(0),
+            search_bar: search_bar.clone(),
+            search_entry: search_entry.clone(),
+            search_btn: search_btn.clone(),
+            chip_bar,
+            chips,
+            banner,
+            clear_action,
+            pause_action,
+            clearing: Cell::new(false),
+            stack,
+            status,
+            status_spinner,
+            retry_btn: retry_btn.clone(),
+            #[cfg(test)]
+            grid,
+            items,
+            vadj,
+        });
+
+        {
+            let this_weak = Rc::downgrade(&this);
+            this.handlers.borrow_mut().on_activate = Some(Rc::new(move |object| {
+                if let Some(this) = this_weak.upgrade() {
+                    this.start_open(object.item());
+                }
+            }));
+        }
+        {
+            let this_weak = Rc::downgrade(&this);
+            this.handlers.borrow_mut().on_remove = Some(Rc::new(move |object, kid| {
+                if let Some(this) = this_weak.upgrade() {
+                    this.start_remove(object, kid);
+                }
+            }));
+        }
+        this.bind_widgets(retry_btn, search_btn);
+        this.bind_manage();
+        this
+    }
+
+    /// Invalidate any in-flight open requests and stop loading spinners when popped.
+    pub fn teardown(&self) {
+        self.open_gen.set(self.open_gen.get().wrapping_add(1));
+        self.opening.set(false);
+        self.status_spinner.stop();
+    }
+
+    pub fn nav_page(&self) -> &adw::NavigationPage {
+        &self.nav_page
+    }
+
+    pub fn connect_prepared(&self, f: Rc<dyn Fn(vod::PreparedVod) -> anyhow::Result<()>>) {
+        self.handlers.borrow_mut().open_prepared = Some(f);
+    }
+
+    pub fn connect_live(&self, f: Rc<dyn Fn(LiveSession) -> anyhow::Result<()>>) {
+        self.handlers.borrow_mut().open_live = Some(f);
+    }
+
+    pub fn connect_open_article(&self, f: Rc<dyn Fn(bili_api::ArticleRef)>) {
+        self.handlers.borrow_mut().open_article = Some(f);
+    }
+
+    fn toast(&self, message: &str) {
+        crate::toasts::show(&self.toasts, message);
+    }
+
+    fn bind_widgets(self: &Rc<Self>, retry_btn: gtk4::Button, search_btn: gtk4::ToggleButton) {
+        {
+            let this = Rc::downgrade(self);
+            self.nav_page.connect_map(move |_| {
+                if let Some(this) = this.upgrade()
+                    && this.stack.visible_child_name().as_deref() == Some("status")
+                    && this
+                        .status
+                        .child()
+                        .is_some_and(|child| child.is::<gtk4::Spinner>())
+                {
+                    this.status_spinner.start();
+                }
+            });
+        }
+        {
+            let spinner = self.status_spinner.downgrade();
+            self.nav_page.connect_unmap(move |_| {
+                if let Some(spinner) = spinner.upgrade() {
+                    spinner.stop();
+                }
+            });
+        }
+        {
+            let this = Rc::downgrade(self);
+            retry_btn.connect_clicked(move |_| {
+                if let Some(this) = this.upgrade() {
+                    this.load_page();
+                }
+            });
+        }
+        {
+            let this = Rc::downgrade(self);
+            search_btn.connect_toggled(move |btn| {
+                if let Some(this) = this.upgrade() {
+                    this.search_bar.set_search_mode(btn.is_active());
+                }
+            });
+        }
+        {
+            let this = Rc::downgrade(self);
+            self.search_entry.connect_activate(move |entry| {
+                if let Some(this) = this.upgrade() {
+                    this.on_search_activate(&entry.text());
+                }
+            });
+        }
+        {
+            let this = Rc::downgrade(self);
+            self.search_entry.connect_changed(move |entry| {
+                if let Some(this) = this.upgrade() {
+                    this.on_search_changed(&entry.text());
+                }
+            });
+        }
+        {
+            let this = Rc::downgrade(self);
+            self.search_bar
+                .connect_search_mode_enabled_notify(move |bar| {
+                    if let Some(this) = this.upgrade() {
+                        let enabled = bar.is_search_mode();
+                        if this.search_btn.is_active() != enabled {
+                            this.search_btn.set_active(enabled);
+                        }
+                        this.on_search_mode(enabled);
+                    }
+                });
+        }
+        {
+            let this = Rc::downgrade(self);
+            self.vadj.connect_value_changed(move |_| {
+                if let Some(this) = this.upgrade() {
+                    this.on_scroll();
+                }
+            });
+        }
+        {
+            let this = Rc::downgrade(self);
+            self.vadj.connect_changed(move |_| {
+                if let Some(this) = this.upgrade() {
+                    this.autofill_if_short();
+                }
+            });
+        }
+    }
+
+    fn on_search_activate(self: &Rc<Self>, text: &str) {
+        let keyword = text.trim();
+        if keyword.is_empty() {
+            self.clear_search();
+            return;
+        }
+        self.apply_search(keyword);
+    }
+
+    fn on_search_changed(self: &Rc<Self>, text: &str) {
+        if !text.trim().is_empty() {
+            return;
+        }
+        self.clear_search();
+    }
+
+    fn on_search_mode(self: &Rc<Self>, enabled: bool) {
+        // Search spans every category: hide the chips and the per-category
+        // clear while the bar is open.
+        self.chip_bar.set_visible(!enabled);
+        self.clear_action
+            .set_enabled(!enabled && !self.clearing.get());
+        if enabled {
+            return;
+        }
+        self.clear_search();
+    }
+
+    fn select_kind(self: &Rc<Self>, kind: HistoryKind) {
+        {
+            let mut model = self.model.borrow_mut();
+            if model.kind() == kind {
+                return;
+            }
+            model.set_kind(kind);
+            model.restart();
+        }
+        self.reload_list();
+    }
+
+    /// Chips, the clear / pause menu actions and the paused banner.
+    fn bind_manage(self: &Rc<Self>) {
+        for (chip, kind) in &self.chips {
+            let kind = *kind;
+            let this = Rc::downgrade(self);
+            chip.connect_toggled(move |btn| {
+                if !btn.is_active() {
+                    return;
+                }
+                if let Some(this) = this.upgrade() {
+                    this.select_kind(kind);
+                }
+            });
+        }
+        {
+            let this = Rc::downgrade(self);
+            self.clear_action.connect_activate(move |_, _| {
+                if let Some(this) = this.upgrade() {
+                    this.prompt_clear();
+                }
+            });
+        }
+        {
+            let this = Rc::downgrade(self);
+            self.pause_action.connect_activate(move |action, _| {
+                let paused = action
+                    .state()
+                    .and_then(|v| v.get::<bool>())
+                    .unwrap_or(false);
+                if let Some(this) = this.upgrade() {
+                    this.start_set_paused(!paused);
+                }
+            });
+        }
+        {
+            let this = Rc::downgrade(self);
+            self.banner.connect_button_clicked(move |_| {
+                if let Some(this) = this.upgrade() {
+                    this.start_set_paused(false);
+                }
+            });
+        }
+        let group = gio::SimpleActionGroup::new();
+        group.add_action(&self.clear_action);
+        group.add_action(&self.pause_action);
+        self.nav_page.insert_action_group("history", Some(&group));
+    }
+
+    fn apply_paused(&self, paused: bool) {
+        self.pause_action.set_state(&paused.to_variant());
+        self.banner.set_revealed(paused);
+    }
+
+    /// Read the server pause state once. On failure the switch stays
+    /// disabled and the banner hidden.
+    fn load_paused(self: &Rc<Self>) {
+        let client = self.client.clone();
+        let this = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = runtime::spawn(async move { client.history_paused().await }).await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            match result {
+                Ok(Ok(paused)) => {
+                    this.apply_paused(paused);
+                    this.pause_action.set_enabled(true);
+                }
+                Ok(Err(e)) => tracing::debug!(error = %e, "history pause state unavailable"),
+                Err(e) => tracing::debug!(error = %e, "history pause state join failed"),
+            }
+        });
+    }
+
+    fn start_set_paused(self: &Rc<Self>, paused: bool) {
+        if !self.pause_action.is_enabled() {
+            return;
+        }
+        self.pause_action.set_enabled(false);
+        let client = self.client.clone();
+        let this = Rc::downgrade(self);
+        crate::runtime::spawn_for_identity(async move {
+            let result =
+                runtime::spawn(async move { client.history_pause_set(paused).await }).await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            this.pause_action.set_enabled(true);
+            match result {
+                Ok(Ok(())) => {
+                    this.apply_paused(paused);
+                    this.toast(if paused {
+                        "已暂停记录观看历史"
+                    } else {
+                        "已恢复记录观看历史"
+                    });
+                }
+                Ok(Err(e)) => this.toast(&history_error_message(&e)),
+                Err(e) => {
+                    this.toast("后台任务失败");
+                    tracing::warn!(error = %e, "history pause join failed");
+                }
+            }
+        });
+    }
+
+    fn prompt_clear(self: &Rc<Self>) {
+        if self.clearing.get() {
+            return;
+        }
+        let kind = self.model.borrow().kind();
+        let this = Rc::downgrade(self);
+        let window = self.nav_page.root().and_downcast::<gtk4::Window>();
+        crate::pages::later::present_clear_confirm(
+            window.as_ref(),
+            "清空观看记录",
+            &clear_confirm_body(kind),
+            move || {
+                if let Some(this) = this.upgrade() {
+                    this.start_clear(kind);
+                }
+            },
+        );
+    }
+
+    /// Send one `history_clear` per business of `kind`, in order. Stops at
+    /// the first failure; reloads if anything was cleared.
+    fn start_clear(self: &Rc<Self>, kind: HistoryKind) {
+        if self.clearing.replace(true) {
+            return;
+        }
+        self.clear_action.set_enabled(false);
+        let client = self.client.clone();
+        let this = Rc::downgrade(self);
+        crate::runtime::spawn_for_identity(async move {
+            let result = runtime::spawn(async move {
+                let mut cleared = 0usize;
+                for business in kind.clear_businesses() {
+                    if let Err(e) = client.history_clear(*business).await {
+                        return (cleared, Err(e));
+                    }
+                    cleared += 1;
+                }
+                (cleared, Ok(()))
+            })
+            .await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            this.clearing.set(false);
+            this.clear_action
+                .set_enabled(!this.search_bar.is_search_mode());
+            let cleared = match result {
+                Ok((cleared, Ok(()))) => {
+                    this.toast("已清空观看记录");
+                    cleared
+                }
+                Ok((cleared, Err(e))) => {
+                    this.toast(&history_error_message(&e));
+                    cleared
+                }
+                Err(e) => {
+                    this.toast("后台任务失败");
+                    tracing::warn!(error = %e, "history clear join failed");
+                    0
+                }
+            };
+            if cleared > 0 {
+                this.model.borrow_mut().restart();
+                this.reload_list();
+            }
+        });
+    }
+
+    fn apply_search(self: &Rc<Self>, keyword: &str) {
+        {
+            let mut model = self.model.borrow_mut();
+            model.set_keyword(keyword);
+            model.restart();
+        }
+        self.reload_list();
+    }
+
+    fn clear_search(self: &Rc<Self>) {
+        if self.model.borrow().keyword().is_empty() {
+            return;
+        }
+        self.apply_search("");
+    }
+
+    fn reload_list(self: &Rc<Self>) {
+        self.park_focus();
+        self.items.restart();
+        self.vadj.set_value(0.0);
+        self.load_page();
+    }
+
+    fn park_focus(&self) {
+        let focus = self.nav_page.root().and_then(|root| RootExt::focus(&root));
+        if focus.is_some_and(|widget| widget.is_ancestor(&self.stack)) {
+            if self.search_bar.is_search_mode() {
+                self.search_entry.grab_focus();
+                self.search_entry.set_position(-1);
+            } else {
+                self.search_btn.grab_focus();
+            }
+        }
+    }
+
+    fn load_page(self: &Rc<Self>) {
+        let Some(ticket) = self.model.borrow_mut().begin_load() else {
+            return;
+        };
+        if self.items.n_items() == 0 {
+            self.show_status_loading();
+        }
+        let client = self.client.clone();
+        let keyword = self.model.borrow().keyword().to_owned();
+        let this = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            if keyword.is_empty() {
+                let (kind, cursor) = (ticket.kind, ticket.cursor.clone());
+                let result =
+                    runtime::spawn(async move { client.history(kind, &cursor).await }).await;
+                let Some(this) = this.upgrade() else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(page)) => this.on_loaded(ticket, page),
+                    Ok(Err(ref e)) => this.on_failed(ticket, &history_error_message(e)),
+                    Err(e) => this.on_failed(ticket, &format!("history join: {e}")),
+                }
+            } else {
+                let page = ticket.page;
+                let result =
+                    runtime::spawn(async move { client.history_search(&keyword, page).await })
+                        .await;
+                let Some(this) = this.upgrade() else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(page)) => this.on_loaded_search(ticket, page),
+                    Ok(Err(ref e)) => this.on_failed(ticket, &history_error_message(e)),
+                    Err(e) => this.on_failed(ticket, &format!("history search join: {e}")),
+                }
+            }
+        });
+    }
+
+    fn on_loaded(self: &Rc<Self>, ticket: HistoryTicket, page: HistoryCursorPage) {
+        let Some(fresh) = self.model.borrow_mut().loaded(ticket, page) else {
+            return;
+        };
+        self.apply_fresh(fresh);
+    }
+
+    fn on_loaded_search(self: &Rc<Self>, ticket: HistoryTicket, page: HistorySearchPage) {
+        let Some(fresh) = self.model.borrow_mut().loaded_search(ticket, page) else {
+            return;
+        };
+        self.apply_fresh(fresh);
+    }
+
+    fn apply_fresh(self: &Rc<Self>, fresh: Vec<HistoryItem>) {
+        self.items
+            .append_batch(fresh.into_iter().map(HistoryObject::new).collect());
+        if self.items.n_items() > 0 {
+            self.status_spinner.stop();
+            self.stack.set_visible_child_name("list");
+        } else if self.model.borrow().end() {
+            self.show_status_empty();
+            return;
+        }
+        if self.model.borrow().can_autofill() {
+            let this = Rc::downgrade(self);
+            glib::idle_add_local_once(move || {
+                if let Some(this) = this.upgrade() {
+                    this.autofill_if_short();
+                }
+            });
+        }
+    }
+
+    fn on_failed(self: &Rc<Self>, ticket: HistoryTicket, message: &str) {
+        if !self.model.borrow_mut().failed(ticket) {
+            return;
+        }
+        if self.items.n_items() == 0 {
+            self.show_status_failed(message);
+        } else {
+            self.toast(message);
+        }
+    }
+
+    fn on_scroll(self: &Rc<Self>) {
+        let adj = &self.vadj;
+        let should_load =
+            self.model
+                .borrow_mut()
+                .scroll_should_load(adj.upper(), adj.value(), adj.page_size());
+        if should_load {
+            self.load_page();
+        }
+    }
+
+    fn autofill_if_short(self: &Rc<Self>) {
+        let fill = self.model.borrow().can_autofill()
+            && content_shorter_than_viewport(self.vadj.upper(), self.vadj.page_size());
+        if fill {
+            self.load_page();
+        }
+    }
+
+    fn start_open(self: &Rc<Self>, item: &HistoryItem) {
+        if let Some(pgc) = item.pgc {
+            self.start_open_pgc(pgc);
+            return;
+        }
+        if !item.playable() {
+            if let Some(room) = item.live_room() {
+                self.start_open_live(room);
+                return;
+            }
+            // Confirms the article rows' business value on screen.
+            tracing::debug!(
+                business = %item.business,
+                oid = item.oid,
+                "history row is not playable"
+            );
+            let open = self.handlers.borrow().open_article.clone();
+            match (item.article(), open) {
+                (Some(article), Some(open)) => open(article),
+                _ => self.toast("暂不支持"),
+            }
+            return;
+        }
+        if self.opening.replace(true) {
+            return;
+        }
+        let ticket = self.open_gen.get();
+        let switches = crate::guest_mode::switches();
+        let req = VodRequest::in_app(item.input.clone());
+        let this = Rc::downgrade(self);
+        crate::open_timing::begin();
+        let client = self.client.clone();
+        glib::spawn_future_local(async move {
+            let result = runtime::spawn(async move { vod::prepare_on(client, &req).await }).await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            if this.open_gen.get() == ticket {
+                this.opening.set(false);
+            }
+            if !open_guard_valid(
+                this.open_gen.get(),
+                ticket,
+                crate::guest_mode::switches(),
+                switches,
+            ) {
+                return;
+            }
+            let handler = this.handlers.borrow().open_prepared.clone();
+            match (result, handler) {
+                (Ok(Ok(prepared)), Some(open)) => {
+                    if let Err(e) = open(prepared) {
+                        tracing::error!(error = %e, "cannot open player page");
+                        this.toast(&format!("{e:#}"));
+                    }
+                }
+                (Ok(Ok(_)), None) => tracing::error!("shell did not connect open_prepared"),
+                (Ok(Err(e)), _) => {
+                    tracing::warn!(error = %e, "vod prepare failed");
+                    this.toast(&format!("{e:#}"));
+                }
+                (Err(e), _) => {
+                    tracing::warn!(error = %e, "vod prepare join failed");
+                    this.toast("后台任务失败");
+                }
+            }
+        });
+    }
+
+    fn start_open_pgc(self: &Rc<Self>, pgc: PgcId) {
+        if self.opening.replace(true) {
+            return;
+        }
+        tracing::debug!(?pgc, "opening pgc from history");
+        let ticket = self.open_gen.get();
+        let switches = crate::guest_mode::switches();
+        let pref = vod::saved_preference();
+        let intent = PgcRef {
+            id: pgc,
+            start: None,
+        };
+        let this = Rc::downgrade(self);
+        crate::open_timing::begin();
+        let client = self.client.clone();
+        glib::spawn_future_local(async move {
+            let result =
+                runtime::spawn(async move { vod::prepare_pgc_on(client, intent, pref).await })
+                    .await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            if this.open_gen.get() == ticket {
+                this.opening.set(false);
+            }
+            if !open_guard_valid(
+                this.open_gen.get(),
+                ticket,
+                crate::guest_mode::switches(),
+                switches,
+            ) {
+                return;
+            }
+            let handler = this.handlers.borrow().open_prepared.clone();
+            match (result, handler) {
+                (Ok(Ok(prepared)), Some(open)) => {
+                    if let Err(e) = open(prepared) {
+                        tracing::error!(error = %e, "cannot open player page");
+                        this.toast(&format!("{e:#}"));
+                    }
+                }
+                (Ok(Ok(_)), None) => tracing::error!("shell did not connect open_prepared"),
+                (Ok(Err(e)), _) => {
+                    tracing::warn!(error = %e, "pgc prepare failed");
+                    this.toast(&format!("{e:#}"));
+                }
+                (Err(e), _) => {
+                    tracing::warn!(error = %e, "pgc prepare join failed");
+                    this.toast("后台任务失败");
+                }
+            }
+        });
+    }
+
+    fn start_open_live(self: &Rc<Self>, room: i64) {
+        if self.opening.replace(true) {
+            return;
+        }
+        tracing::debug!(room, "opening live room from history");
+        let ticket = self.open_gen.get();
+        let switches = crate::guest_mode::switches();
+        let req = VodRequest::in_app(format!("https://live.bilibili.com/{room}"));
+        let this = Rc::downgrade(self);
+        crate::open_timing::begin();
+        let client = self.client.clone();
+        glib::spawn_future_local(async move {
+            let result =
+                runtime::spawn(async move { vod::prepare_input_on(client, &req).await }).await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            if this.open_gen.get() == ticket {
+                this.opening.set(false);
+            }
+            if !open_guard_valid(
+                this.open_gen.get(),
+                ticket,
+                crate::guest_mode::switches(),
+                switches,
+            ) {
+                return;
+            }
+            let opened = match result {
+                Ok(Ok(opened)) => opened,
+                Ok(Err(e)) => {
+                    tracing::warn!(error = %e, "open prepare failed");
+                    this.toast(&format!("{e:#}"));
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "open prepare join failed");
+                    this.toast("后台任务失败");
+                    return;
+                }
+            };
+            let result = match opened {
+                vod::Opened::Vod(prepared) => {
+                    let handler = this.handlers.borrow().open_prepared.clone();
+                    match handler {
+                        Some(open) => open(*prepared),
+                        None => {
+                            tracing::error!("shell did not connect open_prepared");
+                            return;
+                        }
+                    }
+                }
+                vod::Opened::Live(session) => {
+                    let handler = this.handlers.borrow().open_live.clone();
+                    match handler {
+                        Some(open) => open(*session),
+                        None => {
+                            tracing::error!("shell did not connect open_live");
+                            return;
+                        }
+                    }
+                }
+                vod::Opened::Article(article) => {
+                    if let Some(open) = this.handlers.borrow().open_article.clone() {
+                        open(article);
+                    } else {
+                        tracing::error!("shell did not connect open_article");
+                    }
+                    return;
+                }
+            };
+            if let Err(e) = result {
+                tracing::error!(error = %e, "cannot open live page");
+                this.toast(&format!("{e:#}"));
+            }
+        });
+    }
+
+    fn start_remove(self: &Rc<Self>, object: &HistoryObject, kid: &str) {
+        if kid.is_empty() {
+            return;
+        }
+        let Some(obj) = self.find_object(kid) else {
+            return;
+        };
+        if obj.busy() {
+            return;
+        }
+        obj.set_busy(true);
+        let client = self.client.clone();
+        let kid = kid.to_owned();
+        let busy_object = object.clone();
+        let this = Rc::downgrade(self);
+        crate::runtime::spawn_for_identity(async move {
+            let del_kid = kid.clone();
+            let result = runtime::spawn(async move { client.history_del(&del_kid).await }).await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            match result {
+                Ok(Ok(())) => {
+                    this.remove_kid(&kid);
+                    if this.items.n_items() == 0 {
+                        if this.model.borrow().end() {
+                            this.show_status_empty();
+                        } else {
+                            this.load_page();
+                        }
+                    }
+                }
+                Ok(Err(e)) => {
+                    this.clear_busy(&kid, &busy_object);
+                    this.toast(&history_error_message(&e));
+                }
+                Err(e) => {
+                    this.clear_busy(&kid, &busy_object);
+                    this.toast("后台任务失败");
+                    tracing::warn!(error = %e, "history del join failed");
+                }
+            }
+        });
+    }
+
+    fn find_object(&self, kid: &str) -> Option<HistoryObject> {
+        for i in 0..self.items.n_items() {
+            if let Some(obj) = self.items.item(i).and_downcast::<HistoryObject>()
+                && obj.item().delete_kid().as_deref() == Some(kid)
+            {
+                return Some(obj);
+            }
+        }
+        None
+    }
+
+    fn remove_kid(&self, kid: &str) {
+        let n = self.items.n_items();
+        if n == 1 {
+            self.park_focus();
+        }
+        for i in 0..n {
+            if let Some(obj) = self.items.item(i).and_downcast::<HistoryObject>()
+                && obj.item().delete_kid().as_deref() == Some(kid)
+            {
+                self.items.remove_at(i);
+                break;
+            }
+        }
+    }
+
+    fn clear_busy(&self, kid: &str, object: &HistoryObject) {
+        if let Some(obj) = self.find_object(kid) {
+            obj.set_busy(false);
+        }
+        object.set_busy(false);
+    }
+
+    fn show_status_loading(&self) {
+        self.retry_btn.set_visible(false);
+        self.status.set_icon_name(None);
+        self.status.set_title("加载中");
+        self.status.set_description(None);
+        self.status.set_child(Some(&self.status_spinner));
+        if self.nav_page.is_mapped() {
+            self.status_spinner.start();
+        } else {
+            self.status_spinner.stop();
+        }
+        self.stack.set_visible_child_name("status");
+    }
+
+    fn show_status_failed(&self, message: &str) {
+        self.status_spinner.stop();
+        self.status.set_icon_name(Some(crate::icons::CLOUD_OFF));
+        self.status.set_title("加载失败");
+        self.status.set_description(Some(message));
+        self.status.set_child(Some(&self.retry_btn));
+        self.retry_btn.set_visible(true);
+        self.stack.set_visible_child_name("status");
+    }
+
+    fn show_status_empty(&self) {
+        self.status_spinner.stop();
+        let title = {
+            let model = self.model.borrow();
+            if !model.keyword().is_empty() {
+                "没有匹配的视频"
+            } else {
+                empty_title(model.kind())
+            }
+        };
+        self.status.set_icon_name(Some(crate::icons::HISTORY));
+        self.status.set_title(title);
+        self.status.set_description(None);
+        self.status.set_child(None::<&gtk4::Widget>);
+        self.stack.set_visible_child_name("status");
+    }
+}
+
+fn empty_title(kind: HistoryKind) -> &'static str {
+    match kind {
+        HistoryKind::All => "还没有观看记录",
+        HistoryKind::Archive => "还没有视频观看记录",
+        HistoryKind::Live => "还没有直播观看记录",
+        HistoryKind::Article => "还没有专栏观看记录",
+    }
+}
+
+/// Confirm text naming the category that will be cleared.
+fn clear_confirm_body(kind: HistoryKind) -> String {
+    match kind {
+        HistoryKind::All => "将清空「全部」观看记录。".to_owned(),
+        kind => format!("将清空「{}」分类下的观看记录，其他分类保留。", kind.label()),
+    }
+}
+
+fn history_error_message(e: &bili_api::Error) -> String {
+    match e {
+        bili_api::Error::CsrfInvalid { .. } => "登录已过期，请重新登录".to_owned(),
+        bili_api::Error::RiskVerification { .. } => "触发 B 站风控，请稍后再试".to_owned(),
+        bili_api::Error::RateLimited { .. } => "请求过于频繁，请稍后再试".to_owned(),
+        bili_api::Error::NotLoggedIn => "请先登录".to_owned(),
+        e => e.to_string(),
+    }
+}
+
+fn build_history_list(
+    items: &HistorySectionModel,
+    cache: &Rc<CoverCache>,
+    handlers: &Rc<RefCell<Handlers>>,
+    tab_open: Option<TabOpenHooks>,
+) -> gtk4::ListView {
+    let has_tab_open = tab_open.is_some();
+    let selection = gtk4::NoSelection::new(Some(items.clone()));
+    let factory = gtk4::SignalListItemFactory::new();
+    factory.connect_setup({
+        let handlers = Rc::clone(handlers);
+        move |_, object| {
+            let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
+                return;
+            };
+            let row = LibraryRow::new();
+            if let Some(hooks) = &tab_open {
+                row.set_tab_open(hooks.clone());
+            }
+            let weak_item = list_item.downgrade();
+            watch_history_busy(list_item, BUSY);
+            {
+                let handlers = Rc::clone(&handlers);
+                row.connect_action_clicked(move |_| {
+                    let Some(list_item) = weak_item.upgrade() else {
+                        return;
+                    };
+                    let Some(item) = list_item.item().and_downcast::<HistoryObject>() else {
+                        return;
+                    };
+                    let Some(kid) = item.item().delete_kid() else {
+                        return;
+                    };
+                    if let Some(remove) = handlers.borrow().on_remove.clone() {
+                        remove(&item, &kid);
+                    }
+                });
+            }
+            list_item.set_child(Some(&row));
+        }
+    });
+    {
+        let cache = Rc::clone(cache);
+        let items = items.clone();
+        factory.connect_bind(move |_, object| {
+            let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
+                return;
+            };
+            let Some(row) = list_item.child().and_downcast::<LibraryRow>() else {
+                return;
+            };
+            let Some(history_object) = list_item.item().and_downcast::<HistoryObject>() else {
+                return;
+            };
+            let view_time = items.format_view_time(history_object.item().view_at);
+            bind_history_row(&history_object, &row, &cache, &view_time);
+            row.set_bound_tab(crate::tab_open::spec_from_history_item(
+                history_object.item(),
+            ));
+        });
+    }
+    factory.connect_unbind(|_, object| {
+        let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
+            return;
+        };
+        if let Some(row) = list_item.child().and_downcast::<LibraryRow>() {
+            row.unbind();
+        }
+    });
+    let list = gtk4::ListView::new(Some(selection), Some(factory));
+    list.set_single_click_activate(true);
+    list.add_css_class(crate::theme::LIBRARY_LIST);
+    if has_tab_open {
+        crate::tab_open::install_list_menu_keys::<LibraryRow>(&list, |row| {
+            row.popup_tab_menu(None);
+        });
+    }
+    let handlers = Rc::clone(handlers);
+    list.connect_activate(move |list, position| {
+        let Some(item) = list
+            .model()
+            .and_then(|model| model.item(position))
+            .and_downcast::<HistoryObject>()
+        else {
+            return;
+        };
+        if let Some(open) = handlers.borrow().on_activate.clone() {
+            open(&item);
+        }
+    });
+    let header_factory = gtk4::SignalListItemFactory::new();
+    header_factory.connect_setup(|_, object| {
+        if let Some(header) = object.downcast_ref::<gtk4::ListHeader>() {
+            let label = gtk4::Label::builder()
+                .xalign(0.0)
+                .css_classes([crate::theme::LIBRARY_SECTION_HEADER])
+                .build();
+            header.set_child(Some(&label));
+        }
+    });
+    {
+        let items = items.clone();
+        header_factory.connect_bind(move |_, object| {
+            let Some(header) = object.downcast_ref::<gtk4::ListHeader>() else {
+                return;
+            };
+            let Some(label) = header.child().and_downcast::<gtk4::Label>() else {
+                return;
+            };
+            let start = header.start();
+            let title = match items.bucket_at(start) {
+                Some(HistoryDateBucket::Today) => "今天",
+                Some(HistoryDateBucket::Yesterday) => "昨天",
+                _ => "更早",
+            };
+            label.set_label(title);
+            if start == 0 {
+                label.add_css_class(crate::theme::LIBRARY_SECTION_FIRST);
+            } else {
+                label.remove_css_class(crate::theme::LIBRARY_SECTION_FIRST);
+            }
+        });
+    }
+    list.set_header_factory(Some(&header_factory));
+    list
+}
+
+fn watch_history_busy(list_item: &gtk4::ListItem, property: &str) {
+    let weak = list_item.downgrade();
+    gtk4::ListItem::this_expression("item")
+        .chain_property::<HistoryObject>(property)
+        .watch(Some(list_item), move || {
+            let Some(list_item) = weak.upgrade() else {
+                return;
+            };
+            if let (Some(row), Some(object)) = (
+                list_item.child().and_downcast::<LibraryRow>(),
+                list_item.item().and_downcast::<HistoryObject>(),
+            ) {
+                row.set_action_busy(object.busy());
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(kid: i64, input: &str) -> HistoryItem {
+        HistoryItem {
+            title: kid.to_string(),
+            cover: String::new(),
+            input: input.to_owned(),
+            kid,
+            business: if kid > 0 {
+                "archive".into()
+            } else {
+                String::new()
+            },
+            oid: kid,
+            view_at: kid,
+            author_name: String::new(),
+            duration: 0,
+            progress: 0,
+            live_status: None,
+            pgc: None,
+        }
+    }
+
+    fn page(
+        items: Vec<HistoryItem>,
+        next_max: i64,
+        next_view_at: i64,
+        ended: bool,
+    ) -> HistoryCursorPage {
+        HistoryCursorPage {
+            items,
+            next: HistoryCursor {
+                max: next_max,
+                view_at: next_view_at,
+                business: String::new(),
+            },
+            ended,
+        }
+    }
+
+    fn at(t: &HistoryTicket) -> (i64, i64) {
+        (t.cursor.max, t.cursor.view_at)
+    }
+
+    #[test]
+    fn begin_load_uses_cursor_and_blocks_in_flight() {
+        let mut m = HistoryModel::new();
+        let t1 = m.begin_load().expect("idle");
+        assert_eq!(at(&t1), (0, 0));
+        assert!(m.begin_load().is_none(), "second begin must merge");
+        m.loaded(t1.clone(), page(vec![item(1, "av1")], 11, 100, false))
+            .expect("fresh generation");
+        let t2 = m.begin_load().expect("idle");
+        assert_eq!(at(&t2), (11, 100));
+    }
+
+    #[test]
+    fn loaded_dedups_kids_across_pages() {
+        let mut m = HistoryModel::new();
+        let t = m.begin_load().expect("idle");
+        let fresh = m
+            .loaded(
+                t,
+                page(
+                    vec![item(1, "av1"), item(2, "av2"), item(1, "av1")],
+                    2,
+                    2,
+                    false,
+                ),
+            )
+            .expect("fresh");
+        assert_eq!(fresh.iter().map(|i| i.kid).collect::<Vec<_>>(), [1, 2]);
+        let t = m.begin_load().expect("idle");
+        let fresh = m
+            .loaded(t, page(vec![item(2, "av2"), item(3, "av3")], 3, 3, false))
+            .expect("fresh");
+        assert_eq!(fresh.iter().map(|i| i.kid).collect::<Vec<_>>(), [3]);
+    }
+
+    #[test]
+    fn missing_kid_dedups_by_input() {
+        let mut m = HistoryModel::new();
+        let t = m.begin_load().expect("idle");
+        let a = item(0, "BV1xx411c7mD");
+        let b = item(0, "BV1xx411c7mD");
+        let fresh = m.loaded(t, page(vec![a, b], 1, 1, false)).expect("fresh");
+        assert_eq!(fresh.len(), 1);
+    }
+
+    #[test]
+    fn missing_kid_and_input_are_kept() {
+        let mut m = HistoryModel::new();
+        let t = m.begin_load().expect("idle");
+        let fresh = m
+            .loaded(t, page(vec![item(0, ""), item(0, "")], 1, 1, false))
+            .expect("fresh");
+        assert_eq!(fresh.len(), 2, "no kid/input is not a shared dedup key");
+    }
+
+    #[test]
+    fn empty_page_ends_and_blocks_further_requests() {
+        let mut m = HistoryModel::new();
+        let t = m.begin_load().expect("idle");
+        let fresh = m.loaded(t, page(Vec::new(), 0, 0, true)).expect("fresh");
+        assert!(fresh.is_empty());
+        assert!(m.end());
+        assert!(m.begin_load().is_none());
+        assert!(!m.can_autofill());
+    }
+
+    #[test]
+    fn stalled_cursor_ends() {
+        let mut m = HistoryModel::new();
+        let t = m.begin_load().expect("idle");
+        m.loaded(t, page(vec![item(1, "av1")], 0, 0, false))
+            .expect("fresh");
+        assert!(
+            m.end(),
+            "next cursor equal to the request cursor is the end"
+        );
+        assert!(m.begin_load().is_none());
+    }
+
+    #[test]
+    fn three_duplicate_batches_end() {
+        let mut m = HistoryModel::new();
+        let t = m.begin_load().expect("idle");
+        m.loaded(t, page(vec![item(1, "av1")], 10, 10, false))
+            .expect("fresh");
+        for i in 2..=3 {
+            let t = m.begin_load().expect("idle");
+            m.loaded(t, page(vec![item(1, "av1")], 10 + i64::from(i), 10, false))
+                .expect("fresh");
+            assert!(m.can_autofill(), "chain continues before three empties {i}");
+        }
+        let t = m.begin_load().expect("idle");
+        m.loaded(t, page(vec![item(1, "av1")], 20, 10, false))
+            .expect("fresh");
+        assert!(m.end(), "third duplicate batch ends");
+        assert!(m.begin_load().is_none());
+    }
+
+    #[test]
+    fn failed_allows_retry_of_same_cursor() {
+        let mut m = HistoryModel::new();
+        let t = m.begin_load().expect("idle");
+        assert!(m.failed(t));
+        let t = m.begin_load().expect("idle after failure");
+        assert_eq!(at(&t), (0, 0), "failed cursor is retried");
+        m.loaded(t, page(vec![item(1, "av1")], 1, 1, false))
+            .expect("fresh");
+    }
+
+    #[test]
+    fn autofill_blocked_while_loading() {
+        let mut m = HistoryModel::new();
+        let t = m.begin_load().expect("idle");
+        assert!(!m.can_autofill());
+        m.loaded(t, page(vec![item(1, "av1")], 1, 1, false))
+            .expect("fresh");
+        assert!(m.can_autofill());
+    }
+
+    #[test]
+    fn stale_generation_is_ignored() {
+        let mut m = HistoryModel::new();
+        let t = m.begin_load().expect("idle");
+        let stale = HistoryTicket {
+            generation: t.generation.wrapping_add(1),
+            ..t
+        };
+        assert!(
+            m.loaded(stale.clone(), page(vec![item(1, "av1")], 1, 1, false))
+                .is_none()
+        );
+        assert!(!m.failed(stale));
+    }
+
+    #[test]
+    fn kind_switch_restarts_cursor_and_keeps_kind() {
+        let mut m = HistoryModel::new();
+        assert_eq!(m.kind(), HistoryKind::All);
+        let t = m.begin_load().expect("idle");
+        assert_eq!(t.kind, HistoryKind::All);
+        m.loaded(t, page(vec![item(1, "av1")], 7, 70, false))
+            .expect("fresh");
+        let stale = m.begin_load().expect("page 2");
+        m.set_kind(HistoryKind::Live);
+        m.restart();
+        assert!(
+            m.loaded(stale, page(vec![item(2, "av2")], 8, 80, false))
+                .is_none(),
+            "answer for the old category is dropped"
+        );
+        let t = m.begin_load().expect("live page 1");
+        assert_eq!(t.kind, HistoryKind::Live);
+        assert_eq!(t.cursor, HistoryCursor::default());
+    }
+
+    #[test]
+    fn cursor_business_is_passed_back_and_counts_for_stall() {
+        let mut m = HistoryModel::new();
+        let t = m.begin_load().expect("idle");
+        let mut p = page(vec![item(1, "av1")], 5, 50, false);
+        p.next.business = "archive".into();
+        m.loaded(t, p).expect("fresh");
+        let t = m.begin_load().expect("page 2");
+        assert_eq!(t.cursor.business, "archive");
+        let mut same = page(vec![item(2, "av2")], 5, 50, false);
+        same.next.business = "archive".into();
+        m.loaded(t, same).expect("fresh");
+        assert!(m.end(), "an unchanged cursor (incl. business) is the end");
+    }
+
+    #[test]
+    fn clear_confirm_names_the_category() {
+        assert!(clear_confirm_body(HistoryKind::All).contains("全部"));
+        assert!(clear_confirm_body(HistoryKind::Archive).contains("视频"));
+        assert!(clear_confirm_body(HistoryKind::Live).contains("直播"));
+        assert!(clear_confirm_body(HistoryKind::Article).contains("专栏"));
+    }
+
+    fn search_page(items: Vec<HistoryItem>, total: i64) -> HistorySearchPage {
+        HistorySearchPage { items, total }
+    }
+
+    #[test]
+    fn search_empty_page_ends_despite_huge_total() {
+        let mut m = HistoryModel::new();
+        m.set_keyword("稿件");
+        m.restart();
+        let t = m.begin_load().expect("idle");
+        assert_eq!(t.page, 1);
+        let fresh = m
+            .loaded_search(t, search_page(Vec::new(), 10_000))
+            .expect("fresh");
+        assert!(fresh.is_empty());
+        assert!(m.end(), "search empty list is the end, not a filter skip");
+        assert!(m.begin_load().is_none());
+        assert!(!m.can_autofill());
+    }
+
+    #[test]
+    fn search_total_prestop() {
+        let mut m = HistoryModel::new();
+        m.set_keyword("foo");
+        m.restart();
+        let t = m.begin_load().expect("idle");
+        m.loaded_search(t, search_page(vec![item(1, "av1")], 20))
+            .expect("fresh");
+        assert!(m.end(), "pn * 20 >= total ends search");
+        assert!(m.begin_load().is_none());
+    }
+
+    #[test]
+    fn search_continues_until_total() {
+        let mut m = HistoryModel::new();
+        m.set_keyword("foo");
+        m.restart();
+        let t = m.begin_load().expect("page 1");
+        m.loaded_search(t, search_page(vec![item(1, "av1")], 40))
+            .expect("fresh");
+        assert!(!m.end());
+        let t = m.begin_load().expect("page 2");
+        assert_eq!(t.page, 2);
+        m.loaded_search(t, search_page(vec![item(2, "av2")], 40))
+            .expect("fresh");
+        assert!(m.end());
+        assert!(m.begin_load().is_none());
+    }
+
+    #[test]
+    fn clearing_keyword_resets_cursor() {
+        let mut m = HistoryModel::new();
+        m.set_keyword("foo");
+        m.restart();
+        let t = m.begin_load().expect("search");
+        m.loaded_search(t, search_page(vec![item(1, "av1")], 20))
+            .expect("fresh");
+        m.set_keyword("");
+        m.restart();
+        assert!(m.keyword().is_empty());
+        let t = m.begin_load().expect("cursor after clear");
+        assert_eq!(at(&t), (0, 0));
+        assert_eq!(t.page, 1);
+        assert!(!m.end());
+    }
+
+    #[test]
+    fn restart_keeps_keyword_and_increments_generation() {
+        let mut m = HistoryModel::new();
+        m.set_keyword("  稿件  ");
+        assert_eq!(m.keyword(), "稿件");
+        let t = m.begin_load().expect("idle");
+        let generation = t.generation;
+        m.restart();
+        assert_eq!(m.keyword(), "稿件");
+        let t = m.begin_load().expect("idle after restart");
+        assert_eq!(t.generation, generation.wrapping_add(1));
+        assert_eq!(t.page, 1);
+    }
+
+    #[test]
+    fn restart_drops_stale_search_answer() {
+        let mut m = HistoryModel::new();
+        m.set_keyword("foo");
+        let stale = m.begin_load().expect("idle");
+        m.restart();
+        assert!(
+            m.loaded_search(stale, search_page(vec![item(1, "av1")], 20))
+                .is_none()
+        );
+        let t = m.begin_load().expect("idle after restart");
+        let fresh = m
+            .loaded_search(t, search_page(vec![item(2, "av2")], 20))
+            .expect("fresh");
+        assert_eq!(fresh.len(), 1, "seen was cleared by restart");
+        assert_eq!(fresh[0].kid, 2);
+    }
+
+    #[test]
+    fn dedup_key_isolates_same_kid_across_businesses() {
+        let mut m = HistoryModel::new();
+        let t = m.begin_load().expect("idle");
+        let archive = item(26193, "av26193");
+        let pgc = HistoryItem {
+            title: "百妖谱".into(),
+            cover: String::new(),
+            input: String::new(),
+            kid: 26193,
+            business: "pgc".into(),
+            oid: 370908663,
+            view_at: 2,
+            author_name: String::new(),
+            duration: 0,
+            progress: 0,
+            live_status: None,
+            pgc: Some(PgcId::Episode(326789)),
+        };
+        let pgc_dup = pgc.clone();
+        let pgc_no_kid_a = HistoryItem {
+            kid: 0,
+            ..pgc.clone()
+        };
+        let pgc_no_kid_b = pgc_no_kid_a.clone();
+        let pgc_ss_no_kid = HistoryItem {
+            kid: 0,
+            pgc: Some(PgcId::Season(26193)),
+            ..pgc
+        };
+        let fresh = m
+            .loaded(
+                t,
+                page(
+                    vec![
+                        archive,
+                        pgc_dup,
+                        pgc_no_kid_a,
+                        pgc_no_kid_b,
+                        pgc_ss_no_kid,
+                        item(0, ""),
+                        item(0, ""),
+                    ],
+                    1,
+                    1,
+                    false,
+                ),
+            )
+            .expect("fresh");
+        assert_eq!(fresh.len(), 6);
+        assert_eq!(fresh[0].business, "archive");
+        assert_eq!(fresh[1].business, "pgc");
+        assert_eq!(fresh[2].pgc, Some(PgcId::Episode(326789)));
+        assert_eq!(fresh[3].pgc, Some(PgcId::Season(26193)));
+    }
+
+    #[test]
+    fn open_guard_rejects_stale_gen_or_guest_switch() {
+        assert!(open_guard_valid(3, 3, 5, 5));
+        assert!(!open_guard_valid(4, 3, 5, 5));
+        assert!(!open_guard_valid(3, 3, 6, 5));
+    }
+
+    #[test]
+    #[ignore = "requires an X11/Wayland display (run under xvfb-run)"]
+    fn history_page_widget_checks() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let criticals = Arc::new(AtomicU32::new(0));
+        {
+            let criticals = Arc::clone(&criticals);
+            glib::log_set_writer_func(move |level, fields| {
+                if level == glib::LogLevel::Critical {
+                    criticals.fetch_add(1, Ordering::Relaxed);
+                }
+                glib::log_writer_default(level, fields)
+            });
+        }
+        use adw::prelude::*;
+        adw::init().expect("display");
+        crate::theme::install();
+        crate::widgets::history_card::section_tests::history_section_model_merges_removes_and_clears();
+
+        let client =
+            bili_api::Client::new(bili_api::ClientConfig::default()).expect("bili-api client");
+        let cache = CoverCache::new(client.clone());
+        let toasts = adw::ToastOverlay::new();
+        let page_ui = HistoryPage::new_offline(client.clone(), Rc::clone(&cache), toasts.clone());
+
+        assert!(!page_ui.status_spinner.is_spinning());
+        assert!(
+            page_ui
+                .grid
+                .parent()
+                .expect("grid parent")
+                .is::<adw::ClampScrollable>()
+        );
+        assert!(
+            page_ui
+                .search_bar
+                .child()
+                .is_some_and(|c| c.is::<adw::Clamp>()),
+            "SearchBar wraps adw::Clamp(520)"
+        );
+        // Top bar order: SearchBar -> Banner -> chip_bar.
+        let search_next = page_ui.search_bar.next_sibling().expect("after search_bar");
+        assert_eq!(search_next, *page_ui.banner.upcast_ref::<gtk4::Widget>());
+        let banner_next = page_ui.banner.next_sibling().expect("after banner");
+        assert_eq!(banner_next, *page_ui.chip_bar.upcast_ref::<gtk4::Widget>());
+
+        let nav = adw::NavigationView::new();
+        nav.set_animate_transitions(false);
+        nav.push(page_ui.nav_page());
+        let win = adw::ApplicationWindow::builder()
+            .default_width(480)
+            .default_height(700)
+            .content(&toasts)
+            .build();
+        toasts.set_child(Some(&nav));
+        win.present();
+
+        let spin = |n: usize| {
+            let ctx = glib::MainContext::default();
+            for _ in 0..n {
+                while ctx.pending() {
+                    ctx.iteration(false);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        spin(10);
+
+        let now = glib::DateTime::now_local().expect("local now").to_unix();
+        let timed = |kid: i64, view_at: i64| HistoryItem {
+            view_at,
+            ..item(kid, &format!("av{kid}"))
+        };
+        // Pagination merge + head/tail/middle-merge removal + remove_all on mapped ListView.
+        let t1 = page_ui.model.borrow_mut().begin_load().expect("t1");
+        page_ui.on_loaded(
+            t1,
+            page(
+                vec![timed(1, now), timed(2, now - 5 * 86_400)],
+                2,
+                10,
+                false,
+            ),
+        );
+        spin(20);
+        let t2 = page_ui.model.borrow_mut().begin_load().expect("t2");
+        page_ui.on_loaded(
+            t2,
+            page(vec![timed(3, now - 6 * 86_400), timed(4, now)], 4, 20, true),
+        );
+        spin(20);
+        assert_eq!(page_ui.items.n_items(), 4);
+        assert_eq!(page_ui.items.section(1), (1, 3));
+        fn collect_section_headers(w: &gtk4::Widget, out: &mut Vec<(String, bool)>) {
+            if let Some(lbl) = w.downcast_ref::<gtk4::Label>()
+                && lbl.has_css_class(crate::theme::LIBRARY_SECTION_HEADER)
+            {
+                out.push((
+                    lbl.label().to_string(),
+                    lbl.has_css_class(crate::theme::LIBRARY_SECTION_FIRST),
+                ));
+            }
+            let mut c = w.first_child();
+            while let Some(n) = c {
+                collect_section_headers(&n, out);
+                c = n.next_sibling();
+            }
+        }
+        let mut rendered_headers = Vec::new();
+        collect_section_headers(page_ui.grid.upcast_ref(), &mut rendered_headers);
+        assert_eq!(
+            rendered_headers,
+            vec![
+                ("今天".to_owned(), true),
+                ("更早".to_owned(), false),
+                ("今天".to_owned(), false),
+            ],
+            "GtkListHeader factory must render real section header labels"
+        );
+        page_ui.remove_kid("archive_1");
+        page_ui.remove_kid("archive_4");
+        page_ui.remove_kid("archive_2");
+        spin(20);
+        assert_eq!(page_ui.items.n_items(), 1);
+        page_ui.items.remove_all();
+        spin(20);
+        assert_eq!(page_ui.items.n_items(), 0);
+        page_ui.model.borrow_mut().restart();
+        page_ui.items.restart();
+
+        let rows = vec![
+            item(11, "av11"),
+            HistoryItem {
+                title: "百妖谱".into(),
+                cover: String::new(),
+                input: String::new(),
+                kid: 26193,
+                business: "pgc".into(),
+                oid: 370908663,
+                view_at: 20,
+                author_name: String::new(),
+                duration: 0,
+                progress: 0,
+                live_status: None,
+                pgc: Some(PgcId::Episode(326789)),
+            },
+            HistoryItem {
+                title: "作品入口".into(),
+                cover: String::new(),
+                input: String::new(),
+                kid: 42290,
+                business: "pgc".into(),
+                oid: 0,
+                view_at: 19,
+                author_name: String::new(),
+                duration: 0,
+                progress: 0,
+                live_status: None,
+                pgc: Some(PgcId::Season(42290)),
+            },
+            HistoryItem {
+                title: "直播间".into(),
+                cover: String::new(),
+                input: String::new(),
+                kid: 99,
+                business: "live".into(),
+                oid: 23929781,
+                view_at: 18,
+                author_name: String::new(),
+                duration: 0,
+                progress: 0,
+                live_status: None,
+                pgc: None,
+            },
+            HistoryItem {
+                title: "无效 PGC".into(),
+                cover: String::new(),
+                input: String::new(),
+                kid: 0,
+                business: "pgc".into(),
+                oid: 333,
+                view_at: 17,
+                author_name: String::new(),
+                duration: 0,
+                progress: 0,
+                live_status: None,
+                pgc: None,
+            },
+        ];
+        let t = page_ui.model.borrow_mut().begin_load().expect("t");
+        page_ui.on_loaded(t, page(rows, 0, 0, true));
+        spin(10);
+        assert_eq!(page_ui.items.n_items(), 5);
+        assert!(!page_ui.status_spinner.is_spinning());
+
+        let pgc_obj = page_ui
+            .items
+            .item(1)
+            .and_downcast::<HistoryObject>()
+            .expect("pgc obj");
+        assert_eq!(pgc_obj.item().delete_kid().as_deref(), Some("pgc_26193"));
+        let invalid_obj = page_ui
+            .items
+            .item(4)
+            .and_downcast::<HistoryObject>()
+            .expect("invalid obj");
+        assert!(invalid_obj.item().delete_kid().is_none());
+
+        page_ui.opening.set(true);
+        page_ui.status_spinner.start();
+        let before_gen = page_ui.open_gen.get();
+        page_ui.teardown();
+        assert_eq!(page_ui.open_gen.get(), before_gen.wrapping_add(1));
+        assert!(!page_ui.opening.get());
+        assert!(!page_ui.status_spinner.is_spinning());
+
+        let (min_w, _, _, _) = page_ui
+            .nav_page()
+            .child()
+            .expect("child")
+            .measure(gtk4::Orientation::Horizontal, -1);
+        assert!(min_w <= 480, "min width {min_w} exceeds 480");
+
+        let ctx = glib::MainContext::default();
+        let run_ms = |ms: u64| {
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+            while std::time::Instant::now() < end {
+                while ctx.pending() {
+                    ctx.iteration(false);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let frames = Rc::new(Cell::new(0u32));
+        {
+            let frames = Rc::clone(&frames);
+            win.frame_clock()
+                .expect("clock")
+                .connect_after_paint(move |_| frames.set(frames.get() + 1));
+        }
+        run_ms(5200);
+        frames.set(0);
+        run_ms(2000);
+        assert_eq!(frames.get(), 0, "idle HistoryPage draws nothing");
+        win.close();
+
+        // Separate 1280px window verifies 520px SearchEntry & ToggleButton sync.
+        let wide_toasts = adw::ToastOverlay::new();
+        let wide_page = HistoryPage::new_offline(client, cache, wide_toasts.clone());
+        let wide_win = adw::ApplicationWindow::builder()
+            .default_width(1280)
+            .default_height(700)
+            .content(&wide_toasts)
+            .build();
+        wide_toasts.set_child(Some(wide_page.nav_page()));
+        wide_win.present();
+        run_ms(100);
+        wide_page.search_btn.set_active(true);
+        run_ms(200);
+        assert!(wide_page.search_bar.is_search_mode());
+        assert_eq!(wide_page.search_entry.width(), 506);
+        wide_page.search_bar.set_search_mode(false);
+        run_ms(150);
+        assert!(!wide_page.search_btn.is_active());
+        wide_win.close();
+        assert_eq!(
+            criticals.load(Ordering::Relaxed),
+            0,
+            "GLib logged a CRITICAL during history model mutations"
+        );
+    }
+}

@@ -1,0 +1,21 @@
+name: 功能建议
+description: 提出新功能或交互改进想法
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么问题
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案
+    validations:
+      required: true
+  - type: textarea
+    id: perf_note
+    attributes:
+      label: 对性能或出帧的影响（可选）
+      description: 是否可能增加后台定时器、持续动画、视频重绘或内存占用

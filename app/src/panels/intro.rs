@@ -1,0 +1,1159 @@
+//! Intro panel: UP (with follow), stats, interaction row (plus watch-later
+//! and share), tags, selectable description.
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::{Rc, Weak};
+
+use crate::vod::VodContent;
+use bili_api::VideoInfo;
+use gtk4::prelude::*;
+use gtk4::{gio, glib};
+use libadwaita as adw;
+
+use crate::feed_model::format_views;
+use crate::follow_button::FollowButton;
+use crate::panels::{DetailCtx, Panel, format_pubdate, on_first_map};
+use crate::pgc_follow::{PgcFollowEvent, follow_action_label, follow_summary_from_season};
+use crate::runtime;
+use crate::theme;
+use crate::watch_later;
+use crate::widgets::interact_bar::InteractBar;
+use crate::widgets::stat_icon::{StatGlyph, StatIcon};
+use crate::widgets::wrap_box::WrapBox;
+
+const COLLAPSED_LINES: i32 = 3;
+const EXPAND_CHARS: usize = 75;
+const STAT_ICON_PX: i32 = 18;
+
+/// Watch-later toggle of the current archive. The initial state is
+/// unknown (no cheap query), so every archive starts as `Idle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WatchLater {
+    Idle,
+    Added,
+    /// A write is in flight; the pre-press state is kept.
+    Busy {
+        added: bool,
+    },
+}
+
+pub struct IntroPanel {
+    widget: gtk4::Widget,
+    avatar: adw::Avatar,
+    owner_name: gtk4::Label,
+    owner_link: gtk4::Box,
+    owner_mid: Cell<i64>,
+    owner_group: gtk4::Box,
+    meta_row: WrapBox,
+    pgc_row: gtk4::Box,
+    phase: gtk4::Label,
+    pgc_follow_btn: gtk4::Button,
+    pgc_season_id: Cell<u64>,
+    pgc_channel: Cell<bili_api::PgcChannel>,
+    share: gtk4::MenuButton,
+    /// Follow button of the current UP (rebuilt only when the mid changes).
+    follow_slot: gtk4::Box,
+    follow: RefCell<Option<(i64, Rc<FollowButton>)>>,
+    stats_row: gtk4::Box,
+    stat_views: gtk4::Label,
+    stat_danmaku: gtk4::Label,
+    stat_date_box: gtk4::Box,
+    stat_date: gtk4::Label,
+    /// Like / coin / favourite buttons (state lives in `ctx.interactions`).
+    /// Held only to keep its subscription alive.
+    _actions: Rc<InteractBar>,
+    watch_later: gtk4::Button,
+    watch_state: Cell<WatchLater>,
+    /// Last watch-later toast: a new outcome replaces it.
+    watch_toast: watch_later::ToastSlot,
+    /// Last 「已复制」 toast: copying again replaces it.
+    copy_toast: RefCell<Option<adw::Toast>>,
+    /// Bumped whenever the archive (bvid) changes and on teardown; late
+    /// watch-later / tag answers compare against it.
+    archive_gen: Cell<u32>,
+    /// bvid the panel is bound to (part switches keep it).
+    bvid: RefCell<String>,
+    tags: WrapBox,
+    /// bvid whose tags were last requested (only requested while mapped).
+    tags_bvid: RefCell<String>,
+    desc: gtk4::Label,
+    expand: gtk4::Button,
+    expanded: Cell<bool>,
+    mapped: Cell<bool>,
+    request_url: Rc<RefCell<Option<String>>>,
+    ctx: Rc<DetailCtx>,
+    /// Self-weak for callbacks created from `&self` (`Panel` methods).
+    me: OnceCell<Weak<Self>>,
+}
+
+impl IntroPanel {
+    pub fn new(ctx: Rc<DetailCtx>) -> Rc<Self> {
+        let avatar = adw::Avatar::new(32, None, true);
+        let avatar_ring = gtk4::Box::builder()
+            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Center)
+            .css_classes([theme::AVATAR_RING])
+            .build();
+        avatar_ring.append(&avatar);
+        let owner_name = gtk4::Label::builder()
+            .xalign(0.0)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .css_classes([theme::DETAIL_OWNER_NAME])
+            .build();
+        // Only avatar + name open the space; the follow button sits outside
+        // that click target. Long names ellipsize before wrapping.
+        let owner_link = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .halign(gtk4::Align::Start)
+            .valign(gtk4::Align::Center)
+            .css_classes([theme::DETAIL_OWNER])
+            .build();
+        owner_link.append(&avatar_ring);
+        owner_link.append(&owner_name);
+        let follow_slot = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .valign(gtk4::Align::Center)
+            .visible(false)
+            .build();
+        let owner_group = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .valign(gtk4::Align::Center)
+            .build();
+        owner_group.append(&owner_link);
+        owner_group.append(&follow_slot);
+
+        let stat_item = |glyph: StatGlyph| -> (gtk4::Box, gtk4::Label) {
+            let icon = StatIcon::new(glyph);
+            icon.set_size_request(STAT_ICON_PX, STAT_ICON_PX);
+            let label = gtk4::Label::builder()
+                .xalign(0.0)
+                .valign(gtk4::Align::Center)
+                .build();
+            let item = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(4)
+                .valign(gtk4::Align::Center)
+                .build();
+            item.append(&icon);
+            item.append(&label);
+            (item, label)
+        };
+        let (views_box, stat_views) = stat_item(StatGlyph::Play);
+        let (danmaku_box, stat_danmaku) = stat_item(StatGlyph::Danmaku);
+        let (stat_date_box, stat_date) = stat_item(StatGlyph::Clock);
+        let stats_row = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(12)
+            .margin_top(0)
+            .valign(gtk4::Align::Center)
+            .css_classes([theme::DETAIL_STATS, "dim-label"])
+            .build();
+        stats_row.append(&views_box);
+        stats_row.append(&danmaku_box);
+        stats_row.append(&stat_date_box);
+
+        let meta_row = WrapBox::new(8, 12);
+        meta_row.set_justify_between(true);
+        meta_row.append(&stats_row);
+        meta_row.append(&owner_group);
+
+        let actions = InteractBar::new(&ctx.interactions);
+        actions.widget().set_margin_top(16);
+        let watch_later_btn = gtk4::Button::builder()
+            .icon_name(crate::icons::WATCH_LATER)
+            .css_classes(["flat", theme::INTERACT_BTN, theme::DETAIL_INTERACT_CIRCLE])
+            .valign(gtk4::Align::Center)
+            .build();
+        watch_later_btn.update_property(&[gtk4::accessible::Property::Label("稍后再看")]);
+        let share_menu = gio::Menu::new();
+        share_menu.append(Some("复制链接"), Some("intro.copy-link"));
+        share_menu.append(Some("复制当前时间链接"), Some("intro.copy-time-link"));
+        let share = theme::menu_button(&share_menu);
+        share.set_icon_name(crate::icons::SHARE);
+        share.add_css_class("flat");
+        share.add_css_class(theme::DETAIL_INTERACT_CIRCLE);
+        share.set_valign(gtk4::Align::Center);
+        share.set_tooltip_text(Some("分享"));
+        share.update_property(&[gtk4::accessible::Property::Label("分享")]);
+        actions.end().append(&watch_later_btn);
+        actions.end().append(&share);
+
+        let tags = WrapBox::new(8, 8);
+        tags.set_margin_top(20);
+        tags.set_visible(false);
+        let desc = gtk4::Label::builder()
+            .wrap(true)
+            .wrap_mode(gtk4::pango::WrapMode::WordChar)
+            .xalign(0.0)
+            .selectable(true)
+            .lines(COLLAPSED_LINES)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .margin_top(16)
+            .css_classes([theme::DETAIL_DESC])
+            .build();
+        let expand = gtk4::Button::builder()
+            .label("展开")
+            .css_classes(["flat", theme::DETAIL_EXPAND])
+            .halign(gtk4::Align::Start)
+            .margin_top(4)
+            .build();
+        let column = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(0)
+            .margin_start(16)
+            .margin_end(16)
+            .margin_top(16)
+            .margin_bottom(16)
+            .build();
+        let phase = gtk4::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .hexpand(true)
+            .valign(gtk4::Align::Center)
+            .css_classes(["dim-label", "caption"])
+            .build();
+        let pgc_follow_btn = gtk4::Button::builder()
+            .label("追番")
+            .valign(gtk4::Align::Center)
+            .css_classes(["pill", theme::DETAIL_PGC_FOLLOW])
+            .build();
+        let pgc_row = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .margin_bottom(12)
+            .visible(false)
+            .build();
+        pgc_row.append(&phase);
+        pgc_row.append(&pgc_follow_btn);
+        column.append(&pgc_row);
+        column.append(&meta_row);
+        column.append(actions.widget());
+        column.append(&tags);
+        column.append(&desc);
+        column.append(&expand);
+        let scroll = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .vexpand(true)
+            .hexpand(true)
+            .child(&column)
+            .build();
+        let root = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(0)
+            .css_classes([theme::PANEL_SURFACE])
+            .build();
+        root.append(&scroll);
+
+        let this = Rc::new(Self {
+            widget: root.upcast(),
+            avatar,
+            owner_name,
+            owner_link: owner_link.clone(),
+            owner_mid: Cell::new(0),
+            owner_group,
+            meta_row,
+            pgc_row,
+            phase,
+            pgc_follow_btn,
+            pgc_season_id: Cell::new(0),
+            pgc_channel: Cell::new(bili_api::PgcChannel::Bangumi),
+            share,
+            follow_slot,
+            follow: RefCell::new(None),
+            stats_row,
+            stat_views,
+            stat_danmaku,
+            stat_date_box,
+            stat_date,
+            _actions: actions,
+            watch_later: watch_later_btn,
+            watch_state: Cell::new(WatchLater::Idle),
+            watch_toast: Rc::default(),
+            copy_toast: RefCell::new(None),
+            archive_gen: Cell::new(0),
+            bvid: RefCell::new(String::new()),
+            tags,
+            tags_bvid: RefCell::new(String::new()),
+            desc,
+            expand,
+            expanded: Cell::new(false),
+            mapped: Cell::new(false),
+            request_url: Rc::new(RefCell::new(None)),
+            ctx,
+            me: OnceCell::new(),
+        });
+        let _ = this.me.set(Rc::downgrade(&this));
+        {
+            let weak = Rc::downgrade(&this);
+            on_first_map(&this.widget, move || {
+                if let Some(this) = weak.upgrade() {
+                    this.mapped.set(true);
+                    if let Some(owner) = this.ctx.content.borrow().owner() {
+                        this.load_avatar(&owner.name, &owner.face);
+                    }
+                    let bvid = this.bvid.borrow().clone();
+                    this.load_tags(&bvid);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&this);
+            this.expand.connect_clicked(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.toggle_expand();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&this);
+            let click = gtk4::GestureClick::new();
+            click.connect_released(move |_, _, _, _| {
+                let Some(this) = weak.upgrade() else {
+                    return;
+                };
+                let mid = this.owner_mid.get();
+                if mid <= 0 {
+                    return;
+                }
+                let name = this.owner_name.label().to_string();
+                (this.ctx.open_space)(mid, name);
+            });
+            owner_link.add_controller(click);
+        }
+        {
+            let weak = Rc::downgrade(&this);
+            this.watch_later.connect_clicked(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.on_watch_later();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&this);
+            this.pgc_follow_btn.connect_clicked(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.on_pgc_follow_clicked();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&this);
+            this.ctx.pgc_follow.subscribe_while(Box::new(move |ev| {
+                let Some(this) = weak.upgrade() else {
+                    return false;
+                };
+                let cur = this.pgc_season_id.get();
+                let relevant = match ev {
+                    PgcFollowEvent::IdentityReset => true,
+                    PgcFollowEvent::Seeded { season_id }
+                    | PgcFollowEvent::Changed { season_id, .. }
+                    | PgcFollowEvent::BusyChanged { season_id } => cur > 0 && *season_id == cur,
+                };
+                if relevant {
+                    this.sync_pgc_follow_button();
+                }
+                true
+            }));
+        }
+        this.install_share_actions();
+        this.bind_content(&this.ctx.content.borrow());
+        this
+    }
+
+    fn on_pgc_follow_clicked(&self) {
+        let (season_id, channel, summary) = {
+            let content = self.ctx.content.borrow();
+            let VodContent::Pgc { season, .. } = &*content else {
+                return;
+            };
+            (
+                season.season_id,
+                bili_api::PgcChannel::from_season_type(season.season_type),
+                follow_summary_from_season(season),
+            )
+        };
+        self.ctx.pgc_follow.toggle(
+            self.ctx.client.clone(),
+            self.ctx.toasts.clone(),
+            season_id,
+            channel,
+            Some(summary),
+        );
+    }
+
+    fn sync_pgc_follow_button(&self) {
+        let season_id = self.pgc_season_id.get();
+        if season_id == 0 {
+            return;
+        }
+        let channel = self.pgc_channel.get();
+        let btn = &self.pgc_follow_btn;
+        if !self.ctx.pgc_follow.logged_in() {
+            btn.set_label(follow_action_label(channel, false));
+            btn.set_sensitive(false);
+            btn.set_tooltip_text(Some("请先登录"));
+            btn.remove_css_class("suggested-action");
+            return;
+        }
+        match self.ctx.pgc_follow.state_of(season_id) {
+            Some(state) if state.known() => {
+                let followed = state.followed();
+                let busy = state.busy();
+                btn.set_label(follow_action_label(channel, followed));
+                btn.set_sensitive(!busy);
+                btn.set_tooltip_text(None);
+                if !followed && !busy {
+                    btn.add_css_class("suggested-action");
+                } else {
+                    btn.remove_css_class("suggested-action");
+                }
+            }
+            _ => {
+                btn.set_label(follow_action_label(channel, false));
+                btn.set_sensitive(false);
+                btn.set_tooltip_text(Some("追番状态未知"));
+                btn.remove_css_class("suggested-action");
+            }
+        }
+    }
+
+    /// `intro.copy-link` / `intro.copy-time-link` on the panel root.
+    fn install_share_actions(self: &Rc<Self>) {
+        let group = gio::SimpleActionGroup::new();
+        for (name, with_time) in [("copy-link", false), ("copy-time-link", true)] {
+            let action = gio::SimpleAction::new(name, None);
+            let weak = Rc::downgrade(self);
+            action.connect_activate(move |_, _| {
+                if let Some(this) = weak.upgrade() {
+                    this.copy_link(with_time);
+                }
+            });
+            group.add_action(&action);
+        }
+        self.widget.insert_action_group("intro", Some(&group));
+    }
+
+    /// Copy the share link of the current archive / part or PGC episode
+    /// (optionally with the playback second). The link is not logged.
+    fn copy_link(&self, with_time: bool) {
+        let url = {
+            let content = self.ctx.content.borrow();
+            let t = if with_time {
+                crate::share_link::whole_secs((self.ctx.position)())
+            } else {
+                0
+            };
+            match &*content {
+                VodContent::Archive(info) => {
+                    if info.bvid.is_empty() {
+                        return;
+                    }
+                    let page =
+                        crate::share_link::part_number(&info.pages, self.ctx.current_cid.get());
+                    crate::share_link::video_link(&info.bvid, page, t)
+                }
+                VodContent::Pgc { .. } => {
+                    let Some(target) = content.pgc_target() else {
+                        return;
+                    };
+                    crate::share_link::pgc_link(target.ep_id(), t)
+                }
+            }
+        };
+        self.widget.clipboard().set_text(&url);
+        crate::toasts::show_replacing(&self.ctx.toasts, "已复制", &self.copy_toast);
+    }
+
+    /// Rebuild the follow button when the UP changes; hide it without a
+    /// valid mid.
+    fn bind_follow(&self, mid: i64) {
+        if self.follow.borrow().as_ref().map(|(m, _)| *m) == Some(mid) {
+            return;
+        }
+        if let Some((_, old)) = self.follow.borrow_mut().take() {
+            self.follow_slot.remove(old.button());
+        }
+        if mid <= 0 {
+            self.follow_slot.set_visible(false);
+            return;
+        }
+        let toasts = self.ctx.toasts.downgrade();
+        let toast: crate::follow_button::FollowToast = Rc::new(move |message: &str| {
+            if let Some(toasts) = toasts.upgrade() {
+                crate::toasts::show(&toasts, message);
+            }
+        });
+        let content = adw::ButtonContent::builder().label("关注").build();
+        let btn = gtk4::Button::builder()
+            .child(&content)
+            .valign(gtk4::Align::Center)
+            .css_classes(["pill", theme::DETAIL_FOLLOW_BTN])
+            .build();
+        let button = FollowButton::attach_with_icons(
+            btn,
+            content,
+            self.ctx.client.clone(),
+            mid,
+            toast,
+            None,
+        );
+        self.follow_slot.append(button.button());
+        self.follow_slot.set_visible(true);
+        *self.follow.borrow_mut() = Some((mid, button));
+    }
+
+    fn render_watch_later(&self) {
+        if self.ctx.content.borrow().is_pgc() {
+            return;
+        }
+        let btn = &self.watch_later;
+        if !watch_later::logged_in(&self.ctx.client) {
+            btn.set_sensitive(false);
+            btn.set_tooltip_text(Some(watch_later::LOGIN_TOOLTIP));
+            btn.remove_css_class(theme::INTERACT_DONE);
+            return;
+        }
+        let (added, busy) = match self.watch_state.get() {
+            WatchLater::Idle => (false, false),
+            WatchLater::Added => (true, false),
+            WatchLater::Busy { added } => (added, true),
+        };
+        btn.set_sensitive(!busy);
+        btn.set_tooltip_text(Some(if added {
+            "移出稍后再看"
+        } else {
+            "稍后再看"
+        }));
+        if added {
+            btn.add_css_class(theme::INTERACT_DONE);
+        } else {
+            btn.remove_css_class(theme::INTERACT_DONE);
+        }
+    }
+
+    fn on_watch_later(self: &Rc<Self>) {
+        if self.ctx.content.borrow().is_pgc() {
+            return;
+        }
+        let added = match self.watch_state.get() {
+            WatchLater::Idle => false,
+            WatchLater::Added => true,
+            WatchLater::Busy { .. } => return,
+        };
+        if !watch_later::logged_in(&self.ctx.client) {
+            self.ctx.toast("请先登录");
+            return;
+        }
+        let (bvid, aid) = {
+            let content = self.ctx.content.borrow();
+            let Some(info) = content.archive() else {
+                return;
+            };
+            (info.bvid.clone(), i64::try_from(info.aid).unwrap_or(0))
+        };
+        if added && aid <= 0 {
+            return;
+        }
+        self.watch_state.set(WatchLater::Busy { added });
+        self.render_watch_later();
+        let generation = self.archive_gen.get();
+        let weak = Rc::downgrade(self);
+        let done = move |ok: bool| {
+            let Some(this) = weak.upgrade() else {
+                return;
+            };
+            // An answer for a previous archive only toasts.
+            if this.archive_gen.get() != generation {
+                return;
+            }
+            this.watch_state.set(if ok != added {
+                WatchLater::Added
+            } else {
+                WatchLater::Idle
+            });
+            this.render_watch_later();
+        };
+        if added {
+            watch_later::remove(
+                &self.ctx.client,
+                &self.ctx.toasts,
+                &self.watch_toast,
+                aid,
+                done,
+            );
+        } else {
+            watch_later::add(
+                &self.ctx.client,
+                &self.ctx.toasts,
+                &self.watch_toast,
+                bvid,
+                done,
+            );
+        }
+    }
+
+    /// Request tags of `bvid` once (mapped panels only). Empty or failed
+    /// answers hide the row without a toast.
+    fn load_tags(&self, bvid: &str) {
+        if self.ctx.content.borrow().is_pgc() {
+            return;
+        }
+        if !self.mapped.get() || bvid.is_empty() || *self.tags_bvid.borrow() == bvid {
+            return;
+        }
+        *self.tags_bvid.borrow_mut() = bvid.to_owned();
+        let generation = self.archive_gen.get();
+        let client = self.ctx.client.clone();
+        let req = bvid.to_owned();
+        let weak = self.weak();
+        glib::spawn_future_local(async move {
+            let result = runtime::spawn(async move { client.video_tags(&req).await }).await;
+            let Some(this) = weak.upgrade() else {
+                return;
+            };
+            if this.archive_gen.get() != generation {
+                return;
+            }
+            match result {
+                Ok(Ok(tags)) => this.show_tags(&tags),
+                Ok(Err(e)) => tracing::debug!(error = %e, "video tags failed"),
+                Err(e) => tracing::debug!(error = %e, "video tags join failed"),
+            }
+        });
+    }
+
+    fn weak(&self) -> Weak<Self> {
+        self.me.get().cloned().unwrap_or_default()
+    }
+
+    fn clear_tags(&self) {
+        self.tags.remove_all();
+        self.tags.set_visible(false);
+    }
+
+    fn show_tags(&self, tags: &[bili_api::VideoTag]) {
+        self.clear_tags();
+        for tag in tags {
+            let hash = gtk4::Label::builder()
+                .label("#")
+                .css_classes(["dim-label"])
+                .build();
+            let name_label = gtk4::Label::new(Some(&tag.name));
+            let content = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(2)
+                .halign(gtk4::Align::Center)
+                .valign(gtk4::Align::Center)
+                .build();
+            content.append(&hash);
+            content.append(&name_label);
+            let button = gtk4::Button::builder()
+                .child(&content)
+                .halign(gtk4::Align::Start)
+                .valign(gtk4::Align::Center)
+                .css_classes(["flat", theme::DETAIL_TAG])
+                .build();
+            let name = tag.name.clone();
+            let weak = self.weak();
+            button.connect_clicked(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    (this.ctx.open_search)(name.clone());
+                }
+            });
+            self.tags.append(&button);
+        }
+        self.tags.set_visible(!tags.is_empty());
+    }
+
+    fn bind_content(&self, content: &VodContent) {
+        self.ctx.park_panel_focus(&self.widget);
+        match content {
+            VodContent::Archive(info) => {
+                self.pgc_season_id.set(0);
+                self.pgc_row.set_visible(false);
+                self.owner_group.set_visible(true);
+                self.stats_row.set_visible(true);
+                self.meta_row.set_visible(true);
+                self._actions.widget().set_visible(true);
+                self.watch_later.set_visible(true);
+                self.share.set_sensitive(true);
+                self.phase.set_visible(false);
+                self.bind(info);
+            }
+            VodContent::Pgc { season, current: _ } => {
+                self.archive_gen.set(self.archive_gen.get().wrapping_add(1));
+                self.pgc_season_id.set(season.season_id);
+                self.pgc_channel
+                    .set(bili_api::PgcChannel::from_season_type(season.season_type));
+                self.bvid.borrow_mut().clear();
+                self.tags_bvid.borrow_mut().clear();
+                self.clear_tags();
+                self.watch_state.set(WatchLater::Idle);
+                self.watch_later.set_visible(false);
+                let has_up = if let Some(up) = season.up_info.as_ref() {
+                    self.owner_mid.set(up.mid);
+                    self.owner_link
+                        .set_cursor_from_name((up.mid > 0).then_some("pointer"));
+                    self.bind_follow(up.mid);
+                    self.owner_name.set_label(&up.name);
+                    self.avatar.set_text(Some(&up.name));
+                    self.avatar
+                        .set_custom_image(Option::<&gtk4::gdk::Paintable>::None);
+                    if self.mapped.get() {
+                        self.load_avatar(&up.name, &up.avatar);
+                    } else {
+                        *self.request_url.borrow_mut() = None;
+                    }
+                    self.owner_group.set_visible(true);
+                    true
+                } else {
+                    self.bind_follow(0);
+                    self.owner_mid.set(0);
+                    self.owner_link.set_cursor_from_name(None);
+                    self.owner_name.set_label("");
+                    self.avatar.set_text(None);
+                    self.avatar
+                        .set_custom_image(Option::<&gtk4::gdk::Paintable>::None);
+                    *self.request_url.borrow_mut() = None;
+                    self.owner_group.set_visible(false);
+                    false
+                };
+                let has_stat = if let Some(stat) = season.stat.as_ref() {
+                    self.stat_views.set_label(&format_views(stat.views));
+                    self.stat_danmaku.set_label(&format_views(stat.danmakus));
+                    self.stat_date_box.set_visible(false);
+                    self.stats_row.set_visible(true);
+                    true
+                } else {
+                    self.stat_views.set_label("");
+                    self.stat_danmaku.set_label("");
+                    self.stat_date_box.set_visible(false);
+                    self.stats_row.set_visible(false);
+                    false
+                };
+                self.meta_row.set_visible(has_up || has_stat);
+                let playable = content.pgc_target().is_some();
+                self._actions.widget().set_visible(playable);
+                if !playable {
+                    self.share.popdown();
+                }
+                self.share.set_sensitive(playable);
+                self.update_playback_phase();
+                self.phase.set_visible(true);
+                self.pgc_row.set_visible(true);
+                self.sync_pgc_follow_button();
+                let eval = season.evaluate.trim();
+                self.desc.set_label(eval);
+                self.desc.set_visible(!eval.is_empty());
+                self.expanded.set(false);
+                self.desc.set_lines(COLLAPSED_LINES);
+                self.desc.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                let long = eval.chars().count() > EXPAND_CHARS
+                    || eval.lines().count() > COLLAPSED_LINES as usize;
+                self.expand.set_visible(long && !eval.is_empty());
+                self.expand.set_label("展开");
+            }
+        }
+    }
+
+    fn update_playback_phase(&self) {
+        self.phase
+            .set_label(&pgc_phase_text(&(self.ctx.playback_status)()));
+    }
+
+    fn bind(&self, info: &VideoInfo) {
+        self.owner_mid.set(info.owner_mid);
+        self.owner_link
+            .set_cursor_from_name((info.owner_mid > 0).then_some("pointer"));
+        self.bind_follow(info.owner_mid);
+        if *self.bvid.borrow() != info.bvid {
+            *self.bvid.borrow_mut() = info.bvid.clone();
+            self.archive_gen.set(self.archive_gen.get().wrapping_add(1));
+            self.watch_state.set(WatchLater::Idle);
+            self.tags_bvid.borrow_mut().clear();
+            self.clear_tags();
+            self.load_tags(&info.bvid);
+        }
+        self.render_watch_later();
+        self.owner_name.set_label(&info.owner_name);
+        self.avatar.set_text(Some(&info.owner_name));
+        self.avatar
+            .set_custom_image(Option::<&gtk4::gdk::Paintable>::None);
+        if self.mapped.get() {
+            self.load_avatar(&info.owner_name, &info.owner_face);
+        } else {
+            *self.request_url.borrow_mut() = None;
+        }
+        self.stat_views.set_label(&format_views(info.stat.view));
+        self.stat_danmaku
+            .set_label(&format_views(info.stat.danmaku));
+        let date = format_pubdate(info.pubdate);
+        if date.is_empty() {
+            self.stat_date.set_label("");
+            self.stat_date_box.set_visible(false);
+        } else {
+            self.stat_date.set_label(&date);
+            self.stat_date_box.set_visible(true);
+        }
+        let desc = info.desc.trim();
+        self.desc.set_label(desc);
+        self.desc.set_visible(!desc.is_empty());
+        self.expanded.set(false);
+        self.desc.set_lines(COLLAPSED_LINES);
+        self.desc.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        let long =
+            desc.chars().count() > EXPAND_CHARS || desc.lines().count() > COLLAPSED_LINES as usize;
+        self.expand.set_visible(long && !desc.is_empty());
+        self.expand.set_label("展开");
+    }
+
+    fn load_avatar(&self, name: &str, face: &str) {
+        self.avatar.set_text(Some(name));
+        self.avatar
+            .set_custom_image(Option::<&gtk4::gdk::Paintable>::None);
+        if face.is_empty() {
+            *self.request_url.borrow_mut() = None;
+            return;
+        }
+        let url = bili_api::cover_url(face, 80, 80);
+        *self.request_url.borrow_mut() = Some(url.clone());
+        let avatar = self.avatar.downgrade();
+        let request_url = Rc::clone(&self.request_url);
+        let guard = url.clone();
+        self.ctx.cache.request_once(&url, move |texture| {
+            if request_url.borrow().as_deref() != Some(guard.as_str()) {
+                return;
+            }
+            let Some(avatar) = avatar.upgrade() else {
+                return;
+            };
+            if let Some(texture) = texture {
+                avatar.set_custom_image(Some(texture));
+            }
+        });
+    }
+
+    fn toggle_expand(&self) {
+        let next = !self.expanded.get();
+        self.expanded.set(next);
+        if next {
+            self.desc.set_lines(0);
+            self.desc.set_ellipsize(gtk4::pango::EllipsizeMode::None);
+            self.expand.set_label("收起");
+        } else {
+            self.desc.set_lines(COLLAPSED_LINES);
+            self.desc.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            self.expand.set_label("展开");
+        }
+    }
+}
+
+impl Panel for IntroPanel {
+    fn widget(&self) -> gtk4::Widget {
+        self.widget.clone()
+    }
+
+    fn on_video_changed(&self, content: &VodContent) {
+        self.bind_content(content);
+    }
+
+    fn on_playback_changed(&self, content: &VodContent) {
+        if content.is_pgc() {
+            // Same-identity access/quality changes are not content switches:
+            // preserve description expansion, selection and keyboard focus.
+            self.update_playback_phase();
+        }
+    }
+
+    fn teardown(&self) {
+        // Late tag / watch-later answers drop (toasts still show).
+        self.archive_gen.set(self.archive_gen.get().wrapping_add(1));
+    }
+}
+
+fn pgc_phase_text(playback_status: &str) -> String {
+    playback_status.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use super::{IntroPanel, pgc_phase_text};
+    use crate::interact::Interactions;
+    use crate::link_open::{LinkHooks, LinkRouter};
+    use crate::panels::{DetailCtx, Panel};
+    use crate::pgc_follow::PgcFollowStore;
+    use crate::vod::VodContent;
+    use gtk4::prelude::*;
+    use libadwaita as adw;
+
+    #[test]
+    fn pgc_phase_text_reports_playback_status_without_unwired_follow_placeholder() {
+        for status in ["完整播放", "试看"] {
+            let text = pgc_phase_text(status);
+            assert_eq!(text, status);
+            assert!(!text.contains("追番与稍后再看本阶段未接入"));
+        }
+    }
+
+    fn test_season(season_id: u64, season_type: u64, playable: bool) -> bili_api::PgcSeason {
+        let ep_json = if playable {
+            serde_json::json!({
+                "id": 3001, "ep_id": 3001, "aid": 4001,
+                "bvid": "BV1GJ411x7h7", "cid": 5001,
+                "title": "1", "long_title": "第一集", "duration": 1440000
+            })
+        } else {
+            serde_json::json!({
+                "id": 3003, "ep_id": 3003,
+                "title": "3", "long_title": "不可播集"
+            })
+        };
+        let body = serde_json::json!({
+            "code": 0,
+            "result": {
+                "season_id": season_id,
+                "media_id": 2000,
+                "type": season_type,
+                "title": "测试番剧",
+                "evaluate": "简介",
+                "cover": "",
+                "episodes": [ep_json]
+            }
+        });
+        let server =
+            crate::vod::playback::tests::LocalMock::new(vec![("/pgc/view/web/season", vec![body])]);
+        crate::vod::playback::tests::run(
+            server
+                .client()
+                .pgc_season(bili_api::PgcId::Season(season_id)),
+        )
+        .expect("season")
+    }
+
+    #[test]
+    #[ignore = "requires an X11/Wayland display (run under xvfb-run)"]
+    fn intro_pgc_follow_widget_checks() {
+        adw::init().expect("display");
+        crate::theme::install();
+        let client =
+            bili_api::Client::new(bili_api::ClientConfig::default()).expect("bili-api client");
+        let toasts = adw::ToastOverlay::new();
+        let pgc_follow = PgcFollowStore::new();
+        let season = test_season(42290, 1, true);
+        let current = season.episodes[0].clone();
+        let router_window = gtk4::Window::new();
+        let ctx = Rc::new(DetailCtx {
+            generation: Cell::new(0),
+            content: RefCell::new(VodContent::Pgc { season, current }),
+            media_dimensions: Rc::new(|| None),
+            playback_status: Rc::new(|| "完整播放".to_owned()),
+            park_focus: Rc::new(|| {}),
+            current_cid: Cell::new(5001),
+            client: client.clone(),
+            cache: crate::cover_cache::CoverCache::new(client.clone()),
+            toasts: toasts.clone(),
+            pref: bili_api::Preference::default(),
+            open_space: Rc::new(|_, _| {}),
+            open_search: Rc::new(|_| {}),
+            position: Rc::new(|| None),
+            switch: RefCell::new(None),
+            seek: RefCell::new(None),
+            router: LinkRouter::new(
+                client.clone(),
+                &router_window,
+                LinkHooks {
+                    open_space: Rc::new(|_, _| {}),
+                    open_search: Rc::new(|_| {}),
+                    open_dynamic: Rc::new(|_| {}),
+                    open_article: Rc::new(|_| {}),
+                    open_prepared: Rc::new(|_| Ok(())),
+                    open_live: Rc::new(|_| Ok(())),
+                    toast: Rc::new(|_| {}),
+                },
+            ),
+            interactions: Interactions::new(client, toasts),
+            queue: RefCell::new(None),
+            jump_queue: RefCell::new(None),
+            own_mid: 0,
+            on_subscription_changed: Rc::new(|_, _| {}),
+            pgc_follow: Rc::clone(&pgc_follow),
+            open_tab_bg: None,
+        });
+        let panel = IntroPanel::new(Rc::clone(&ctx));
+
+        // Logged out -> visible, disabled, label 追番.
+        assert!(panel.pgc_row.is_visible());
+        assert!(panel.pgc_follow_btn.is_visible());
+        assert!(!panel.pgc_follow_btn.is_sensitive());
+        assert_eq!(panel.pgc_follow_btn.label().as_deref(), Some("追番"));
+
+        // Logged in & not followed -> suggested-action, enabled.
+        pgc_follow.reset_identity(true, 1001);
+        let unfollowed = test_season(42290, 1, true);
+        let cur = unfollowed.episodes[0].clone();
+        let content = VodContent::Pgc {
+            season: unfollowed,
+            current: cur,
+        };
+        *ctx.content.borrow_mut() = content.clone();
+        pgc_follow.seed_status(42290, Some(false));
+        panel.on_video_changed(&content);
+        assert!(panel.pgc_follow_btn.is_sensitive());
+        assert!(panel.pgc_follow_btn.has_css_class("suggested-action"));
+        assert_eq!(panel.pgc_follow_btn.label().as_deref(), Some("追番"));
+
+        // Followed -> 已追番 without suggested-action or destructive-action.
+        pgc_follow.seed_status(42290, Some(true));
+        assert_eq!(panel.pgc_follow_btn.label().as_deref(), Some("已追番"));
+        assert!(!panel.pgc_follow_btn.has_css_class("suggested-action"));
+        assert!(!panel.pgc_follow_btn.has_css_class("destructive-action"));
+
+        // Unplayable cinema season still keeps follow button while _actions hides.
+        let cinema = test_season(41863, 3, false);
+        let cur_c = cinema.episodes[0].clone();
+        let c_content = VodContent::Pgc {
+            season: cinema,
+            current: cur_c,
+        };
+        *ctx.content.borrow_mut() = c_content.clone();
+        pgc_follow.seed_status(41863, Some(false));
+        panel.on_video_changed(&c_content);
+        assert!(!panel._actions.widget().is_visible());
+        assert!(panel.pgc_row.is_visible());
+        assert!(panel.pgc_follow_btn.is_sensitive());
+        assert_eq!(panel.pgc_follow_btn.label().as_deref(), Some("追剧"));
+
+        // Archive hides pgc_row.
+        let archive = VodContent::Archive(bili_api::VideoInfo {
+            bvid: "BV1GJ411x7h7".into(),
+            aid: 1,
+            title: "t".into(),
+            pic: String::new(),
+            desc: String::new(),
+            pubdate: 1_766_660_000,
+            owner_mid: 12345,
+            owner_name: "测试UP主名称".into(),
+            owner_face: String::new(),
+            stat: bili_api::VideoStat {
+                view: 12345,
+                danmaku: 678,
+                ..bili_api::VideoStat::default()
+            },
+            pages: Vec::new(),
+            season: None,
+            copyright: 1,
+        });
+        *ctx.content.borrow_mut() = archive.clone();
+        panel.on_video_changed(&archive);
+        assert!(!panel.pgc_row.is_visible());
+        assert!(panel.meta_row.is_visible());
+        assert!(panel.owner_group.is_visible());
+        assert!(panel.follow_slot.is_visible());
+        assert!(panel.stats_row.is_visible());
+
+        // No redundant "简介" header label and no `.bilinux-detail-title` label.
+        fn walk(w: &gtk4::Widget, found_intro_hdr: &mut bool, found_title_cls: &mut bool) {
+            if let Some(label) = w.downcast_ref::<gtk4::Label>()
+                && label.label() == "简介"
+            {
+                *found_intro_hdr = true;
+            }
+            if w.has_css_class("bilinux-detail-title") {
+                *found_title_cls = true;
+            }
+            let mut c = w.first_child();
+            while let Some(child) = c {
+                walk(&child, found_intro_hdr, found_title_cls);
+                c = child.next_sibling();
+            }
+        }
+        let (mut found_intro_hdr, mut found_title_cls) = (false, false);
+        walk(&panel.widget, &mut found_intro_hdr, &mut found_title_cls);
+        assert!(!found_intro_hdr, "intro panel must not render 简介 header");
+        assert!(
+            !found_title_cls,
+            "intro panel must not render duplicate detail title"
+        );
+
+        // Present to verify WrapBox tags compactness and wide/narrow meta_row alignment.
+        let test_tags = vec![
+            bili_api::VideoTag {
+                id: 1,
+                name: "AI".into(),
+                kind: String::new(),
+            },
+            bili_api::VideoTag {
+                id: 2,
+                name: "这是一个比较长的测试标签".into(),
+                kind: String::new(),
+            },
+        ];
+        panel.show_tags(&test_tags);
+        let win = gtk4::Window::builder()
+            .default_width(600)
+            .default_height(400)
+            .child(&panel.widget)
+            .build();
+        win.present();
+        let pump = |ms: u64| {
+            let ctx = gtk4::glib::MainContext::default();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+            while std::time::Instant::now() < deadline {
+                while ctx.pending() {
+                    ctx.iteration(false);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        pump(120);
+
+        let tag1 = panel.tags.first_child().expect("first tag");
+        let tag2 = tag1.next_sibling().expect("second tag");
+        assert!(
+            tag2.width() > tag1.width() + 40,
+            "tag widths must fit their labels ({} vs {})",
+            tag1.width(),
+            tag2.width()
+        );
+        let meta_w = panel.meta_row.width() as f32;
+        let stats_b = panel
+            .stats_row
+            .compute_bounds(&panel.meta_row)
+            .expect("stats bounds");
+        let owner_b = panel
+            .owner_group
+            .compute_bounds(&panel.meta_row)
+            .expect("owner bounds");
+        assert!(
+            (owner_b.x() + owner_b.width() - meta_w).abs() <= 1.0,
+            "owner_group must align flush right on wide panel: {owner_b:?} in {meta_w}"
+        );
+        let stats_cy = stats_b.y() + stats_b.height() * 0.5;
+        let owner_cy = owner_b.y() + owner_b.height() * 0.5;
+        assert!(
+            (stats_cy - owner_cy).abs() <= 2.0,
+            "stats ({stats_b:?}) and owner ({owner_b:?}) must be vertically centered on the same row"
+        );
+
+        win.set_default_size(360, 400);
+        pump(150);
+        let stats_n = panel
+            .stats_row
+            .compute_bounds(&panel.meta_row)
+            .expect("stats narrow");
+        let owner_n = panel
+            .owner_group
+            .compute_bounds(&panel.meta_row)
+            .expect("owner narrow");
+        assert!(
+            owner_n.y() >= stats_n.y() + stats_n.height(),
+            "owner_group must wrap cleanly on narrow panel: {stats_n:?} vs {owner_n:?}"
+        );
+        win.destroy();
+    }
+}

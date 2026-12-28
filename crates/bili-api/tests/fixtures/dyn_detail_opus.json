@@ -1,0 +1,85 @@
+{
+  "code": 0,
+  "message": "0",
+  "ttl": 1,
+  "data": {
+    "item": {
+      "basic": {
+        "comment_id_str": "300000001",
+        "comment_type": 11,
+        "like_icon": {"action_url": "", "end_url": "", "id": 0, "start_url": ""},
+        "rid_str": "300000001"
+      },
+      "id_str": "1100000000000000001",
+      "modules": {
+        "module_author": {
+          "avatar": {},
+          "face": "http://i0.hdslb.com/bfs/face/test-face.jpg",
+          "face_nft": false,
+          "following": true,
+          "jump_url": "//space.bilibili.com/10001/dynamic",
+          "label": "",
+          "mid": 10001,
+          "name": "测试作者",
+          "pub_action": "",
+          "pub_location_text": "",
+          "pub_time": "2小时前",
+          "pub_ts": 1793800000,
+          "type": "AUTHOR_TYPE_NORMAL",
+          "views_text": ""
+        },
+        "module_dynamic": {
+          "additional": null,
+          "desc": null,
+          "major": {
+            "opus": {
+              "fold_action": ["展开", "收起"],
+              "jump_url": "//www.bilibili.com/opus/1100000000000000001",
+              "pics": [
+                {"aigc": null, "height": 1080, "live_url": null, "size": 312.5, "url": "http://i0.hdslb.com/bfs/new_dyn/test-0.jpg", "width": 1920},
+                {"aigc": null, "height": 21549, "live_url": null, "size": 17563.0, "url": "http://i0.hdslb.com/bfs/new_dyn/test-1.jpg", "width": 3901},
+                {"aigc": null, "height": 1000, "live_url": null, "size": 120.0, "url": "http://i0.hdslb.com/bfs/new_dyn/test-2.jpg", "width": 1000},
+                {"aigc": null, "height": 1000, "live_url": null, "size": 120.0, "url": "http://i0.hdslb.com/bfs/new_dyn/test-3.jpg", "width": 1000},
+                {"aigc": null, "height": 1000, "live_url": null, "size": 120.0, "url": "http://i0.hdslb.com/bfs/new_dyn/test-4.jpg", "width": 1000},
+                {"aigc": null, "height": 1000, "live_url": null, "size": 120.0, "url": "http://i0.hdslb.com/bfs/new_dyn/test-5.jpg", "width": 1000},
+                {"aigc": null, "height": 1000, "live_url": null, "size": 120.0, "url": "http://i0.hdslb.com/bfs/new_dyn/test-6.jpg", "width": 1000},
+                {"aigc": null, "height": 1000, "live_url": null, "size": 120.0, "url": "http://i0.hdslb.com/bfs/new_dyn/test-7.jpg", "width": 1000},
+                {"aigc": null, "height": 1000, "live_url": null, "size": 120.0, "url": "http://i0.hdslb.com/bfs/new_dyn/test-8.jpg", "width": 1000},
+                {"aigc": null, "height": 1000, "live_url": null, "size": 120.0, "url": "http://i0.hdslb.com/bfs/new_dyn/test-9.jpg", "width": 1000}
+              ],
+              "style": 0,
+              "summary": {
+                "has_more": false,
+                "paragraphs": null,
+                "rich_text_nodes": [
+                  {"orig_text": "#测试话题#", "jump_url": "//search.bilibili.com/all?keyword=test", "text": "#测试话题#", "type": "RICH_TEXT_NODE_TYPE_TOPIC"},
+                  {"orig_text": "第一行 <b>&amp;</b>\n第二行", "text": "第一行 <b>&amp;</b>\n第二行", "type": "RICH_TEXT_NODE_TYPE_TEXT"},
+                  {
+                    "emoji": {"icon_url": "http://i0.hdslb.com/bfs/emote/test-doge.png", "size": 1, "text": "[doge]", "type": 1},
+                    "orig_text": "[doge]",
+                    "text": "[doge]",
+                    "type": "RICH_TEXT_NODE_TYPE_EMOJI"
+                  },
+                  {"orig_text": "", "text": "", "type": "RICH_TEXT_NODE_TYPE_TEXT"}
+                ],
+                "text": "#测试话题#第一行 <b>&amp;</b>\n第二行[doge]"
+              },
+              "title": "测试标题"
+            },
+            "type": "MAJOR_TYPE_OPUS"
+          },
+          "topic": null
+        },
+        "module_stat": {
+          "coin": {"count": 3, "forbidden": false},
+          "comment": {"count": 9, "disabled": false, "forbidden": false, "hidden": false},
+          "favorite": {"count": 1, "forbidden": false},
+          "forward": {"count": 2, "forbidden": false},
+          "like": {"count": 12345, "forbidden": false, "status": false}
+        }
+      },
+      "type": "DYNAMIC_TYPE_DRAW",
+      "visible": true
+    }
+  }
+}

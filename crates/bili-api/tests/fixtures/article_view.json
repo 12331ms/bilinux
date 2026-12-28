@@ -1,0 +1,65 @@
+{
+  "code": 0,
+  "message": "0",
+  "ttl": 1,
+  "data": {
+    "id": 41000001,
+    "title": "测试旧专栏",
+    "summary": "测试摘要",
+    "banner_url": "https://i0.hdslb.com/bfs/article/fixture-banner.jpg@90p.webp",
+    "author": {"mid": 1000, "name": "测试作者", "face": "http://i2.hdslb.com/bfs/face/fixture-face.jpg"},
+    "image_urls": ["https://i0.hdslb.com/bfs/article/fixture-cover.jpg"],
+    "publish_time": 1509517123,
+    "stats": {"view": 242, "favorite": 5, "like": 9, "dislike": 0, "reply": 1, "share": 0, "coin": 3, "dynamic": 1},
+    "list": {"id": 300001, "name": "测试文集"},
+    "is_like": false,
+    "type": 0,
+    "content": "<p>never parsed</p>",
+    "dyn_id_str": "",
+    "opus": {
+      "opus_id": "",
+      "content": {
+        "paragraphs": [
+          {
+            "para_type": 9,
+            "format": {"indent": {}, "heading_type": 1},
+            "text": {"nodes": [{"node_type": 1, "word": {"words": "测试标题", "font_size": 24, "style": {"bold": true}, "font_level": "xxLarge"}}]}
+          },
+          {
+            "para_type": 1,
+            "format": {"align": 2},
+            "text": {
+              "nodes": [
+                {"node_type": 1, "word": {"words": "巨", "font_size": 24, "color": "#F85A54", "dark_color": "#D1403E", "style": {"bold": true}, "font_level": "xxLarge"}},
+                {"node_type": 4, "link": {"show_text": "#测试话题#", "link_type": 14}},
+                {"node_type": 4, "link": {"show_text": "测试动态链接", "link_type": 39, "biz_id": "1100000000000000202"}},
+                {"node_type": 7, "word": {"words": "未知节点"}}
+              ]
+            }
+          },
+          {"para_type": 2, "pic": {"pics": [{"url": "http://i0.hdslb.com/bfs/article/fixture-pic.png", "width": 96, "height": 45, "size": 5.74}]}},
+          {"para_type": 3, "line": {"line_type": 1}},
+          {"para_type": 4, "format": {"combine_hash": "blockquote_a"}, "text": {"nodes": [{"node_type": 1, "word": {"words": "引用一"}}]}},
+          {"para_type": 4, "format": {"combine_hash": "blockquote_a"}, "text": {"nodes": [{"node_type": 1, "word": {"words": "引用二"}}]}},
+          {"para_type": 4, "format": {"combine_hash": "blockquote_b"}, "text": {"nodes": [{"node_type": 1, "word": {"words": "另一段引用"}}]}},
+          {"para_type": 5, "format": {"list_format": {"level": 1, "order": 3, "theme": "arabic_num"}, "combine_hash": "list_1"}, "text": {"nodes": [{"node_type": 1, "word": {"words": "有序三"}}]}},
+          {"para_type": 5, "format": {"list_format": {"level": 2, "order": 1, "theme": "arabic_num"}, "combine_hash": "list_1"}, "text": {"nodes": [{"node_type": 1, "word": {"words": "有序嵌套"}}]}},
+          {"para_type": 6, "format": {"list_format": {"level": 1, "order": 1}}, "text": {"nodes": [{"node_type": 1, "word": {"words": "无序一"}}]}},
+          {"para_type": 6, "format": {"list_format": {"level": 1, "order": 2}}, "text": {"nodes": [{"node_type": 1, "word": {"words": "无序二"}}]}},
+          {
+            "para_type": 7,
+            "link_card": {"card": {"show_text": "测试视频卡", "link": "https://www.bilibili.com/video/BV1GJ411x7h7", "link_type": 41, "biz_id": "170001"}}
+          },
+          {
+            "para_type": 7,
+            "link_card": {"card": {"show_text": "测试专栏卡", "link": "https://www.bilibili.com/opus/1100000000000000303", "link_type": 39, "biz_id": "1100000000000000303"}},
+            "default_text": "测试专栏卡"
+          },
+          {"para_type": 7, "link_card": {"card": {"show_text": "", "link_type": 99}}, "default_text": "默认文字"},
+          {"para_type": 8, "code": {"lang": "plaintext", "content": "x = 1"}},
+          {"para_type": 42}
+        ]
+      }
+    }
+  }
+}

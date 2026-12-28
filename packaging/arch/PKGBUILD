@@ -1,0 +1,43 @@
+# Maintainer: zurrL <70477111+12331ms@users.noreply.github.com>
+pkgname=bilinux
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Third-party Bilibili desktop client for Linux (GTK4 / libadwaita / libmpv)"
+arch=('x86_64')
+url="https://github.com/12331ms/bilinux"
+license=('GPL-3.0-or-later')
+depends=('gtk4' 'libadwaita' 'mpv' 'libglvnd')
+makedepends=('cargo' 'pkgconf' 'glib2')
+optdepends=(
+  'gnome-keyring: Secret Service credential storage for login'
+  'kwallet: Secret Service credential storage for KDE'
+  'libva-mesa-driver: VA-API hardware decode for AMD/Intel GPUs'
+  'intel-media-driver: VA-API hardware decode for newer Intel GPUs'
+  'nvidia-utils: NVDEC hardware decode for NVIDIA GPUs'
+)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+# Run `updpkgsums` after publishing the matching release tag.
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p bilinux
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 "target/release/bilinux" "$pkgdir/usr/bin/bilinux"
+  install -Dm644 "app/packaging/io.github._12331ms.Bilinux.desktop" \
+    "$pkgdir/usr/share/applications/io.github._12331ms.Bilinux.desktop"
+  install -Dm644 "app/packaging/io.github._12331ms.Bilinux.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github._12331ms.Bilinux.svg"
+  install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

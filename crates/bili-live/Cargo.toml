@@ -1,0 +1,36 @@
+[package]
+name = "bili-live"
+version = "0.1.0"
+description = "Bilibili live danmaku websocket: packet codec, command projection, worker (no GTK/mpv)"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "bili_live"
+path = "src/lib.rs"
+
+[dependencies]
+bili-api.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+futures-util.workspace = true
+flate2.workspace = true
+brotli.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+wiremock.workspace = true
+tracing-subscriber.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "net"] }
+
+[lints]
+workspace = true

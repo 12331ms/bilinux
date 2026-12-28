@@ -1,0 +1,36 @@
+name: 性能问题
+description: 报告 CPU/GPU 占用偏高、掉帧、功耗异常或静止出帧问题
+labels: [performance]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        性能优化需要可对比的基准数据。请尽量附上同视频下独立 `mpv` 的对照数值（测量口径见 `docs/architecture/perf-measurement.md`）。
+  - type: input
+    id: hardware
+    attributes:
+      label: 硬件、显示器与合成器
+      description: GPU / 驱动、分辨率 / 刷新率 / 缩放、合成器
+      placeholder: RTX 4060 Laptop / 2560x1600 @ 240Hz scale 1.5 / niri
+    validations:
+      required: true
+  - type: input
+    id: media
+    attributes:
+      label: 视频与弹幕条件
+      description: 编码格式、分辨率、帧率、弹幕开关与渲染模式
+      placeholder: 1080p60 H.264 / 弹幕开（auto）
+    validations:
+      required: true
+  - type: textarea
+    id: comparison
+    attributes:
+      label: 与独立 mpv 的对比数据
+      description: 建议采集单窗口 12–20 秒逐秒中位数（CPU%、合成器 CPU%、GPU W）
+    validations:
+      required: true
+  - type: textarea
+    id: stats
+    attributes:
+      label: BILINUX_STATS=1 输出片段（脱敏后）
+      render: text

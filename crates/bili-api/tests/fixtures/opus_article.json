@@ -1,0 +1,297 @@
+{
+  "code": 0,
+  "message": "0",
+  "ttl": 1,
+  "data": {
+    "item": {
+      "id_str": "1100000000000000101",
+      "type": 1,
+      "basic": {
+        "comment_type": 12,
+        "comment_id_str": "41000001",
+        "rid_str": "41000001",
+        "uid": "1000",
+        "title": "测试专栏标题 - 哔哩哔哩",
+        "collection_id": "300001",
+        "article_type": 4,
+        "is_only_fans": false
+      },
+      "modules": [
+        {
+          "module_type": "MODULE_TYPE_TOP",
+          "module_top": {
+            "display": {
+              "type": 1,
+              "album": {"pics": [{"url": "http://i0.hdslb.com/bfs/article/fixture-top.jpg", "width": 768, "height": 430}]},
+              "video": null
+            }
+          }
+        },
+        {"module_type": "MODULE_TYPE_TITLE", "module_title": {"text": "测试专栏标题"}},
+        {
+          "module_type": "MODULE_TYPE_AUTHOR",
+          "module_author": {
+            "mid": 1000,
+            "name": "测试作者",
+            "face": "https://i2.hdslb.com/bfs/face/fixture-face.jpg",
+            "jump_url": "//space.bilibili.com/1000",
+            "pub_ts": "1744789924",
+            "pub_time": "2025年04月16日 15:52"
+          }
+        },
+        {
+          "module_type": "MODULE_TYPE_COLLECTION",
+          "module_collection": {"id": "300001", "name": "测试文集", "count": "5篇", "title": "收录于文集"}
+        },
+        {
+          "module_type": "MODULE_TYPE_CONTENT",
+          "module_content": {
+            "paragraphs": [
+              {
+                "para_type": 8,
+                "align": 0,
+                "format": {"align": 0, "indent": {"first_line_indent": 0, "indent": 0}},
+                "heading": {
+                  "level": 2,
+                  "nodes": [
+                    {
+                      "type": "TEXT_NODE_TYPE_WORD",
+                      "word": {
+                        "words": "测试标题",
+                        "font_size": 22,
+                        "color": "var(--Re5, #F85A54)",
+                        "dark_color": "#D1403E",
+                        "style": {"bold": true, "italic": false, "strikethrough": false, "underline": false},
+                        "font_level": "xLarge",
+                        "bili_theme": "Re5"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "para_type": 1,
+                "align": 1,
+                "format": {"align": 1, "indent": {"first_line_indent": 0, "indent": 1}},
+                "text": {
+                  "nodes": [
+                    {
+                      "type": "TEXT_NODE_TYPE_WORD",
+                      "word": {
+                        "words": "样式",
+                        "font_size": 17,
+                        "style": {"bold": true, "italic": true, "strikethrough": true, "underline": true},
+                        "font_level": "regular"
+                      }
+                    },
+                    {
+                      "type": "TEXT_NODE_TYPE_WORD",
+                      "word": {
+                        "words": "荧光",
+                        "font_size": 17,
+                        "color": "var(--Ga8, #484C53)",
+                        "dark_color": "#B9BDC2",
+                        "style": {"bold": false, "background": "linear-gradient(transparent 50%, var(--Ly4, #FFDC40) 50%)"},
+                        "font_level": "large",
+                        "bg_style": {"style": 1, "color": {"color": "#FFDC40", "dark_color": "#C9A912", "bili_theme": "Ly4"}}
+                      }
+                    },
+                    {
+                      "type": "TEXT_NODE_TYPE_WORD",
+                      "word": {
+                        "words": "白底",
+                        "font_size": 17,
+                        "style": {"background": "linear-gradient(transparent 50%, var(--Wh0, #FFFFFF) 50%)"},
+                        "font_level": "regular",
+                        "bg_style": {"style": 1, "color": {"color": "#FFFFFF", "dark_color": "#17181A", "bili_theme": "Wh0"}}
+                      }
+                    },
+                    {
+                      "type": "TEXT_NODE_TYPE_RICH",
+                      "rich": {
+                        "type": "RICH_TEXT_NODE_TYPE_OPUS",
+                        "text": "（相关专栏）",
+                        "orig_text": "（相关专栏）",
+                        "jump_url": "https://www.bilibili.com/opus/1100000000000000202",
+                        "rid": "1100000000000000202"
+                      }
+                    },
+                    {
+                      "type": "TEXT_NODE_TYPE_RICH",
+                      "rich": {"type": "RICH_TEXT_NODE_TYPE_TOPIC", "text": "#测试话题#", "jump_url": "//search.bilibili.com/all?keyword=x"}
+                    },
+                    {
+                      "type": "TEXT_NODE_TYPE_RICH",
+                      "rich": {"type": "RICH_TEXT_NODE_TYPE_AV", "text": "测试视频", "jump_url": "https://www.bilibili.com/video/BV1GJ411x7h7", "rid": "170001"}
+                    },
+                    {
+                      "type": "TEXT_NODE_TYPE_RICH",
+                      "rich": {"type": "RICH_TEXT_NODE_TYPE_CV", "text": "cv41000002", "jump_url": "//www.bilibili.com/read/cv41000002/", "rid": "41000002"}
+                    },
+                    {"type": "TEXT_NODE_TYPE_RICH", "rich": {"type": "RICH_TEXT_NODE_TYPE_EMOJI", "text": "[doge]", "emoji": {"text": "[doge]"}}},
+                    {"type": "TEXT_NODE_TYPE_FORMULA", "formula": {"latex_content": "E=mc^2"}},
+                    {"type": "TEXT_NODE_TYPE_WORD", "word": {"words": "", "font_size": 17}}
+                  ]
+                }
+              },
+              {
+                "para_type": 2,
+                "align": 0,
+                "format": {"align": 0},
+                "pic": {
+                  "pics": [
+                    {
+                      "url": "http://i0.hdslb.com/bfs/new_dyn/fixture-pic1.png",
+                      "width": 1122,
+                      "height": 1402,
+                      "size": 1061.24,
+                      "aigc": 0,
+                      "warning": {"type": 1, "text": "该内容疑似人工智能生成"},
+                      "comment": "测试图注"
+                    }
+                  ],
+                  "style": 2
+                }
+              },
+              {
+                "para_type": 2,
+                "pic": {
+                  "pics": [
+                    {"url": "https://i0.hdslb.com/bfs/new_dyn/fixture-pic2.png", "width": "800", "height": "400"},
+                    {"url": "https://i0.hdslb.com/bfs/new_dyn/fixture-pic3.png", "width": 800, "height": 400},
+                    {"url": "", "width": 1, "height": 1}
+                  ],
+                  "style": 1
+                }
+              },
+              {"para_type": 3, "align": 0, "format": {"align": 0}, "line": {"line_type": 1}},
+              {"para_type": 3, "line": {"line_type": 2, "pic": {"url": "//i0.hdslb.com/bfs/article/fixture-cutoff.png"}}},
+              {
+                "para_type": 4,
+                "align": 0,
+                "blockquote": {
+                  "children": [
+                    {
+                      "para_type": 1,
+                      "align": 0,
+                      "format": {"align": 0},
+                      "text": {
+                        "nodes": [
+                          {
+                            "type": "TEXT_NODE_TYPE_WORD",
+                            "word": {"words": "引用行", "font_size": 17, "color": "rgba(var(--Ga9_rgb), 0.6)", "font_level": "regular"}
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "para_type": 5,
+                "align": 0,
+                "format": {"align": 0},
+                "list": {
+                  "style": 1,
+                  "start": 1,
+                  "items": [],
+                  "theme": "arabic_num",
+                  "children": [
+                    {
+                      "order_style": {"bold": false},
+                      "level": 1,
+                      "order": 1,
+                      "children": [
+                        {"para_type": 1, "align": 0, "text": {"nodes": [{"type": "TEXT_NODE_TYPE_WORD", "word": {"words": "第一项", "font_size": 17, "font_level": "regular"}}]}}
+                      ]
+                    },
+                    {
+                      "order_style": {"bold": false},
+                      "level": 2,
+                      "order": 1,
+                      "children": [
+                        {"para_type": 1, "align": 0, "text": {"nodes": [{"type": "TEXT_NODE_TYPE_WORD", "word": {"words": "嵌套项", "font_size": 17, "font_level": "regular"}}]}}
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "para_type": 5,
+                "list": {
+                  "style": 2,
+                  "start": 0,
+                  "items": [
+                    {"level": 1, "order": 1, "nodes": [{"type": "TEXT_NODE_TYPE_WORD", "word": {"words": "旧式项", "font_size": 17}}]}
+                  ],
+                  "theme": "dot"
+                }
+              },
+              {
+                "para_type": 6,
+                "align": 0,
+                "format": {"align": 0},
+                "link_card": {
+                  "card": {
+                    "type": "LINK_CARD_TYPE_EVA3_VIDEO",
+                    "oid": "170001",
+                    "eva3_video": {
+                      "card_style": 1,
+                      "info": {
+                        "avid": "170001",
+                        "cid": "279786",
+                        "bvid": "BV1GJ411x7h7",
+                        "cover": "http://i1.hdslb.com/bfs/archive/fixture-cover.jpg",
+                        "jump_url": "https://www.bilibili.com/video/BV1GJ411x7h7?cid=279786&p=1",
+                        "title": "测试视频卡",
+                        "desc": "测试简介"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "para_type": 6,
+                "link_card": {
+                  "card": {
+                    "type": "LINK_CARD_TYPE_EVA3_OPUS",
+                    "oid": "1100000000000000303",
+                    "eva3_opus": {
+                      "card_style": 0,
+                      "info": {
+                        "opus_id": "1100000000000000303",
+                        "title": "测试专栏卡",
+                        "jump_url": "https://www.bilibili.com/opus/1100000000000000303",
+                        "author_name": "测试作者",
+                        "pics": [{"src": "http://i0.hdslb.com/bfs/article/fixture-card.png", "width": "1508", "height": "441"}]
+                      }
+                    }
+                  }
+                }
+              },
+              {"para_type": 6, "link_card": {"card": {"type": "LINK_CARD_TYPE_ITEM_NULL", "item_null": {"text": "视频"}}}},
+              {"para_type": 6, "link_card": {"card": {"type": "LINK_CARD_TYPE_GOODS", "goods": {"title": "测试商品"}}}},
+              {"para_type": 6, "link_card": {"card": {"type": "LINK_CARD_TYPE_NEW_THING"}}},
+              {"para_type": 7, "align": 0, "format": {"align": 0}, "code": {"lang": "rust", "content": "fn main() {}\n"}},
+              {"para_type": 99, "mystery": {}}
+            ]
+          }
+        },
+        {
+          "module_type": "MODULE_TYPE_COPYRIGHT",
+          "module_copyright": {"text": "", "jump_url": "", "right_text": "cv41000001", "left_text": "本文为我原创，未经授权禁止转载"}
+        },
+        {
+          "module_type": "MODULE_TYPE_STAT",
+          "module_stat": {
+            "forward": {"status": false, "count": 1, "forbidden": false},
+            "comment": {"status": false, "count": 2, "forbidden": false},
+            "like": {"status": true, "count": 9, "forbidden": false},
+            "coin": {"status": false, "count": 3, "forbidden": false},
+            "favorite": {"status": false, "count": "1.2万", "forbidden": false}
+          }
+        }
+      ]
+    }
+  }
+}

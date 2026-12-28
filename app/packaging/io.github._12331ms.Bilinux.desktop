@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=bilinux
+Comment=Third-party Bilibili desktop client
+Exec=bilinux
+Icon=io.github._12331ms.Bilinux
+Terminal=false
+Categories=AudioVideo;Video;Player;TV;
+Keywords=bilibili;video;danmaku;
+StartupNotify=true
+DBusActivatable=false
+X-GNOME-UsesNotifications=false

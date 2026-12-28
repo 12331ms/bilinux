@@ -1,0 +1,144 @@
+{
+  "code": 0,
+  "message": "0",
+  "ttl": 1,
+  "data": {
+    "cursor": {
+      "is_begin": true,
+      "prev": 0,
+      "next": 0,
+      "is_end": false,
+      "mode": 3,
+      "mode_text": "热门评论",
+      "all_count": 128,
+      "support_mode": [2, 3],
+      "pagination_reply": {"next_offset": "fixture-offset-1"}
+    },
+    "upper": {"mid": 1000, "top": null, "vote": null},
+    "control": {"input_disable": true, "root_input_text": "测试占位", "child_input_text": "测试回复占位"},
+    "top": {"admin": null, "upper": null, "vote": null},
+    "top_replies": [
+      {
+        "rpid": 5001, "rpid_str": "5001",
+        "oid": 900001, "type": 1, "mid": 1000,
+        "root": 0, "root_str": "0", "parent": 0, "parent_str": "0", "dialog": 0, "dialog_str": "0",
+        "count": 0, "rcount": 0, "like": 77, "action": 1, "ctime": 1762400000,
+        "member": {
+          "mid": "1000", "uname": "测试UP主", "avatar": "http://i0.hdslb.com/bfs/face/fixture-up.jpg",
+          "level_info": {"current_level": 6},
+          "vip": {"vipType": 2, "vipStatus": 1, "nickname_color": "#FB7299"},
+          "is_senior_member": 1
+        },
+        "content": {"message": "置顶说明", "members": [], "emote": null, "jump_url": {}},
+        "replies": null,
+        "up_action": {"like": false, "reply": false},
+        "card_label": null,
+        "reply_control": {"is_up_top": true, "location": "IP属地：北京", "time_desc": "1天前发布", "max_line": 6}
+      }
+    ],
+    "replies": [
+      {
+        "rpid": 2001, "rpid_str": "2001",
+        "oid": 900001, "type": 1, "mid": 2222,
+        "root": 0, "root_str": "0", "parent": 0, "parent_str": "0", "dialog": 0, "dialog_str": "0",
+        "count": 4, "rcount": 4, "like": 1234, "action": 0, "ctime": 1762300000,
+        "member": {
+          "mid": "2222", "uname": "测试大会员", "avatar": "https://i0.hdslb.com/bfs/face/fixture-a.jpg",
+          "level_info": {"current_level": 5},
+          "vip": {"vipType": 2, "vipStatus": 1, "nickname_color": "#FB7299"}
+        },
+        "content": {
+          "message": "开头[微笑]中间[热词系列_大表情]结尾 测试关键词",
+          "members": [],
+          "emote": {
+            "[微笑]": {"id": 1, "text": "[微笑]", "url": "http://i0.hdslb.com/bfs/emote/fixture-smile.png", "meta": {"size": 1}},
+            "[热词系列_大表情]": {"id": 2, "text": "[热词系列_大表情]", "url": "http://i0.hdslb.com/bfs/emote/fixture-big.png", "meta": {"size": 2}}
+          },
+          "jump_url": {
+            "测试关键词": {"title": "测试关键词", "prefix_icon": "", "pc_url": "", "extra": {}},
+            "不在正文里": {"title": "不在正文里"}
+          },
+          "pictures": [
+            {"img_src": "http://i0.hdslb.com/bfs/new_dyn/fixture-pic1.jpg", "img_width": 1920, "img_height": 1080, "img_size": 321.5},
+            {"img_src": "https://i0.hdslb.com/bfs/new_dyn/fixture-pic2.png", "img_width": 800, "img_height": 3000, "img_size": 512}
+          ]
+        },
+        "replies": [
+          {
+            "rpid": 3001, "rpid_str": "3001",
+            "oid": 900001, "type": 1, "mid": 3333,
+            "root": 2001, "root_str": "2001", "parent": 2001, "parent_str": "2001", "dialog": 3001, "dialog_str": "3001",
+            "count": 0, "rcount": 0, "like": 3, "action": 2, "ctime": 1762300100,
+            "member": {
+              "mid": "3333", "uname": "测试路人甲", "avatar": "https://i0.hdslb.com/bfs/face/fixture-b.jpg",
+              "level_info": {"current_level": 3},
+              "vip": {"vipType": 0, "vipStatus": 0, "nickname_color": ""}
+            },
+            "content": {"message": "一楼回复", "members": [], "emote": null},
+            "replies": null,
+            "up_action": {"like": false, "reply": false},
+            "card_label": null,
+            "reply_control": {}
+          },
+          {
+            "rpid": 3002, "rpid_str": "3002",
+            "oid": 900001, "type": 1, "mid": 1000,
+            "root": 2001, "root_str": "2001", "parent": 3001, "parent_str": "3001", "dialog": 3001, "dialog_str": "3001",
+            "count": 0, "rcount": 0, "like": 9, "ctime": 1762300200,
+            "member": {
+              "mid": "1000", "uname": "测试UP主", "avatar": "https://i0.hdslb.com/bfs/face/fixture-up.jpg",
+              "level_info": {"current_level": 6},
+              "vip": {"vipType": 2, "vipStatus": 1, "nickname_color": "#FB7299"}
+            },
+            "content": {
+              "message": "回复 @测试路人甲 :二楼回复",
+              "members": [{"mid": "3333", "uname": "测试路人甲"}],
+              "at_name_to_mid": {"测试路人甲": 3333},
+              "emote": null
+            },
+            "replies": null,
+            "up_action": {"like": false, "reply": false},
+            "card_label": null,
+            "reply_control": {}
+          }
+        ],
+        "up_action": {"like": true, "reply": true},
+        "card_label": [
+          {"rpid": 2001, "text_content": "UP主觉得很赞", "label_color_day": "#FF6699", "image": ""},
+          {"rpid": 2001, "text_content": "", "image": ""}
+        ],
+        "reply_control": {"location": "IP属地：上海", "max_line": 6, "sub_reply_entry_text": "共4条回复", "time_desc": "2天前发布"}
+      },
+      {
+        "rpid": 2002, "rpid_str": "2002",
+        "oid": 900001, "type": 1, "mid": 4444,
+        "root": 0, "root_str": "0", "parent": 0, "parent_str": "0", "dialog": 0, "dialog_str": "0",
+        "count": 0, "rcount": 0, "like": 0, "action": 7, "ctime": 1762300300,
+        "member": {
+          "mid": "4444", "uname": "测试过期会员", "avatar": "https://i0.hdslb.com/bfs/face/fixture-c.jpg",
+          "level_info": {"current_level": 2},
+          "vip": {"vipType": 1, "vipStatus": 0, "nickname_color": "#FB7299"}
+        },
+        "content": {"message": "普通评论", "members": [], "emote": null, "jump_url": {}, "pictures": []},
+        "replies": [],
+        "up_action": {"like": false, "reply": false},
+        "card_label": null,
+        "reply_control": {"location": ""}
+      },
+      {
+        "rpid": 2003, "rpid_str": "2003",
+        "oid": 900001, "type": 1, "mid": 5555,
+        "root": 0, "root_str": "0", "parent": 0, "parent_str": "0", "dialog": 0, "dialog_str": "0",
+        "count": 0, "rcount": 0, "like": 1, "action": 1, "ctime": 1762300400,
+        "member": {
+          "mid": "5555", "uname": "测试怪颜色", "avatar": "https://i0.hdslb.com/bfs/face/fixture-d.jpg",
+          "level_info": {"current_level": 4},
+          "vip": {"vipType": 2, "vipStatus": 1, "nickname_color": "red;}"}
+        },
+        "content": {"message": "颜色非法"},
+        "replies": null,
+        "reply_control": {}
+      }
+    ]
+  }
+}

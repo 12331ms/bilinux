@@ -1,0 +1,149 @@
+# Build and verify multi-distro packages (.deb and .rpm) with the same scripts
+# used locally, and publish a GitHub Release with SHA256SUMS on v* tags.
+name: release
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - app/**
+      - crates/**
+      - packaging/**
+      - scripts/package/**
+      - .github/workflows/release.yml
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [ubuntu24.04, ubuntu26.04, debian13]
+    if: github.event_name != 'pull_request' || matrix.target == 'ubuntu24.04'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build .deb (${{ matrix.target }})
+        run: scripts/package/build-deb.sh --target "${{ matrix.target }}"
+
+      - name: Verify .deb in fresh container (${{ matrix.target }})
+        run: scripts/package/verify-deb.sh --target "${{ matrix.target }}"
+
+      - name: Validate tag matches .deb version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          deb=$(ls -t dist/bilinux_*"~${{ matrix.target }}"_amd64.deb | head -n 1)
+          deb_ver=$(dpkg-deb -f "$deb" Version)
+          pkg_ver="${deb_ver%-*}"
+          tag_ver="${GITHUB_REF_NAME#v}"
+          echo "tag=${GITHUB_REF_NAME} deb=${deb_ver} pkg=${pkg_ver}"
+          if [[ "$pkg_ver" != "$tag_ver" ]]; then
+            echo "ERROR: tag version ($tag_ver) does not match .deb version ($pkg_ver)" >&2
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bilinux-deb-${{ matrix.target }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+  rpm:
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build .rpm (fedora42)
+        run: scripts/package/build-rpm.sh --target fedora42
+
+      - name: Verify .rpm in fresh container (fedora42)
+        run: scripts/package/verify-rpm.sh --target fedora42
+
+      - name: Validate tag matches .rpm version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          rpm_file=$(ls -t dist/bilinux-*.x86_64.rpm | head -n 1)
+          pkg_ver=$(docker run --rm -v "$PWD/$rpm_file:/pkg/out.rpm:ro" fedora:42 \
+            rpm -qp --qf '%{VERSION}' /pkg/out.rpm)
+          tag_ver="${GITHUB_REF_NAME#v}"
+          echo "tag=${GITHUB_REF_NAME} pkg=${pkg_ver}"
+          if [[ "$pkg_ver" != "$tag_ver" ]]; then
+            echo "ERROR: tag version ($tag_ver) does not match .rpm version ($pkg_ver)" >&2
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bilinux-rpm-fedora42
+          path: dist/*.rpm
+          if-no-files-found: error
+
+  release:
+    needs: [deb, rpm]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          (cd dist && sha256sum *.deb *.rpm > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          ver="${tag#v}"
+          notes=$(sed "s/__TAG__/${tag}/g; s/__VER__/${ver}/g" <<'EOF'
+          ## bilinux __TAG__
+
+          ### 预编译安装包
+
+          - **Ubuntu 24.04 LTS**：`bilinux___VER__-1~ubuntu24.04_amd64.deb`
+          - **Ubuntu 26.04**：`bilinux___VER__-1~ubuntu26.04_amd64.deb`
+          - **Debian 13 (Trixie)**：`bilinux___VER__-1~debian13_amd64.deb`
+          - **Fedora 42**：`bilinux-__VER__-1.fc42.x86_64.rpm`（安装前需启用 RPM Fusion Free 以获取 `mpv-libs`）
+          - **Arch Linux / CachyOS**：使用仓库内 `packaging/arch/PKGBUILD` 执行 `makepkg -si`
+
+          ### 校验与安装示例
+
+          ```bash
+          sha256sum -c SHA256SUMS
+          # Ubuntu / Debian（替换为对应发行版文件）
+          sudo apt install ./bilinux___VER__-1~ubuntu24.04_amd64.deb
+          # Fedora 42
+          sudo dnf install ./bilinux-__VER__-1.fc42.x86_64.rpm
+          ```
+
+          变更详情请参阅仓库中的 `CHANGELOG.md`。
+          EOF
+          )
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.deb dist/*.rpm dist/SHA256SUMS --clobber
+            gh release edit "$tag" --title "bilinux ${tag}" --notes "$notes"
+          else
+            gh release create "$tag" dist/*.deb dist/*.rpm dist/SHA256SUMS \
+              --title "bilinux ${tag}" \
+              --notes "$notes"
+          fi

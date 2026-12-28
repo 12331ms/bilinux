@@ -1,0 +1,370 @@
+//! Rounded 16:9 cover image for feed cards.
+//!
+//! GtkPicture cannot clip its texture to a rounded rect in GTK 4.14 (no
+//! rounded-corner API until 4.16), so this widget snapshots the texture
+//! inside a `gsk::RoundedRect` clip itself. The 16:9 box is part of the
+//! size request: height-for-width derives the height from the assigned
+//! width, and the cover-fit crop in `snapshot` handles any other
+//! allocation. With no texture it paints only its CSS background (feed
+//! cards give it `.bilinux-cover`, a placeholder tint).
+//!
+//! Feed-card motion: [`CoverPicture::set_zoom`] scales the texture about the
+//! centre inside the rounded clip, and [`CoverPicture::fade_in`] runs a
+//! one-shot `adw::TimedAnimation` on the texture opacity. Both only
+//! `queue_draw`; neither changes the size request.
+
+use std::cell::{Cell, RefCell};
+
+use gtk4::gdk;
+use gtk4::glib;
+use gtk4::glib::subclass::types::ObjectSubclassIsExt;
+use gtk4::prelude::*;
+use gtk4::subclass::prelude::*;
+use gtk4::{graphene, gsk};
+use libadwaita as adw;
+use libadwaita::prelude::*;
+
+/// Cover aspect ratio (width / height) used by the height-for-width request.
+const COVER_RATIO: f64 = 16.0 / 9.0;
+
+/// Default cover corner radius in logical pixels (feed cards use 10, see
+/// [`CoverPicture::set_radius`]).
+const RADIUS: f32 = 8.0;
+
+/// Texture scale gained at full zoom (`1 + ZOOM_GAIN · zoom`).
+const ZOOM_GAIN: f64 = 0.03;
+
+/// Cover fade-in: 200 ms `EaseOutQuad` (visual-system spec).
+const FADE_MS: u32 = 200;
+
+/// Width observer of a non-`FeedCard` owner.
+type WidthCallback = Box<dyn Fn(i32)>;
+
+mod imp {
+    use super::*;
+
+    pub struct CoverPicture {
+        pub(super) texture: RefCell<Option<gdk::Texture>>,
+        /// Card notified when the allocated width changes (see
+        /// [`CoverPicture::set_requester`]).
+        pub(super) requester:
+            RefCell<Option<glib::SendWeakRef<crate::widgets::feed_card::FeedCard>>>,
+        /// Width last reported to the requester; snapshot only calls
+        /// back when the integer width changes.
+        pub(super) reported_width: Cell<i32>,
+        /// Generic width observer (see [`CoverPicture::set_width_callback`]).
+        pub(super) on_width: RefCell<Option<WidthCallback>>,
+        pub(super) radius: Cell<f32>,
+        /// Hover zoom in `[0, 1]`; 0 draws the texture unscaled.
+        pub(super) zoom: Cell<f64>,
+        /// Texture opacity in `[0, 1]`; 1 outside a fade-in.
+        pub(super) fade: Cell<f64>,
+        /// Created on the first fade-in, then reused.
+        pub(super) fade_anim: RefCell<Option<adw::TimedAnimation>>,
+        /// Fixed `(width, height)` (see [`CoverPicture::set_fixed_size`]);
+        /// `None` keeps the 16:9 height-for-width request unless
+        /// `fixed_height` is set.
+        pub(super) fixed: Cell<Option<(i32, i32)>>,
+        /// Fixed height with flexible width (space banner), mutually
+        /// exclusive with `fixed`.
+        pub(super) fixed_height: Cell<Option<i32>>,
+        /// Width / height ratio when `fixed` and `fixed_height` are `None`
+        /// (defaults to 16:9; PGC posters set 3:4).
+        pub(super) aspect_ratio: Cell<f64>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for CoverPicture {
+        type ParentType = gtk4::Widget;
+        type Type = super::CoverPicture;
+        const NAME: &'static str = "BilinuxCoverPicture";
+
+        fn new() -> Self {
+            Self {
+                texture: RefCell::new(None),
+                requester: RefCell::new(None),
+                reported_width: Cell::new(0),
+                on_width: RefCell::new(None),
+                radius: Cell::new(RADIUS),
+                zoom: Cell::new(0.0),
+                fade: Cell::new(1.0),
+                fade_anim: RefCell::new(None),
+                fixed: Cell::new(None),
+                fixed_height: Cell::new(None),
+                aspect_ratio: Cell::new(COVER_RATIO),
+            }
+        }
+    }
+
+    impl ObjectImpl for CoverPicture {}
+
+    impl WidgetImpl for CoverPicture {
+        // Must be declared, or height-for-width never engages: with the
+        // default ConstantSize mode parents query heights with for_size=-1.
+        fn request_mode(&self) -> gtk4::SizeRequestMode {
+            if self.fixed.get().is_some() || self.fixed_height.get().is_some() {
+                gtk4::SizeRequestMode::ConstantSize
+            } else {
+                gtk4::SizeRequestMode::HeightForWidth
+            }
+        }
+
+        // Width comes from the parent. Height-for-width derives the 16:9
+        // height from the queried width; an unconstrained query gets a
+        // minimal height fallback.
+        fn measure(&self, orientation: gtk4::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            if let Some((w, h)) = self.fixed.get() {
+                let n = if orientation == gtk4::Orientation::Vertical {
+                    h
+                } else {
+                    w
+                };
+                return (n, n, -1, -1);
+            }
+            if let Some(h) = self.fixed_height.get() {
+                return if orientation == gtk4::Orientation::Vertical {
+                    (h, h, -1, -1)
+                } else {
+                    (1, 16, -1, -1)
+                };
+            }
+            if orientation == gtk4::Orientation::Vertical {
+                if for_size > 0 {
+                    let h = (for_size as f64 / self.aspect_ratio.get()).ceil() as i32;
+                    (h, h, -1, -1)
+                } else {
+                    (16, 16, -1, -1)
+                }
+            } else {
+                (1, 16, -1, -1)
+            }
+        }
+
+        fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+            // Report the allocated width to the owning card before the
+            // no-texture early return: on first layout there is no
+            // texture yet, and this is the only place the real width is
+            // observable (see set_requester).
+            let w = self.obj().width();
+            if w > 0 && w != self.reported_width.get() {
+                self.reported_width.set(w);
+                if let Some(card) = self
+                    .requester
+                    .borrow()
+                    .as_ref()
+                    .and_then(|weak| weak.upgrade())
+                {
+                    card.imp().request_cover_at(w);
+                }
+                if let Some(cb) = self.on_width.borrow().as_ref() {
+                    cb(w);
+                }
+            }
+            let texture = self.texture.borrow().clone();
+            let Some(texture) = texture else {
+                return;
+            };
+            let w = self.obj().width() as f32;
+            let h = self.obj().height() as f32;
+            let (tw, th) = (texture.width() as f32, texture.height() as f32);
+            if w <= 0.0 || h <= 0.0 || tw <= 0.0 || th <= 0.0 {
+                return;
+            }
+            // Cover-fit: fill the box, center, crop the overflow.
+            let scale = (w / tw).max(h / th);
+            let dw = tw * scale;
+            let dh = th * scale;
+            let x = (w - dw) / 2.0;
+            let y = (h - dh) / 2.0;
+            let fade = self.fade.get().clamp(0.0, 1.0);
+            if fade <= 0.0 {
+                return;
+            }
+            let bounds = graphene::Rect::new(0.0, 0.0, w, h);
+            snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(bounds, self.radius.get()));
+            if fade < 1.0 {
+                snapshot.push_opacity(fade);
+            }
+            let zoom = (1.0 + ZOOM_GAIN * self.zoom.get()) as f32;
+            let zoomed = zoom != 1.0;
+            if zoomed {
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(w / 2.0, h / 2.0));
+                snapshot.scale(zoom, zoom);
+                snapshot.translate(&graphene::Point::new(-w / 2.0, -h / 2.0));
+            }
+            snapshot.append_texture(&texture, &graphene::Rect::new(x, y, dw, dh));
+            if zoomed {
+                snapshot.restore();
+            }
+            if fade < 1.0 {
+                snapshot.pop();
+            }
+            snapshot.pop();
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct CoverPicture(ObjectSubclass<imp::CoverPicture>)
+        @extends gtk4::Widget,
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
+}
+
+impl CoverPicture {
+    pub fn new() -> Self {
+        glib::Object::new()
+    }
+
+    /// Have this cover report its allocated width to `card` from
+    /// `snapshot`, so the card can request the cover image at the real
+    /// size. Snapshot is the only reliable witness of that size:
+    /// GtkWidget has no "width" property to notify on, the subclass
+    /// `size_allocate` vfunc never dispatches, and bind/map on the card
+    /// often run before its first allocation.
+    pub(super) fn set_requester(&self, card: &super::feed_card::FeedCard) {
+        let weak = glib::WeakRef::new();
+        weak.set(Some(card));
+        *self.imp().requester.borrow_mut() = Some(weak.into());
+    }
+
+    /// Same width report as [`Self::set_requester`] for any owner: `f`
+    /// runs from `snapshot` whenever the drawn integer width changes. `f`
+    /// must hold only weak references to the owner.
+    pub fn set_width_callback(&self, f: impl Fn(i32) + 'static) {
+        *self.imp().on_width.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Make the next snapshot report its width again even if unchanged
+    /// (an owner rebound while hidden may have missed the last report).
+    pub fn forget_reported_width(&self) {
+        self.imp().reported_width.set(0);
+    }
+
+    /// Request exactly `width` × `height` instead of 16:9 height-for-width
+    /// (small square thumbnails). Without it a parent measuring height at a
+    /// wide `for_size` gets a 16:9 height for that width, which can exceed
+    /// the natural height and trips GTK's "natural size must be >= min
+    /// size" warning in rows that hold the picture at a fixed size.
+    pub fn set_fixed_size(&self, width: i32, height: i32) {
+        let size = Some((width.max(1), height.max(1)));
+        self.imp().fixed_height.set(None);
+        if self.imp().fixed.replace(size) != size {
+            self.queue_resize();
+        }
+    }
+
+    /// Fix only the height (expanding horizontally to fill the parent),
+    /// for wide banners (`SpaceHeader`). Mutually exclusive with
+    /// [`Self::set_fixed_size`].
+    pub fn set_fixed_height(&self, height: i32) {
+        let h = Some(height.max(1));
+        self.imp().fixed.set(None);
+        if self.imp().fixed_height.replace(h) != h {
+            self.queue_resize();
+        }
+    }
+
+    /// Restore aspect-ratio height-for-width sizing (undoes
+    /// [`Self::set_fixed_size`] and [`Self::set_fixed_height`]).
+    pub fn clear_fixed_size(&self) {
+        let changed = self.imp().fixed.replace(None).is_some()
+            | self.imp().fixed_height.replace(None).is_some();
+        if changed {
+            self.queue_resize();
+        }
+    }
+
+    /// Aspect ratio (`width / height`) for height-for-width sizing (default 16:9).
+    pub fn set_aspect_ratio(&self, ratio: f64) {
+        if !ratio.is_finite() || ratio <= 0.0 {
+            return;
+        }
+        if (self.imp().aspect_ratio.get() - ratio).abs() > f64::EPSILON {
+            self.imp().aspect_ratio.set(ratio);
+            self.queue_resize();
+        }
+    }
+
+    /// Corner radius of the texture clip (logical pixels).
+    pub fn set_radius(&self, radius: f32) {
+        self.imp().radius.set(radius);
+        self.queue_draw();
+    }
+
+    /// Hover zoom in `[0, 1]`: the texture is drawn at `1 + 0.03 · zoom`
+    /// about the centre, inside the rounded clip. Redraw only.
+    pub fn set_zoom(&self, zoom: f64) {
+        if self.imp().zoom.replace(zoom) != zoom {
+            self.queue_draw();
+        }
+    }
+
+    pub fn zoom(&self) -> f64 {
+        self.imp().zoom.get()
+    }
+
+    /// Texture opacity (1 except during [`Self::fade_in`]).
+    pub fn fade(&self) -> f64 {
+        self.imp().fade.get()
+    }
+
+    pub fn has_texture(&self) -> bool {
+        self.imp().texture.borrow().is_some()
+    }
+
+    /// Fade the texture in from 0 (200 ms `EaseOutQuad`). One-shot: the
+    /// animation stops when done; skipped to the end when unmapped or with
+    /// animations disabled.
+    pub fn fade_in(&self) {
+        let imp = self.imp();
+        let anim = imp
+            .fade_anim
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                let weak = self.downgrade();
+                let target = adw::CallbackAnimationTarget::new(move |value| {
+                    if let Some(cover) = weak.upgrade() {
+                        cover.imp().fade.set(value);
+                        cover.queue_draw();
+                    }
+                });
+                let anim = adw::TimedAnimation::new(self, 0.0, 1.0, FADE_MS, target);
+                anim.set_easing(adw::Easing::EaseOutQuad);
+                anim
+            })
+            .clone();
+        imp.fade.set(0.0);
+        anim.play();
+    }
+
+    /// Stop any fade and return to rest: opaque, unzoomed. For recycling.
+    pub fn reset_motion(&self) {
+        let imp = self.imp();
+        if let Some(anim) = imp.fade_anim.borrow().as_ref() {
+            anim.pause();
+        }
+        imp.fade.set(1.0);
+        imp.zoom.set(0.0);
+        self.queue_draw();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fade_state(&self) -> Option<adw::AnimationState> {
+        self.imp().fade_anim.borrow().as_ref().map(|a| a.state())
+    }
+
+    pub fn set_texture(&self, texture: Option<&gdk::Texture>) {
+        if self.imp().texture.borrow().as_ref() == texture {
+            return;
+        }
+        *self.imp().texture.borrow_mut() = texture.cloned();
+        self.queue_draw();
+    }
+}
+
+impl Default for CoverPicture {
+    fn default() -> Self {
+        Self::new()
+    }
+}

@@ -1,0 +1,124 @@
+[workspace]
+resolver = "3"
+members = ["crates/player", "crates/bili-api", "crates/danmaku", "crates/bili-live", "app"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.92"
+publish = false
+license = "GPL-3.0-or-later"
+readme = "README.md"
+repository = "https://github.com/12331ms/bilinux"
+homepage = "https://github.com/12331ms/bilinux"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = "warn"
+
+# Digest crates stay on 0.10 so they match rsa 0.9 and oo7 0.6 (no duplicate sha2/hmac/md-5).
+[workspace.dependencies]
+player = { path = "crates/player" }
+bili-api = { path = "crates/bili-api" }
+danmaku = { path = "crates/danmaku" }
+bili-live = { path = "crates/bili-live" }
+
+# Video
+libmpv2 = "6.0.0"
+libmpv2-sys = "4.0.1"
+
+# Errors and logging
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# UI (app, M0 step 4). `epoxy` 0.1 was dropped: it depends on a yanked
+# xml-rs and cannot resolve; the app resolves its single GL call through
+# eglGetProcAddress (libloading) instead.
+gtk4 = { version = "0.11", features = ["v4_14"] }
+# Worker-thread text measurement for danmaku layout (own FontMap, not GTK's).
+# `v1_44`: `pango_font_get_hb_font` (colour-font detection for danmaku emoji).
+pango = { version = "0.22", features = ["v1_44"] }
+pangocairo = "0.22"
+libadwaita = { version = "0.9", features = ["v1_4"] }
+# `wayland_crate`: wayland-client proxies on GTK's own connection, for the
+# app's own video / danmaku subsurfaces (--video-path surface).
+gdk4-wayland = { version = "0.11", features = ["wayland_crate"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
+glib-unix = "0.22"
+libc = "0.2"
+libloading = "0.9"
+
+# Off-screen EGL (player render thread, headless probe)
+khronos-egl = { version = "6.0", features = ["dynamic"] }
+
+# HTTP / async (bili-api, M1). reqwest 0.13 defaults to rustls (aws-lc-rs).
+# `query` is intentionally omitted: RequestBuilder::query encodes space as `+`,
+# which Bilibili WBI rejects; query strings are built with percent-encoding.
+# `multipart`: comment image upload (`upload_bfs`) is multipart/form-data;
+# hand-building the body would duplicate reqwest's boundary / header code.
+# Adds `mime_guess` (+ `unicase`); `futures-util` is already in the tree.
+reqwest = { version = "0.13", features = ["cookies", "gzip", "json", "form", "multipart"] }
+reqwest_cookie_store = "0.10"
+cookie_store = "0.22"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "macros", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+percent-encoding = "2.3"
+async-channel = "2"
+
+# Crypto: pinned to digest 0.10 / rand 0.8 to share with oo7 and rsa 0.9.
+md-5 = "0.10"
+hmac = "0.12"
+sha2 = "0.10"
+rsa = "0.9"
+rand = "0.8"
+hex = "0.4"
+
+# Secret Service (oo7 0.7 is still beta). native_crypto avoids extra rustls.
+oo7 = { version = "0.6", default-features = false, features = ["tokio", "native_crypto"] }
+
+# QR modules for the account window. default features pull in `image`, unused.
+qrcode = { version = "0.14", default-features = false }
+
+# HTTP mock for bili-api unit tests (no network).
+wiremock = "0.6"
+
+# Protobuf decode of VOD danmaku segments. Hand-written `prost::Message`
+# derives only; no `build.rs` and no `protoc` at compile time.
+prost = "0.14"
+# Danmaku block rules (user regexes). Already in Cargo.lock (wiremock dev
+# dependency); its engine regex-automata / regex-syntax is already built
+# for tracing-subscriber's env-filter, so this adds only the thin front end.
+regex = "1"
+# Named so `get_signed_bytes` can return reqwest's body type (already in the tree).
+bytes = "1"
+
+# Live danmaku websocket (bili-live). 0.29 rather than 0.30: 0.30 moves to
+# sha1 0.11 / digest 0.11 (a second digest stack); 0.29 shares sha1 0.10 /
+# rand 0.9 with the tree. TLS stays on the rustls 0.23 +
+# aws-lc-rs + rustls-platform-verifier stack reqwest already uses: the
+# connector is built explicitly from those two crates (no native-tls, no
+# webpki-roots). `rustls-tls-native-roots` is only there to expose
+# `Connector::Rustls`; its rustls-native-certs is already in the tree via
+# rustls-platform-verifier.
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# protover 2 (zlib) / protover 3 (brotli) packet bodies. flate2 was already
+# in the tree (reqwest gzip); brotli is decode-only at runtime.
+flate2 = "1"
+brotli = { version = "9.1", default-features = false, features = ["std"] }
+# Streaming multi-frame GIF decoder for comment/dynamic/viewer animated pictures.
+# Chosen over gdk-pixbuf's PixbufAnimation (deprecated in GTK 4.12+, lacks frame
+# count/OOM budgeting); `default-features = false, features = ["std"]` skips
+# the encoder's `color_quant` dependency and pulls in only pure-Rust `weezl`.
+gif = { version = "0.14", default-features = false, features = ["std"] }
+# Pure-Rust WebP decoder (still and animated) for animated WebP emotes/stickers.
+# Zero C/apt/deb runtime dependencies (`packaging/deb/Dockerfile` has no libwebp-dev).
+image-webp = "0.2"

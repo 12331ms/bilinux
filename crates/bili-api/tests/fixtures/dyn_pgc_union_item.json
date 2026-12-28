@@ -1,0 +1,114 @@
+{
+  "basic": {
+    "aigc": false,
+    "comment_id_str": "117410447229888",
+    "comment_type": 1,
+    "editable": false,
+    "in_audit": false,
+    "is_only_fans": false,
+    "jump_url": "",
+    "like_icon": {
+      "action_url": "",
+      "end_url": "",
+      "id": "0",
+      "start_url": ""
+    },
+    "open_app_extra": "",
+    "rid_str": "117410447229888"
+  },
+  "id_str": "1263436794215530531",
+  "modules": {
+    "module_author": {
+      "mid": 0,
+      "name": "<UP>",
+      "face": "",
+      "type": "AUTHOR_TYPE_PGC",
+      "pub_action": "更新了",
+      "pub_time": "10月26日",
+      "pub_ts": "1793005202",
+      "jump_url": "//bangumi.bilibili.com/anime/330060",
+      "label": "纪录片"
+    },
+    "module_dispute": null,
+    "module_dynamic": {
+      "additional": null,
+      "desc": null,
+      "major": {
+        "archive": null,
+        "article": null,
+        "blocked": null,
+        "common": null,
+        "courses": null,
+        "draw": null,
+        "live": null,
+        "live_rcmd": null,
+        "medialist": null,
+        "music": null,
+        "none": null,
+        "opus": null,
+        "pgc": {
+          "badge": {
+            "bg_color": "#FB7299",
+            "color": "#FFFFFF",
+            "icon_url": "",
+            "text": "纪录片"
+          },
+          "cover": "https://i0.hdslb.com/bfs/bangumi/image/460fd22e2998ad597ab43572a447a53efbed2787.png",
+          "enable_vt": 0,
+          "epid": "6828387",
+          "jump_url": "https://www.bilibili.com/bangumi/play/ep6828387",
+          "season_id": "330060",
+          "stat": {
+            "danmaku": "18",
+            "play": "7万",
+            "vt": ""
+          },
+          "stat_hidden": 0,
+          "sub_type": "0",
+          "title": "贝尔的求生教室：第2集 雨林求生",
+          "type": 2
+        },
+        "subscription": null,
+        "subscription_new": null,
+        "type": "MAJOR_TYPE_PGC",
+        "ugc_season": null,
+        "upower_common": null
+      },
+      "topic": null
+    },
+    "module_extend": null,
+    "module_share_info": null,
+    "module_stat": {
+      "coin": null,
+      "comment": {
+        "count": 18,
+        "disabled": false,
+        "forbidden": false,
+        "hidden": false,
+        "silent": false,
+        "status": false
+      },
+      "favorite": null,
+      "forward": {
+        "count": 4,
+        "disabled": false,
+        "forbidden": false,
+        "hidden": false,
+        "silent": false,
+        "status": false
+      },
+      "like": {
+        "count": 1076,
+        "disabled": false,
+        "forbidden": false,
+        "hidden": false,
+        "silent": false,
+        "status": false
+      }
+    },
+    "module_tag": null
+  },
+  "orig": null,
+  "type": "DYNAMIC_TYPE_PGC_UNION",
+  "visible": true
+}

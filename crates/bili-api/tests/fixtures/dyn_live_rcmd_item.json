@@ -1,0 +1,96 @@
+{
+  "basic": {
+    "aigc": false,
+    "comment_id_str": "1274074191223586852",
+    "comment_type": 17,
+    "editable": false,
+    "in_audit": false,
+    "is_only_fans": false,
+    "jump_url": "",
+    "like_icon": {
+      "action_url": "",
+      "end_url": "",
+      "id": "0",
+      "start_url": ""
+    },
+    "open_app_extra": "",
+    "rid_str": "746236325573502100"
+  },
+  "id_str": "1274074191223586852",
+  "modules": {
+    "module_author": {
+      "mid": 0,
+      "name": "<UP>",
+      "face": "",
+      "type": "AUTHOR_TYPE_NORMAL",
+      "pub_action": "直播了",
+      "pub_time": "",
+      "pub_ts": "1795481914",
+      "jump_url": "",
+      "label": ""
+    },
+    "module_dispute": null,
+    "module_dynamic": {
+      "additional": null,
+      "desc": null,
+      "major": {
+        "archive": null,
+        "article": null,
+        "blocked": null,
+        "common": null,
+        "courses": null,
+        "draw": null,
+        "live": null,
+        "live_rcmd": {
+          "content": "{\"type\":1,\"live_play_info\":{\"room_id\":5055636,\"uid\":0,\"live_status\":1,\"room_type\":0,\"play_type\":0,\"title\":\"BLG无畏契约上新！还有斗破苍穹新品上新\",\"cover\":\"https://i0.hdslb.com/bfs/live/new_room_cover/c9a85c7114633e58d8727267363d5118d5cc6afe.jpg\",\"online\":2870,\"area_id\":1078,\"area_name\":\"购物\",\"parent_area_id\":16,\"parent_area_name\":\"购物\",\"live_screen_type\":0,\"live_start_time\":1795481315,\"link\":\"//live.bilibili.com/5055636?live_from=85002\",\"live_id\":746236325573502100,\"pendants\":{\"list\":null},\"watched_show\":{\"switch\":true,\"num\":7947,\"text_small\":\"7947\",\"text_large\":\"7947人看过\",\"icon\":\"https://i0.hdslb.com/bfs/live/a725a9e61242ef44d764ac911691a7ce07f36c1d.png\",\"icon_location\":\"\",\"icon_web\":\"https://i0.hdslb.com/bfs/live/8d9d0f33ef8bf6f308742752d13dd0df731df19c.png\"},\"room_paid_type\":0},\"live_record_info\":null}",
+          "reserve_type": 0
+        },
+        "medialist": null,
+        "music": null,
+        "none": null,
+        "opus": null,
+        "pgc": null,
+        "subscription": null,
+        "subscription_new": null,
+        "type": "MAJOR_TYPE_LIVE_RCMD",
+        "ugc_season": null,
+        "upower_common": null
+      },
+      "topic": null
+    },
+    "module_extend": null,
+    "module_share_info": null,
+    "module_stat": {
+      "coin": null,
+      "comment": {
+        "count": 0,
+        "disabled": false,
+        "forbidden": false,
+        "hidden": true,
+        "silent": false,
+        "status": false
+      },
+      "favorite": null,
+      "forward": {
+        "count": 2,
+        "disabled": false,
+        "forbidden": false,
+        "hidden": false,
+        "silent": false,
+        "status": false
+      },
+      "like": {
+        "count": 306,
+        "disabled": false,
+        "forbidden": false,
+        "hidden": false,
+        "silent": false,
+        "status": false
+      }
+    },
+    "module_tag": null
+  },
+  "orig": null,
+  "type": "DYNAMIC_TYPE_LIVE_RCMD",
+  "visible": true
+}

@@ -1,0 +1,43 @@
+# 主题 class 清单
+
+> 范围：`app/src/pages/home.rs` CSS 里推荐卡片的名次角标与不感兴趣变暗，`app/src/theme.rs` 里动态信息流卡片、详情页互动按钮行、看图层、专栏正文现有的 class，以及其中写死颜色的例外。上色规则和 token 在 [设计 token](./design-tokens.md)；评论区的 class 在 评论区 class。
+
+## 适用场景
+
+- 给推荐卡片、动态信息流卡片、详情页互动按钮行、看图层或专栏正文新增、修改 class。
+- 新功能要加 class，先查这里有没有能复用的。
+
+## 必须
+
+- 封面与无框卡（`home.rs`）：`.bilinux-media-card`（透明无盒）、`.bilinux-rank[-top]`、`.bilinux-feed-dimmed`（首页、不感兴趣）。
+- 动态与详情（`dynamics_css()`）：`DYN_MASONRY*`、`DYN_UP_TITLE`、`UP_STRIP`/`UP_STRIP_SCROLL`/`UP_SLOT*`/`UP_ALL_AVATAR`/`UP_AVATAR_RING`/`UP_DOT`、`DYN_LIVE_*`（复用 `LIVE_RING`）、`button.bilinux-dyn-new-banner`、`DYN_CARD_BODY`/`DYN_AUTHOR_NAME`/`DYN_AUTHOR_TIME`/`DYN_CARD_NARROW`/`DYN_TOPIC`/`DYN_TITLE`/`DYN_BODY`/`DYN_MORE`/`DYN_ACCENT`/`DYN_PINNED`/`DYN_NESTED`/`.bilinux-dyn-video-cover`、`DYN_FORWARD*`、`DYN_COMPACT*`、`DYN_ACTION_BAR`/`DYN_ACTION*`（已赞复用 `INTERACT_DONE`）、`DYN_DETAIL*`/`DYN_PICS_GRID`/`DYN_PIC*`/`DYN_PANED`。
+- `UP_STRIP_SCROLL`（`bilinux-up-strip-scroll`）：横滚左右原生 undershoot 32px 渐隐到 `--window-bg-color`，透明底、无 border / box-shadow；`UP_ALL_AVATAR`（`bilinux-up-all-avatar`）清「全部」格默认渐变改 `--bilinux-fill-select` 纯色底 + `--window-fg-color` 图标；见 UP 头像栏。
+- 详情互动行：`INTERACT_BTN`、`INTERACT_DONE`（`--bilinux-accent-tint`），子节点 `transition: none`；三连用 `ChargeRing`（`DETAIL_CHARGE_RING`）。
+- 详情与直播（`detail_live_css()`，零写死色）：`PANEL_PANED`/`SURFACE`/`HEADER*`/`TITLE`/`COUNT`/`TABS`/`IN_TABS`/`SEGMENTED*`；`AVATAR_RING`；`DETAIL_*`/`PARTS_*`/`RELATED_*`；`LIVE_INFO`/`TITLE`/`BADGE*`/`META`/`RETRY`/`STREAMER_*`/`CHAT_*`/`JUMP_BTN`；`SC_STRIP`/`BODY`/`PAGER`/`NAV`。
+- 专栏（`article_css()`，零写死色与 `box-shadow`/`transition`）：`ARTICLE_*`（含 `LIST_*`、`FORMULA_INVERT/COLORED` 随深浅重载；见 article-page）。
+- 搜索页（`search_css()`，零写死色）：`SEARCH_WORD*`、`SEARCH_HOT_*`、`USER_CARD` / `USER_LEVEL`、`UP_CARD` / `UP_VIDEO`；搜索与 `@` 联想共用 `MENTION_POPUP` / `MENTION_ROW` 及 `.bilinux-mention-row.bilinux-reply-highlight`。
+- 直播 tab（`theme.rs`）：`LIVE_RING`、`LIVE_FOLLOW*`、`LIVE_SLOT*`、`LIVE_MORE_DOT`（见 live-discover、live-follow-strip）。
+- 筛选条、页脚与状态页：`FILTER_BAR*`、`FILTER_DROP`、`FILTER_SET`、`WEEKLY_DROP`、`LIST_END`、`STATUS_PAGE`、`STATUS_PILL`（见 filter-bar）。
+- 通用顶栏与芯片：`ICON_BTN`（32×32 flat）、`CHIP_BTN`（32 高选中 `--bilinux-fill-select`）、`CHIP_BADGE`；导航轨 `RAIL_*` 见 rail；外壳 `SHELL_*` / `PAGE_*` 见 page-chrome。
+- 空间 `SPACE_*` / `CHIP_COUNT`（space-page）；合集 `COLLECTION_TAG*`（space-seasons）；资料库 `LIBRARY_*` / `FAV_*`（fav-page、library-pages）；账户 `QR_*` / `ACCOUNT_*` / `ERROR_*` / `OVERVIEW_TILE`（mine-overview）。
+- 关注与合集（`follow_season_css()`）：`FOLLOW_CHIP_SCROLL`、`USER_ROW*`、`FOLLOW_DIALOG_*`、`CREATOR_BTN`（follow-manage、follow-dialogs）。
+- 设置页（`settings_css()`）：`SETTINGS_*`（settings-page）、`SHORTCUT_*`（shortcuts）；消息页（`messages_css()`）：`MSG_*`/`WHISPER_*`（messages-page）。
+- 次级浮层与对话框（`overlays_css()`，零写死色）：`NEUTRAL_PILL`、`COIN_OPTION*`、`DIALOG_ERROR_ROW`、`DIALOG_SINGLE_LIST`、`DIALOG_CHECK`、`CONFIRM_WARN`、`DESTRUCTIVE_TEXT`、`REPOST_INPUT`、`MENTION_GROUP`、`EMOTE_SEP` / `EMOTE_TABS*` 及原生 `popover.menu` 几何。
+- 例外：二维码 `--bilinux-qr-bg` / `--bilinux-qr-fg`（白底黑码）；动态视频块 `.bilinux-dyn-video-bar`（`--bilinux-scrim-bar` = `rgb(0 0 0 / 0.65)` 渐变遮罩 + 白字）与「长图」角标（`.bilinux-duration`）属封面叠层写死色；看图层 `.bilinux-image-viewer` 写死 `#000`；直播 SC `.bilinux-sc-card` / `.bilinux-sc-price` / `.bilinux-sc-tier-1…-6` 写死 B 站档色（见 live-sc-style）。均不可用于普通界面。
+
+## 禁止
+
+- 把盖在图片上的叠层 class 或看图层的写死颜色拿到普通界面复用。
+- 新增 class 时自己定义颜色取值（只引用主题色和 token，见 [设计 token](./design-tokens.md)）。
+
+## 验证
+
+- 代码审查：`theme.rs` 里这几类 class 的选择器、取值和上面一致；新增的 class 已经记在这里。
+- 切换深浅色：除列出的例外，这些 class 的颜色都跟随主题。
+
+## 相关
+
+- [设计 token](./design-tokens.md)
+- 评论区 class
+- 动态信息流卡片、视频互动、图文动态详情页
+- 视觉规范（时长角标）

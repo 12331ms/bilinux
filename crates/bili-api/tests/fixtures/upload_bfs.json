@@ -1,0 +1,12 @@
+{
+  "code": 0,
+  "message": "0",
+  "ttl": 1,
+  "data": {
+    "image_url": "http://i0.hdslb.com/bfs/new_dyn/fixture-upload.png",
+    "image_width": 640,
+    "image_height": 480,
+    "img_size": 6.261,
+    "ai_gen_pic": 0
+  }
+}

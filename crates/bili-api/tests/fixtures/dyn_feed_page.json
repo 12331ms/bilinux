@@ -1,0 +1,825 @@
+{
+ "code": 0,
+ "message": "0",
+ "ttl": 1,
+ "data": {
+  "has_more": true,
+  "items": [
+   {
+    "basic": {
+     "comment_id_str": "0",
+     "comment_type": 0
+    },
+    "id_str": "1100000000000000101",
+    "modules": {
+     "module_author": {
+      "face": "http://i0.hdslb.com/bfs/face/test-10001.jpg",
+      "jump_url": "//space.bilibili.com/10001/dynamic",
+      "mid": 10001,
+      "name": "视频作者",
+      "pub_action": "投稿了视频",
+      "pub_time": "2小时前",
+      "pub_ts": 1793800000,
+      "type": "AUTHOR_TYPE_NORMAL"
+     },
+     "module_dynamic": {
+      "additional": null,
+      "desc": {
+       "rich_text_nodes": [
+        {
+         "orig_text": "视频附言 ",
+         "text": "视频附言 ",
+         "type": "RICH_TEXT_NODE_TYPE_TEXT"
+        },
+        {
+         "orig_text": "#测试话题#",
+         "text": "#测试话题#",
+         "type": "RICH_TEXT_NODE_TYPE_TOPIC",
+         "jump_url": "//search.bilibili.com/all?keyword=test"
+        }
+       ],
+       "text": "视频附言 #测试话题#"
+      },
+      "major": {
+       "type": "MAJOR_TYPE_ARCHIVE",
+       "archive": {
+        "aid": "100000001",
+        "badge": {
+         "text": "投稿视频"
+        },
+        "bvid": "BV1test00001",
+        "cover": "http://i0.hdslb.com/bfs/archive/test-cover.jpg",
+        "desc": "视频简介",
+        "disable_preview": 0,
+        "duration_text": "12:34",
+        "jump_url": "//www.bilibili.com/video/BV1test00001/",
+        "stat": {
+         "danmaku": "174",
+         "play": "8.9万"
+        },
+        "title": "测试视频标题",
+        "type": 1
+       }
+      },
+      "topic": null
+     },
+     "module_stat": {
+      "coin": {
+       "count": 0
+      },
+      "comment": {
+       "count": 67
+      },
+      "favorite": {
+       "count": 0
+      },
+      "forward": {
+       "count": 8
+      },
+      "like": {
+       "count": 12345,
+       "status": true
+      }
+     },
+     "module_tag": {
+      "text": "置顶"
+     }
+    },
+    "type": "DYNAMIC_TYPE_AV",
+    "visible": true
+   },
+   {
+    "basic": {
+     "comment_id_str": "0",
+     "comment_type": 0
+    },
+    "id_str": "1100000000000000102",
+    "modules": {
+     "module_author": {
+      "face": "http://i0.hdslb.com/bfs/face/test-10002.jpg",
+      "jump_url": "//space.bilibili.com/10002/dynamic",
+      "mid": 10002,
+      "name": "图文作者",
+      "pub_action": "",
+      "pub_time": "2小时前",
+      "pub_ts": 1793800000,
+      "type": "AUTHOR_TYPE_NORMAL"
+     },
+     "module_dynamic": {
+      "additional": null,
+      "desc": null,
+      "major": {
+       "type": "MAJOR_TYPE_OPUS",
+       "opus": {
+        "fold_action": [
+         "展开",
+         "收起"
+        ],
+        "jump_url": "//www.bilibili.com/opus/0",
+        "pics": [
+         {
+          "aigc": null,
+          "height": 1000,
+          "live_url": null,
+          "size": 120.0,
+          "url": "http://i0.hdslb.com/bfs/new_dyn/test-0.jpg",
+          "width": 1000
+         },
+         {
+          "aigc": null,
+          "height": 1000,
+          "live_url": null,
+          "size": 120.0,
+          "url": "http://i0.hdslb.com/bfs/new_dyn/test-1.jpg",
+          "width": 1000
+         },
+         {
+          "aigc": null,
+          "height": 1000,
+          "live_url": null,
+          "size": 120.0,
+          "url": "http://i0.hdslb.com/bfs/new_dyn/test-2.jpg",
+          "width": 1000
+         },
+         {
+          "aigc": null,
+          "height": 1000,
+          "live_url": null,
+          "size": 120.0,
+          "url": "http://i0.hdslb.com/bfs/new_dyn/test-3.jpg",
+          "width": 1000
+         },
+         {
+          "aigc": null,
+          "height": 1000,
+          "live_url": null,
+          "size": 120.0,
+          "url": "http://i0.hdslb.com/bfs/new_dyn/test-4.jpg",
+          "width": 1000
+         },
+         {
+          "aigc": null,
+          "height": 1000,
+          "live_url": null,
+          "size": 120.0,
+          "url": "http://i0.hdslb.com/bfs/new_dyn/test-5.jpg",
+          "width": 1000
+         },
+         {
+          "aigc": null,
+          "height": 1000,
+          "live_url": null,
+          "size": 120.0,
+          "url": "http://i0.hdslb.com/bfs/new_dyn/test-6.jpg",
+          "width": 1000
+         },
+         {
+          "aigc": null,
+          "height": 1000,
+          "live_url": null,
+          "size": 120.0,
+          "url": "http://i0.hdslb.com/bfs/new_dyn/test-7.jpg",
+          "width": 1000
+         },
+         {
+          "aigc": null,
+          "height": 1000,
+          "live_url": null,
+          "size": 120.0,
+          "url": "http://i0.hdslb.com/bfs/new_dyn/test-8.jpg",
+          "width": 1000
+         },
+         {
+          "aigc": null,
+          "height": 1000,
+          "live_url": null,
+          "size": 120.0,
+          "url": "http://i0.hdslb.com/bfs/new_dyn/test-9.jpg",
+          "width": 1000
+         },
+         {
+          "aigc": null,
+          "height": 1000,
+          "live_url": null,
+          "size": 120.0,
+          "url": "http://i0.hdslb.com/bfs/new_dyn/test-10.jpg",
+          "width": 1000
+         },
+         {
+          "aigc": null,
+          "height": 1000,
+          "live_url": null,
+          "size": 120.0,
+          "url": "http://i0.hdslb.com/bfs/new_dyn/test-11.jpg",
+          "width": 1000
+         }
+        ],
+        "style": 0,
+        "summary": {
+         "has_more": true,
+         "paragraphs": null,
+         "rich_text_nodes": [
+          {
+           "orig_text": "第一段\n第二段",
+           "text": "第一段\n第二段",
+           "type": "RICH_TEXT_NODE_TYPE_TEXT"
+          }
+         ],
+         "text": "第一段\n第二段"
+        },
+        "title": "图文标题"
+       }
+      },
+      "topic": null
+     },
+     "module_stat": {
+      "coin": {
+       "count": 0
+      },
+      "comment": {
+       "count": 2
+      },
+      "favorite": {
+       "count": 0
+      },
+      "forward": {
+       "count": 1
+      },
+      "like": {
+       "count": 3
+      }
+     }
+    },
+    "type": "DYNAMIC_TYPE_DRAW",
+    "visible": true
+   },
+   {
+    "basic": {
+     "comment_id_str": "0",
+     "comment_type": 0
+    },
+    "id_str": "1100000000000000103",
+    "modules": {
+     "module_author": {
+      "face": "http://i0.hdslb.com/bfs/face/test-10003.jpg",
+      "jump_url": "//space.bilibili.com/10003/dynamic",
+      "mid": 10003,
+      "name": "文字作者",
+      "pub_action": "",
+      "pub_time": "2小时前",
+      "pub_ts": 1793800000,
+      "type": "AUTHOR_TYPE_NORMAL"
+     },
+     "module_dynamic": {
+      "additional": null,
+      "desc": {
+       "rich_text_nodes": [
+        {
+         "orig_text": "只有文字",
+         "text": "只有文字",
+         "type": "RICH_TEXT_NODE_TYPE_TEXT"
+        }
+       ],
+       "text": "只有文字"
+      },
+      "major": null,
+      "topic": null
+     },
+     "module_stat": {
+      "coin": {
+       "count": 0
+      },
+      "comment": {
+       "count": 0
+      },
+      "favorite": {
+       "count": 0
+      },
+      "forward": {
+       "count": 0
+      },
+      "like": {
+       "count": 0
+      }
+     }
+    },
+    "type": "DYNAMIC_TYPE_WORD",
+    "visible": true
+   },
+   {
+    "basic": {
+     "comment_id_str": "0",
+     "comment_type": 0
+    },
+    "id_str": "1100000000000000104",
+    "modules": {
+     "module_author": {
+      "face": "http://i0.hdslb.com/bfs/face/test-10004.jpg",
+      "jump_url": "//space.bilibili.com/10004/dynamic",
+      "mid": 10004,
+      "name": "专栏作者",
+      "pub_action": "投稿了文章",
+      "pub_time": "2小时前",
+      "pub_ts": 1793800000,
+      "type": "AUTHOR_TYPE_NORMAL"
+     },
+     "module_dynamic": {
+      "additional": null,
+      "desc": null,
+      "major": {
+       "type": "MAJOR_TYPE_OPUS",
+       "opus": {
+        "fold_action": [
+         "展开",
+         "收起"
+        ],
+        "jump_url": "//www.bilibili.com/opus/0",
+        "pics": [
+         {
+          "aigc": null,
+          "height": 675,
+          "live_url": null,
+          "size": 120.0,
+          "url": "http://i0.hdslb.com/bfs/new_dyn/test-cv.jpg",
+          "width": 1200
+         }
+        ],
+        "style": 0,
+        "summary": {
+         "has_more": false,
+         "paragraphs": null,
+         "rich_text_nodes": [
+          {
+           "orig_text": "专栏摘要",
+           "text": "专栏摘要",
+           "type": "RICH_TEXT_NODE_TYPE_TEXT"
+          }
+         ],
+         "text": "专栏摘要"
+        },
+        "title": "专栏标题"
+       }
+      },
+      "topic": null
+     },
+     "module_stat": {
+      "coin": {
+       "count": 0
+      },
+      "comment": {
+       "count": 4
+      },
+      "favorite": {
+       "count": 0
+      },
+      "forward": {
+       "count": 3
+      },
+      "like": {
+       "count": 5
+      }
+     }
+    },
+    "type": "DYNAMIC_TYPE_ARTICLE",
+    "visible": true
+   },
+   {
+    "basic": {
+     "comment_id_str": "0",
+     "comment_type": 0
+    },
+    "id_str": "1100000000000000105",
+    "modules": {
+     "module_author": {
+      "face": "http://i0.hdslb.com/bfs/face/test-10005.jpg",
+      "jump_url": "//space.bilibili.com/10005/dynamic",
+      "mid": 10005,
+      "name": "转发者一",
+      "pub_action": "",
+      "pub_time": "2小时前",
+      "pub_ts": 1793800000,
+      "type": "AUTHOR_TYPE_NORMAL"
+     },
+     "module_dynamic": {
+      "additional": null,
+      "desc": {
+       "rich_text_nodes": [
+        {
+         "orig_text": "转发附言",
+         "text": "转发附言",
+         "type": "RICH_TEXT_NODE_TYPE_TEXT"
+        }
+       ],
+       "text": "转发附言"
+      },
+      "major": null,
+      "topic": null
+     },
+     "module_stat": {
+      "coin": {
+       "count": 0
+      },
+      "comment": {
+       "count": 1
+      },
+      "favorite": {
+       "count": 0
+      },
+      "forward": {
+       "count": 0
+      },
+      "like": {
+       "count": 1
+      }
+     }
+    },
+    "type": "DYNAMIC_TYPE_FORWARD",
+    "visible": true,
+    "orig": {
+     "basic": {
+      "comment_id_str": "0",
+      "comment_type": 0
+     },
+     "id_str": "1100000000000000201",
+     "modules": {
+      "module_author": {
+       "face": "http://i0.hdslb.com/bfs/face/test-20001.jpg",
+       "jump_url": "//space.bilibili.com/20001/dynamic",
+       "mid": 20001,
+       "name": "原作者图文",
+       "pub_action": "",
+       "pub_time": "",
+       "pub_ts": 1793800000,
+       "type": "AUTHOR_TYPE_NORMAL"
+      },
+      "module_dynamic": {
+       "additional": null,
+       "desc": null,
+       "major": {
+        "type": "MAJOR_TYPE_OPUS",
+        "opus": {
+         "fold_action": [
+          "展开",
+          "收起"
+         ],
+         "jump_url": "//www.bilibili.com/opus/0",
+         "pics": [
+          {
+           "aigc": null,
+           "height": 600,
+           "live_url": null,
+           "size": 120.0,
+           "url": "http://i0.hdslb.com/bfs/new_dyn/test-o0.jpg",
+           "width": 800
+          },
+          {
+           "aigc": null,
+           "height": 800,
+           "live_url": null,
+           "size": 120.0,
+           "url": "http://i0.hdslb.com/bfs/new_dyn/test-o1.jpg",
+           "width": 600
+          }
+         ],
+         "style": 0,
+         "summary": {
+          "has_more": false,
+          "paragraphs": null,
+          "rich_text_nodes": [
+           {
+            "orig_text": "原动态正文",
+            "text": "原动态正文",
+            "type": "RICH_TEXT_NODE_TYPE_TEXT"
+           }
+          ],
+          "text": "原动态正文"
+         },
+         "title": null
+        }
+       },
+       "topic": null
+      }
+     },
+     "type": "DYNAMIC_TYPE_DRAW",
+     "visible": true
+    }
+   },
+   {
+    "basic": {
+     "comment_id_str": "0",
+     "comment_type": 0
+    },
+    "id_str": "1100000000000000106",
+    "modules": {
+     "module_author": {
+      "face": "http://i0.hdslb.com/bfs/face/test-10006.jpg",
+      "jump_url": "//space.bilibili.com/10006/dynamic",
+      "mid": 10006,
+      "name": "转发者二",
+      "pub_action": "",
+      "pub_time": "2小时前",
+      "pub_ts": 1793800000,
+      "type": "AUTHOR_TYPE_NORMAL"
+     },
+     "module_dynamic": {
+      "additional": null,
+      "desc": {
+       "rich_text_nodes": [],
+       "text": ""
+      },
+      "major": null,
+      "topic": null
+     },
+     "module_stat": {
+      "coin": {
+       "count": 0
+      },
+      "comment": {
+       "count": 0
+      },
+      "favorite": {
+       "count": 0
+      },
+      "forward": {
+       "count": 0
+      },
+      "like": {
+       "count": 0
+      }
+     }
+    },
+    "type": "DYNAMIC_TYPE_FORWARD",
+    "visible": true,
+    "orig": {
+     "basic": {
+      "comment_id_str": "0",
+      "comment_type": 0
+     },
+     "id_str": "1100000000000000202",
+     "modules": {
+      "module_author": {
+       "face": "http://i0.hdslb.com/bfs/face/test-20002.jpg",
+       "jump_url": "//space.bilibili.com/20002/dynamic",
+       "mid": 20002,
+       "name": "原作者视频",
+       "pub_action": "与他人联合创作",
+       "pub_time": "",
+       "pub_ts": 1793800000,
+       "type": "AUTHOR_TYPE_NORMAL"
+      },
+      "module_dynamic": {
+       "additional": null,
+       "desc": null,
+       "major": {
+        "type": "MAJOR_TYPE_ARCHIVE",
+        "archive": {
+         "aid": "100000001",
+         "badge": {
+          "text": "投稿视频"
+         },
+         "bvid": "BV1test00002",
+         "cover": "http://i0.hdslb.com/bfs/archive/test-cover.jpg",
+         "desc": "视频简介",
+         "disable_preview": 0,
+         "duration_text": "12:34",
+         "jump_url": "//www.bilibili.com/video/BV1test00002/",
+         "stat": {
+          "danmaku": "174",
+          "play": "8.9万"
+         },
+         "title": "被转发的视频",
+         "type": 1
+        }
+       },
+       "topic": null
+      }
+     },
+     "type": "DYNAMIC_TYPE_AV",
+     "visible": true
+    }
+   },
+   {
+    "basic": {
+     "comment_id_str": "0",
+     "comment_type": 0
+    },
+    "id_str": "1100000000000000107",
+    "modules": {
+     "module_author": {
+      "face": "http://i0.hdslb.com/bfs/face/test-10007.jpg",
+      "jump_url": "//space.bilibili.com/10007/dynamic",
+      "mid": 10007,
+      "name": "转发者三",
+      "pub_action": "",
+      "pub_time": "2小时前",
+      "pub_ts": 1793800000,
+      "type": "AUTHOR_TYPE_NORMAL"
+     },
+     "module_dynamic": {
+      "additional": null,
+      "desc": {
+       "rich_text_nodes": [
+        {
+         "orig_text": "删了",
+         "text": "删了",
+         "type": "RICH_TEXT_NODE_TYPE_TEXT"
+        }
+       ],
+       "text": "删了"
+      },
+      "major": null,
+      "topic": null
+     },
+     "module_stat": {
+      "coin": {
+       "count": 0
+      },
+      "comment": {
+       "count": 0
+      },
+      "favorite": {
+       "count": 0
+      },
+      "forward": {
+       "count": 0
+      },
+      "like": {
+       "count": 0
+      }
+     }
+    },
+    "type": "DYNAMIC_TYPE_FORWARD",
+    "visible": true,
+    "orig": {
+     "basic": {
+      "comment_id_str": "",
+      "comment_type": 0
+     },
+     "id_str": null,
+     "modules": {
+      "module_author": {
+       "face": "",
+       "mid": 0,
+       "name": "",
+       "pub_action": "",
+       "pub_time": "",
+       "pub_ts": 0
+      },
+      "module_dynamic": {
+       "additional": null,
+       "desc": null,
+       "major": {
+        "none": {
+         "tips": "源动态已被作者删除"
+        },
+        "type": "MAJOR_TYPE_NONE"
+       },
+       "topic": null
+      }
+     },
+     "type": "DYNAMIC_TYPE_NONE",
+     "visible": true
+    }
+   },
+   {
+    "basic": {
+     "comment_id_str": "0",
+     "comment_type": 0
+    },
+    "id_str": "1100000000000000108",
+    "modules": {
+     "module_author": {
+      "face": "http://i0.hdslb.com/bfs/face/test-10008.jpg",
+      "jump_url": "//space.bilibili.com/10008/dynamic",
+      "mid": 10008,
+      "name": "转发者四",
+      "pub_action": "",
+      "pub_time": "2小时前",
+      "pub_ts": 1793800000,
+      "type": "AUTHOR_TYPE_NORMAL"
+     },
+     "module_dynamic": {
+      "additional": null,
+      "desc": {
+       "rich_text_nodes": [
+        {
+         "orig_text": "看直播",
+         "text": "看直播",
+         "type": "RICH_TEXT_NODE_TYPE_TEXT"
+        }
+       ],
+       "text": "看直播"
+      },
+      "major": null,
+      "topic": null
+     },
+     "module_stat": {
+      "coin": {
+       "count": 0
+      },
+      "comment": {
+       "count": 0
+      },
+      "favorite": {
+       "count": 0
+      },
+      "forward": {
+       "count": 0
+      },
+      "like": {
+       "count": 0
+      }
+     }
+    },
+    "type": "DYNAMIC_TYPE_FORWARD",
+    "visible": true,
+    "orig": {
+     "basic": {
+      "comment_id_str": "0",
+      "comment_type": 0
+     },
+     "id_str": "1100000000000000203",
+     "modules": {
+      "module_author": {
+       "face": "http://i0.hdslb.com/bfs/face/test-20003.jpg",
+       "jump_url": "//space.bilibili.com/20003/dynamic",
+       "mid": 20003,
+       "name": "主播",
+       "pub_action": "",
+       "pub_time": "",
+       "pub_ts": 1793800000,
+       "type": "AUTHOR_TYPE_NORMAL"
+      },
+      "module_dynamic": {
+       "additional": null,
+       "desc": null,
+       "major": {
+        "type": "MAJOR_TYPE_LIVE",
+        "live": {
+         "title": "直播标题",
+         "cover": "http://i0.hdslb.com/bfs/live/test.jpg"
+        }
+       },
+       "topic": null
+      }
+     },
+     "type": "DYNAMIC_TYPE_LIVE",
+     "visible": true
+    }
+   },
+   {
+    "basic": {
+     "comment_id_str": "0",
+     "comment_type": 0
+    },
+    "id_str": "1100000000000000109",
+    "modules": {
+     "module_author": {
+      "face": "http://i0.hdslb.com/bfs/face/test-10009.jpg",
+      "jump_url": "//space.bilibili.com/10009/dynamic",
+      "mid": 10009,
+      "name": "主播二",
+      "pub_action": "直播了",
+      "pub_time": "2小时前",
+      "pub_ts": 1793800000,
+      "type": "AUTHOR_TYPE_NORMAL"
+     },
+     "module_dynamic": {
+      "additional": null,
+      "desc": null,
+      "major": {
+       "type": "MAJOR_TYPE_LIVE_RCMD",
+       "live_rcmd": {
+        "content": "{}",
+        "reserve_type": 0
+       }
+      },
+      "topic": null
+     },
+     "module_stat": {
+      "coin": {
+       "count": 0
+      },
+      "comment": {
+       "count": 0
+      },
+      "favorite": {
+       "count": 0
+      },
+      "forward": {
+       "count": 0
+      },
+      "like": {
+       "count": 0
+      }
+     }
+    },
+    "type": "DYNAMIC_TYPE_LIVE_RCMD",
+    "visible": true
+   }
+  ],
+  "offset": "1100000000000000109",
+  "update_baseline": "0",
+  "update_num": 0
+ }
+}
