@@ -4,7 +4,7 @@
 
 <h1 align="center">bilinux</h1>
 
-**专为 Linux（Wayland）打造的原生高性能第三方 Bilibili 桌面客户端**
+**专为 Linux（Wayland）打造的原生高性能第三方 Bilibili（B站/哔哩哔哩）桌面客户端**
 
 *A native, performance-first third-party Bilibili desktop client for Linux (Wayland), built with Rust, GTK4, libadwaita, and libmpv.*
 
