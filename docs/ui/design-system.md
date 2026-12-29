@@ -28,7 +28,7 @@
 ### 图标阶梯与双态
 
 - **分工**：通用 UI 与 OSD 一律用内置 Material Symbols Rounded（`crate::icons::*`，`bilinux-*-symbolic`，`wght=500`，见 [icons](./icons.md)）；等级和认证见徽章。统计/互动字形用 `StatIcon`（见 card-stats）。
-- **尺寸（px）**：`10`（缩略图删 ×/OSD 单选）、`12`（行内徽章/副标题标）、`14`（`StatIcon` 默认/对勾/新动态横幅）、`16`（按钮/菜单/弹窗/OSD）、`18`（横排 Rail/`InteractBar`/`ArticleBar`/`DynActionRow`）、`20`（竖排 Rail）、`24`（投币大标/直播更多/嵌入占位）、`32`（扫码/占位）、`64`（`STATUS_PAGE`）。
+- **尺寸（px）**：`10`（缩略图删 ×/OSD 单选）、`12`（行内徽章/副标题标）、`14`（`StatIcon` 默认/对勾/新动态横幅）、`16`（按钮/菜单/弹窗/OSD）、`18`（横排 Rail/`InteractBar`/`ArticleBar`/`DynActionRow`）、`20`（全屏 OSD/竖排 Rail 账户占位/播放窗侧栏主页图标）、`24`（竖排 Rail 目的地/投币大标/直播更多/嵌入占位）、`32`（扫码/占位）、`64`（`STATUS_PAGE`）。
 - **MD3 双态（`FILL=0` ↔ `FILL=1`）**：`Rail` 切线框/`*_FILL`；`InteractBar`、`ArticleBar`、`DynActionRow`、`ReplyRow` 随 `INTERACT_DONE` 调 `StatIcon::set_filled(bool)`（`Like`/`Dislike`/`Coin`/`Star`），仅变更时 `queue_draw()`，无定时器/动画。
 
 ### 间距与同类控件形态

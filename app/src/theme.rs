@@ -759,13 +759,13 @@ toolbarview.{PAGE_TOOLBAR}.undershoot-top scrolledwindow > undershoot.top {{
   animation: none;
 }}
 .{PLAYER_TABS_ROW} {{
-  min-height: 62px;
-  padding: 6px 6px 6px 2px;
-  border-radius: var(--bilinux-radius-md);
+  min-height: 0;
+  padding: 4px 6px 4px 4px;
+  border-radius: var(--bilinux-radius-lg);
   background-color: transparent;
 }}
 .{PLAYER_TABS}.{PLAYER_TABS_COLLAPSED} .{PLAYER_TABS_ROW} {{
-  padding: 6px 2px 6px 2px;
+  padding: 4px;
 }}
 .{PLAYER_TABS_ROW}:hover {{
   background-color: var(--bilinux-fill-hover);
@@ -782,7 +782,7 @@ toolbarview.{PAGE_TOOLBAR}.undershoot-top scrolledwindow > undershoot.top {{
   border-radius: var(--bilinux-radius-pill);
   background-color: transparent;
 }}
-.{PLAYER_TABS_ROW}.{PLAYER_TABS_ROW_ACTIVE} .{PLAYER_TABS_INDICATOR} {{
+.{PLAYER_TABS_INDICATOR}.{PLAYER_TABS_ROW_ACTIVE} {{
   background-color: var(--accent-bg-color);
 }}
 .{PLAYER_TABS_THUMB} {{
@@ -808,13 +808,14 @@ toolbarview.{PAGE_TOOLBAR}.undershoot-top scrolledwindow > undershoot.top {{
 .{PLAYER_TABS_ROW_TITLE} {{
   font-size: 12px;
   font-weight: 500;
-  line-height: 1.25;
+  line-height: 15px;
 }}
 .{PLAYER_TABS_ROW}.{PLAYER_TABS_ROW_ACTIVE} .{PLAYER_TABS_ROW_TITLE} {{
   font-weight: 600;
 }}
 .{PLAYER_TABS_ROW_SUB} {{
   font-size: 11px;
+  line-height: 14px;
   opacity: 0.65;
 }}
 button.{PLAYER_TABS_CLOSE} {{
@@ -837,15 +838,15 @@ button.{PLAYER_TABS_CLOSE}:hover {{
   background-color: var(--bilinux-fill-press);
 }}
 .{PLAYER_TABS_BOTTOM} {{
-  padding: 6px 10px;
+  padding: 8px;
   border-top: 1px solid var(--bilinux-line);
 }}
 button.{PLAYER_TABS_HOME} {{
   min-width: 0;
   min-height: 40px;
-  padding: 0 13px;
+  padding: 0 22px;
   border: 0;
-  border-radius: var(--bilinux-radius-md);
+  border-radius: var(--bilinux-radius-lg);
   background-color: transparent;
   background-image: none;
   box-shadow: none;

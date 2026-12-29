@@ -278,7 +278,7 @@ impl Rail {
     fn build_items(&self, items: &[NavId]) {
         let side = self.imp().side.get();
         let vertical = side.orientation() == gtk4::Orientation::Vertical;
-        let main = gtk4::Box::new(side.orientation(), if vertical { 8 } else { 4 });
+        let main = gtk4::Box::new(side.orientation(), if vertical { 12 } else { 4 });
         main.set_overflow(gtk4::Overflow::Visible);
         if vertical {
             let reserve = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -291,8 +291,8 @@ impl Rail {
             } else {
                 self.append(&reserve);
             }
-            main.set_margin_top(8);
-            main.set_margin_bottom(8);
+            main.set_margin_top(12);
+            main.set_margin_bottom(12);
             main.set_vexpand(true);
             main.set_halign(gtk4::Align::Center);
         } else {
@@ -301,8 +301,8 @@ impl Rail {
             main.set_hexpand(true);
             main.set_valign(gtk4::Align::Center);
         }
-        let destinations = gtk4::Box::new(side.orientation(), if vertical { 8 } else { 4 });
-        let trailing = gtk4::Box::new(side.orientation(), if vertical { 8 } else { 4 });
+        let destinations = gtk4::Box::new(side.orientation(), if vertical { 12 } else { 4 });
+        let trailing = gtk4::Box::new(side.orientation(), if vertical { 12 } else { 4 });
         destinations.set_overflow(gtk4::Overflow::Visible);
         trailing.set_overflow(gtk4::Overflow::Visible);
         destinations.set_hexpand(false);
@@ -635,7 +635,7 @@ impl Rail {
             return;
         };
         let vertical = self.imp().side.get().orientation() == gtk4::Orientation::Vertical;
-        let size = if vertical { 32 } else { 28 };
+        let size = if vertical { 36 } else { 28 };
         let ring = gtk4::Box::builder()
             .css_classes(["bilinux-rail-acct-ring"])
             .halign(gtk4::Align::Center)
@@ -655,7 +655,7 @@ impl Rail {
             }
             LoginState::LoggedOut => {
                 let active = self.imp().selected.get() == Some(NavId::Mine);
-                let icon = dest_icon(NavId::Mine, active, if vertical { 18 } else { 16 });
+                let icon = dest_icon(NavId::Mine, active, if vertical { 20 } else { 16 });
                 let placeholder = gtk4::Box::builder()
                     .css_classes(["bilinux-rail-acct-out"])
                     .width_request(size)
@@ -735,7 +735,7 @@ fn dest_button(
             .visible(false)
             .build()
     });
-    let icon = dest_icon(dest, active, if vertical { 20 } else { 18 });
+    let icon = dest_icon(dest, active, if vertical { 24 } else { 18 });
     if vertical {
         let indicator = gtk4::Box::builder()
             .css_classes(["bilinux-rail-indicator"])
@@ -772,12 +772,12 @@ fn dest_button(
 }
 
 fn account_button(vertical: bool) -> gtk4::ToggleButton {
-    let size = if vertical { 52 } else { 44 };
+    let (width, height) = if vertical { (64, 56) } else { (44, 44) };
     gtk4::ToggleButton::builder()
         .css_classes(["flat", "bilinux-rail-acct"])
         .tooltip_text(nav_label(NavId::Mine))
-        .width_request(size)
-        .height_request(size)
+        .width_request(width)
+        .height_request(height)
         .overflow(gtk4::Overflow::Visible)
         .hexpand(false)
         .vexpand(false)
@@ -838,7 +838,7 @@ pub(crate) const CSS: &str = r"
   background-color: var(--sidebar-bg-color);
   color: var(--window-fg-color);
 }
-.bilinux-rail-vertical { min-width: 60px; }
+.bilinux-rail-vertical { min-width: 80px; }
 .bilinux-rail-horizontal { min-height: 48px; }
 .bilinux-rail-left { border-right: 1px solid var(--bilinux-line); }
 .bilinux-rail-right { border-left: 1px solid var(--bilinux-line); }
@@ -857,11 +857,11 @@ button.bilinux-rail-acct {
 }
 .bilinux-rail-vertical button.bilinux-rail-btn,
 .bilinux-rail-vertical button.bilinux-rail-acct {
-  min-width: 52px;
-  min-height: 52px;
+  min-width: 64px;
+  min-height: 56px;
 }
 .bilinux-rail-indicator {
-  min-width: 48px;
+  min-width: 56px;
   min-height: 32px;
   border-radius: var(--bilinux-radius-pill);
   background: transparent;
@@ -869,7 +869,7 @@ button.bilinux-rail-acct {
 }
 .bilinux-rail-vertical .bilinux-rail-cap {
   font-size: 12px;
-  font-weight: 400;
+  font-weight: 500;
   line-height: 16px;
   min-height: 16px;
   color: var(--window-fg-color);
@@ -987,8 +987,8 @@ mod tests {
     #[test]
     fn badge_geometry_keeps_the_right_edge_and_top_offset() {
         for width in [18, 24, 32] {
-            let rect = badge_position(48, width, 18);
-            assert_eq!(rect.x() + rect.width(), 52);
+            let rect = badge_position(56, width, 18);
+            assert_eq!(rect.x() + rect.width(), 60);
             assert_eq!(rect.y(), -4);
             assert_eq!(rect.height(), 18);
         }
@@ -1044,8 +1044,8 @@ mod tests {
 
     fn assert_active_icons(rail: &Rail, expected: Option<NavId>) {
         let vertical = rail.imp().side.get().orientation() == gtk4::Orientation::Vertical;
-        let expected_dest_px = if vertical { 20 } else { 18 };
-        let expected_mine_px = if vertical { 18 } else { 16 };
+        let expected_dest_px = if vertical { 24 } else { 18 };
+        let expected_mine_px = if vertical { 20 } else { 16 };
         let items = rail.imp().items.borrow();
         let buttons = rail.imp().buttons.borrow();
         for (dest, btn) in items.iter().zip(buttons.iter()) {
@@ -1143,7 +1143,7 @@ mod tests {
             rail.set_side(side);
             let vertical = side.orientation() == gtk4::Orientation::Vertical;
             let window = gtk4::Window::builder()
-                .default_width(if vertical { 61 } else { 1000 })
+                .default_width(if vertical { 81 } else { 1000 })
                 .default_height(if vertical { 600 } else { 49 })
                 .child(&rail)
                 .build();
@@ -1170,20 +1170,20 @@ mod tests {
                 Some("我的")
             );
             let avatar = rail.imp().mine_avatar.upgrade().unwrap();
-            assert_eq!(avatar.size(), if vertical { 32 } else { 28 });
+            assert_eq!(avatar.size(), if vertical { 36 } else { 28 });
             assert_avatar_texture(&avatar);
             let mine = button(&rail, NavId::Mine);
             let ring = mine.child().unwrap();
             assert!(ring.has_css_class("bilinux-rail-acct-ring"));
             assert_eq!(
                 (mine.width(), mine.height()),
-                if vertical { (52, 52) } else { (44, 44) }
+                if vertical { (64, 56) } else { (44, 44) }
             );
             // Widget width/height are content sizes; bounds include CSS boxes.
             let ring_bounds = ring.compute_bounds(&mine).unwrap();
             assert_eq!(
                 (ring_bounds.width(), ring_bounds.height()),
-                if vertical { (40.0, 40.0) } else { (36.0, 36.0) }
+                if vertical { (44.0, 44.0) } else { (36.0, 36.0) }
             );
 
             let handles: Vec<_> = descendants(&rail)
@@ -1244,14 +1244,15 @@ mod tests {
                 assert!(controls.is_empty());
             }
             if vertical {
-                assert_eq!(rail.width(), 60);
-                assert_eq!(rail.compute_bounds(&window).unwrap().width(), 61.0);
+                assert_eq!(rail.width(), 80);
+                assert_eq!(rail.compute_bounds(&window).unwrap().width(), 81.0);
                 assert_eq!(handles[0].height(), 47);
                 let settings = button(&rail, NavId::Settings)
                     .compute_bounds(&rail)
                     .unwrap();
-                assert!(
-                    (settings.y() + settings.height() - (rail.height() - 8) as f32).abs() < 0.1
+                assert_eq!(
+                    settings.y() + settings.height(),
+                    (rail.height() - 12) as f32
                 );
             } else {
                 assert_eq!(rail.height(), 48);
@@ -1274,24 +1275,24 @@ mod tests {
                     if id == NavId::Messages { "99+" } else { "7" }
                 );
                 if vertical {
-                    assert_eq!((btn.width(), btn.height()), (52, 52));
+                    assert_eq!((btn.width(), btn.height()), (64, 56));
                     let overlay = content
                         .first_child()
                         .unwrap()
                         .downcast::<gtk4::Overlay>()
                         .unwrap();
                     let indicator = overlay.child().unwrap();
-                    assert_eq!((indicator.width(), indicator.height()), (48, 32));
+                    assert_eq!((indicator.width(), indicator.height()), (56, 32));
                     assert_eq!(overlay.overflow(), gtk4::Overflow::Visible);
                     assert_eq!(btn.overflow(), gtk4::Overflow::Visible);
                     let bounds = badge.compute_bounds(&overlay).unwrap();
                     assert_eq!(bounds.y(), -4.0);
-                    assert_eq!(bounds.x() + bounds.width(), 52.0);
+                    assert_eq!(bounds.x() + bounds.width(), 60.0);
                     assert_eq!(bounds.height(), 18.0);
                     assert!(bounds.width() >= 18.0);
                     let rail_bounds = badge.compute_bounds(&rail).unwrap();
                     assert!(rail_bounds.x() >= 0.0);
-                    assert!(rail_bounds.x() + rail_bounds.width() <= 60.0);
+                    assert!(rail_bounds.x() + rail_bounds.width() <= 80.0);
                     assert!(!badge.has_css_class(crate::theme::RAIL_BADGE_INLINE));
                 } else {
                     assert!(badge.has_css_class(crate::theme::RAIL_BADGE_INLINE));
@@ -1349,7 +1350,7 @@ mod tests {
                 .into_iter()
                 .find(|node| node.has_css_class("bilinux-rail-acct-out"))
                 .unwrap();
-            let size = if side == RailSide::Left { 32 } else { 28 };
+            let size = if side == RailSide::Left { 36 } else { 28 };
             assert_eq!(
                 (placeholder.width_request(), placeholder.height_request()),
                 (size, size)

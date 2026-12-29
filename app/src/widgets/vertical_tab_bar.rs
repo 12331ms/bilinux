@@ -4,11 +4,11 @@
 //! Layout & performance contracts:
 //! - Owns the collapse/expand icon button (exposed via [`VerticalTabBar::collapse_button`]
 //!   so `PlayerWindow` packs it into the full-width fused `HeaderBar` at a fixed
-//!   top-left coordinate across collapsed (64 px), expanded (240 px), and
+//!   top-left coordinate across collapsed (80 px), expanded (272 px), and
 //!   intermediate animation frames); no internal header bar, no "标签页" text
 //!   heading, and no right border seam (the adjacent `PLAYER_SURFACE` draws the
 //!   continuous L-shaped 1 px line).
-//! - Expanded (240 px) ↔ collapsed (64 px thumbnail strip) uses a one-shot
+//! - Expanded (272 px) ↔ collapsed (80 px thumbnail strip) uses a one-shot
 //!   `adw::TimedAnimation` (200 ms `EaseInOutCubic`, supporting mid-flight
 //!   reversal and obeying `gtk-enable-animations`); zero CSS transitions,
 //!   `GtkRevealer`, glib timers, or custom `tick_callback`s (0 idle frames at
@@ -20,7 +20,7 @@
 //!   (snapping once to the grid on completion).
 //! - `Overflow::Hidden` is applied ONLY to `VerticalTabBar::root` (never to
 //!   `content_host` or any video ancestor); `ScrolledWindow` uses
-//!   `PolicyType::External` horizontally so intermediate widths (64..240 px)
+//!   `PolicyType::External` horizontally so intermediate widths (80..272 px)
 //!   are never clamped by expanded row minimum width.
 //! - Fullscreen hides the sidebar completely (0 px), cancels any in-flight
 //!   animation, and snaps cleanly without mutating the persisted preference.
@@ -42,15 +42,19 @@ use crate::player_tabs::{TabEntry, TabId};
 use crate::theme;
 use crate::widgets::cover_picture::CoverPicture;
 
-pub const EXPANDED_WIDTH: i32 = 240;
-pub const COLLAPSED_WIDTH: i32 = 64;
+pub const EXPANDED_WIDTH: i32 = 272;
+pub const COLLAPSED_WIDTH: i32 = 80;
 
 const TRANSITION_MS: u32 = 200;
-const EXPANDED_THUMB_W: i32 = 72;
-const EXPANDED_THUMB_H: i32 = 40;
-// 8 (list margins) + 4 (row padding) + 3 (indicator) + 4 (spacing) + 44 = 63 px <= 64 px.
-const COLLAPSED_THUMB_W: i32 = 44;
-const COLLAPSED_THUMB_H: i32 = 25;
+const EXPANDED_THUMB_W: i32 = 80;
+const EXPANDED_THUMB_H: i32 = 45;
+const EXPANDED_ROW_H: i32 = 58;
+// Collapsed card: 8 (left margin) + 4 (pad) + 56 (thumb) + 4 (pad) + 8 (right margin) = 80 px,
+// with the 3 px active indicator pill overlaid in the 8 px left gutter so the 56x32 thumb
+// sits dead-center at x = 40 px with uniform 4 px padding on all four sides (64x40 card).
+const COLLAPSED_THUMB_W: i32 = 56;
+const COLLAPSED_THUMB_H: i32 = 32;
+const COLLAPSED_ROW_H: i32 = 40;
 const COLLAPSED_EPS: f64 = 1e-6;
 
 fn lerp_i32(from: i32, to: i32, t: f64) -> i32 {
@@ -137,12 +141,15 @@ pub struct TabBarCallbacks {
 
 struct TabRow {
     id: TabId,
-    root: gtk4::Box,
+    root: gtk4::Overlay,
+    card: gtk4::Box,
+    indicator: gtk4::Box,
     thumb: CoverPicture,
     thumb_slot: Rc<RefCell<Option<String>>>,
     cover_url: String,
     live_badge: gtk4::Label,
     live_dot: gtk4::Box,
+    text_clip: gtk4::ScrolledWindow,
     text_box: gtk4::Box,
     title_label: gtk4::Label,
     sub_label: gtk4::Label,
@@ -154,48 +161,62 @@ struct TabRow {
 impl TabRow {
     fn apply_progress(&self, raw_t: f64) {
         let t = raw_t.clamp(0.0, 1.0);
-        let at_collapsed = t <= COLLAPSED_EPS;
 
-        let spacing = lerp_i32(4, 6, t);
-        if self.root.spacing() != spacing {
-            self.root.set_spacing(spacing);
+        let spacing = lerp_i32(0, 8, t);
+        if self.card.spacing() != spacing {
+            self.card.set_spacing(spacing);
+        }
+        let row_h = lerp_i32(COLLAPSED_ROW_H, EXPANDED_ROW_H, t);
+        if self.card.height_request() != row_h {
+            self.card.set_height_request(row_h);
         }
         let thumb_w = lerp_i32(COLLAPSED_THUMB_W, EXPANDED_THUMB_W, t);
         let thumb_h = lerp_i32(COLLAPSED_THUMB_H, EXPANDED_THUMB_H, t);
         self.thumb.set_fixed_size(thumb_w, thumb_h);
 
-        if at_collapsed {
-            self.text_box.set_visible(false);
+        let text_hadj = self.text_clip.hadjustment();
+        if text_hadj.value() != 0.0 {
+            text_hadj.set_value(0.0);
+        }
+        let text_vadj = self.text_clip.vadjustment();
+        if text_vadj.value() != 0.0 {
+            text_vadj.set_value(0.0);
+        }
+
+        let opacity = content_opacity_for(t);
+        if opacity <= COLLAPSED_EPS {
+            self.text_clip.set_visible(false);
             self.close_btn.set_visible(false);
             self.text_box.set_opacity(0.0);
             self.close_btn.set_opacity(0.0);
-            self.live_badge.set_visible(false);
-            self.live_badge.set_opacity(0.0);
-            self.live_dot.set_visible(self.is_live);
-            self.live_dot.set_opacity(1.0);
         } else {
-            let opacity = content_opacity_for(t);
-            self.text_box.set_visible(true);
+            self.text_clip.set_visible(true);
             self.close_btn.set_visible(true);
             self.text_box.set_opacity(opacity);
             self.close_btn.set_opacity(opacity);
-            if self.is_live {
-                if t < 0.5 {
-                    self.live_badge.set_visible(false);
-                    self.live_badge.set_opacity(0.0);
-                    self.live_dot.set_visible(true);
-                    self.live_dot.set_opacity((1.0 - t * 2.0).clamp(0.0, 1.0));
-                } else {
-                    self.live_dot.set_visible(false);
-                    self.live_dot.set_opacity(0.0);
-                    self.live_badge.set_visible(true);
-                    self.live_badge
-                        .set_opacity(((t - 0.5) * 2.0).clamp(0.0, 1.0));
-                }
-            } else {
+        }
+
+        if self.is_live {
+            if t <= COLLAPSED_EPS {
                 self.live_badge.set_visible(false);
+                self.live_badge.set_opacity(0.0);
+                self.live_dot.set_visible(true);
+                self.live_dot.set_opacity(1.0);
+            } else if t < 0.5 {
+                self.live_badge.set_visible(false);
+                self.live_badge.set_opacity(0.0);
+                self.live_dot.set_visible(true);
+                self.live_dot.set_opacity((1.0 - t * 2.0).clamp(0.0, 1.0));
+            } else {
                 self.live_dot.set_visible(false);
+                self.live_dot.set_opacity(0.0);
+                self.live_badge.set_visible(true);
+                self.live_badge
+                    .set_opacity(((t - 0.5) * 2.0).clamp(0.0, 1.0));
             }
+        } else {
+            self.live_badge.set_visible(false);
+            self.live_dot.set_visible(false);
         }
     }
 
@@ -205,9 +226,12 @@ impl TabRow {
         }
         self.active = active;
         if active {
-            self.root.add_css_class(theme::PLAYER_TABS_ROW_ACTIVE);
+            self.card.add_css_class(theme::PLAYER_TABS_ROW_ACTIVE);
+            self.indicator.add_css_class(theme::PLAYER_TABS_ROW_ACTIVE);
         } else {
-            self.root.remove_css_class(theme::PLAYER_TABS_ROW_ACTIVE);
+            self.card.remove_css_class(theme::PLAYER_TABS_ROW_ACTIVE);
+            self.indicator
+                .remove_css_class(theme::PLAYER_TABS_ROW_ACTIVE);
         }
     }
 
@@ -225,8 +249,8 @@ impl TabRow {
         } else {
             format!("{}\n{}", entry.meta.title, entry.meta.subtitle)
         };
-        if self.root.tooltip_text().as_deref() != Some(tooltip.as_str()) {
-            self.root.set_tooltip_text(Some(&tooltip));
+        if self.card.tooltip_text().as_deref() != Some(tooltip.as_str()) {
+            self.card.set_tooltip_text(Some(&tooltip));
         }
 
         if self.is_live != entry.meta.is_live {
@@ -264,7 +288,7 @@ pub struct VerticalTabBar {
     cache: Rc<CoverCache>,
     /// Logical target collapsed state (updates immediately on toggle).
     collapsed: Cell<bool>,
-    /// Current visual expansion progress in `[0.0, 1.0]` (`0.0` = 64 px, `1.0` = 240 px).
+    /// Current visual expansion progress in `[0.0, 1.0]` (`0.0` = 80 px, `1.0` = 272 px).
     progress: Cell<f64>,
     /// Current number of tabs shown in the collapse button tooltip.
     tab_count: Cell<usize>,
@@ -309,15 +333,17 @@ impl VerticalTabBar {
 
         let list = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(4)
+            .spacing(6)
+            .vexpand(false)
+            .valign(gtk4::Align::Start)
             .margin_top(6)
             .margin_bottom(6)
-            .margin_start(4)
-            .margin_end(4)
+            .margin_start(0)
+            .margin_end(0)
             .build();
 
         // `PolicyType::External` keeps horizontal minimum width at 0 px (so
-        // intermediate widths 64..240 px are never clamped by expanded rows)
+        // intermediate widths 80..272 px are never clamped by expanded rows)
         // without displaying a horizontal scrollbar. Pin `hadjustment` to 0 so
         // horizontal touchpad / Shift+wheel input can never pan rows sideways.
         let scroll = gtk4::ScrolledWindow::builder()
@@ -335,7 +361,7 @@ impl VerticalTabBar {
 
         let home_icon = gtk4::Image::builder()
             .icon_name(icons::HOME)
-            .pixel_size(18)
+            .pixel_size(20)
             .halign(gtk4::Align::Start)
             .valign(gtk4::Align::Center)
             .build();
@@ -602,7 +628,7 @@ impl VerticalTabBar {
         self.set_in_transition(false);
     }
 
-    /// Toggle between 240 px expanded and 64 px collapsed with a one-shot
+    /// Toggle between 272 px expanded and 80 px collapsed with a one-shot
     /// `adw::TimedAnimation` (200 ms `EaseInOutCubic`). Supports mid-flight
     /// reversal without jumping; snaps immediately if hidden or unmapped.
     pub fn set_collapsed(self: &Rc<Self>, collapsed: bool) {
@@ -696,7 +722,7 @@ impl VerticalTabBar {
                     .borrow()
                     .as_ref()
                     .and_then(|p| p.parent())
-                    .is_some_and(|p| p == row.root.clone().upcast::<gtk4::Widget>());
+                    .is_some_and(|p| p == row.card.clone().upcast::<gtk4::Widget>());
                 if owns_popover {
                     self.dismiss_popover();
                 }
@@ -731,17 +757,29 @@ impl VerticalTabBar {
 
     fn build_row(self: &Rc<Self>, entry: &TabEntry, progress: f64) -> TabRow {
         let tab_id = entry.id;
-        let root = gtk4::Box::builder()
+        let card = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(6)
+            .spacing(8)
+            .margin_start(8)
+            .margin_end(8)
+            .vexpand(false)
             .valign(gtk4::Align::Center)
             .css_classes([theme::PLAYER_TABS_ROW])
             .build();
 
         let indicator = gtk4::Box::builder()
+            .halign(gtk4::Align::Start)
             .valign(gtk4::Align::Center)
+            .margin_start(2)
+            .can_target(false)
             .css_classes([theme::PLAYER_TABS_INDICATOR])
             .build();
+
+        let root = gtk4::Overlay::new();
+        root.set_vexpand(false);
+        root.set_child(Some(&card));
+        root.add_overlay(&indicator);
+        root.set_measure_overlay(&indicator, false);
 
         let thumb = CoverPicture::new();
         thumb.set_radius(6.0);
@@ -800,6 +838,36 @@ impl VerticalTabBar {
         text_box.append(&title_label);
         text_box.append(&sub_label);
 
+        // Zero-min-size clip viewport lets row height interpolate smoothly
+        // between collapsed (40 px) and expanded (58 px) with no last-frame
+        // snap, while `can_target(false)` lets pointer and wheel events reach
+        // the row card and outer ScrolledWindow.
+        let text_clip = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::External)
+            .vscrollbar_policy(gtk4::PolicyType::External)
+            .propagate_natural_width(false)
+            .propagate_natural_height(false)
+            .kinetic_scrolling(false)
+            .hexpand(true)
+            // Fill the card content height without making the row expand.
+            .vexpand(false)
+            .valign(gtk4::Align::Fill)
+            .can_target(false)
+            .can_focus(false)
+            .focusable(false)
+            .child(&text_box)
+            .build();
+        text_clip.hadjustment().connect_value_changed(|adj| {
+            if adj.value() != 0.0 {
+                adj.set_value(0.0);
+            }
+        });
+        text_clip.vadjustment().connect_value_changed(|adj| {
+            if adj.value() != 0.0 {
+                adj.set_value(0.0);
+            }
+        });
+
         let close_btn = gtk4::Button::builder()
             .icon_name(icons::CLOSE)
             .valign(gtk4::Align::Center)
@@ -818,10 +886,9 @@ impl VerticalTabBar {
             });
         }
 
-        root.append(&indicator);
-        root.append(&thumb_overlay);
-        root.append(&text_box);
-        root.append(&close_btn);
+        card.append(&thumb_overlay);
+        card.append(&text_clip);
+        card.append(&close_btn);
 
         // Primary click: activate tab (ignore pointer drag-off releases).
         let primary = gtk4::GestureClick::new();
@@ -837,7 +904,7 @@ impl VerticalTabBar {
                 }
             });
         }
-        root.add_controller(primary);
+        card.add_controller(primary);
 
         // Middle click: close tab immediately (both expanded and collapsed).
         let middle = gtk4::GestureClick::new();
@@ -853,24 +920,24 @@ impl VerticalTabBar {
                 }
             });
         }
-        root.add_controller(middle);
+        card.add_controller(middle);
 
         // Secondary click: arrowless PopoverMenu (Close / Close Others / Close Below).
         let secondary = gtk4::GestureClick::new();
         secondary.set_button(gdk::BUTTON_SECONDARY);
         {
             let weak = Rc::downgrade(self);
-            let row_weak = root.downgrade();
+            let card_weak = card.downgrade();
             secondary.connect_pressed(move |gesture, n_press, x, y| {
                 if n_press == 1
-                    && let (Some(this), Some(row_widget)) = (weak.upgrade(), row_weak.upgrade())
+                    && let (Some(this), Some(card_widget)) = (weak.upgrade(), card_weak.upgrade())
                 {
                     gesture.set_state(gtk4::EventSequenceState::Claimed);
-                    this.show_context_menu(&row_widget, tab_id, x, y);
+                    this.show_context_menu(&card_widget, tab_id, x, y);
                 }
             });
         }
-        root.add_controller(secondary);
+        card.add_controller(secondary);
 
         let thumb_slot = Rc::new(RefCell::new(None));
         if !entry.meta.cover_url.is_empty() {
@@ -885,11 +952,14 @@ impl VerticalTabBar {
         let mut row = TabRow {
             id: tab_id,
             root,
+            card,
+            indicator,
             thumb,
             thumb_slot,
             cover_url: entry.meta.cover_url.clone(),
             live_badge,
             live_dot,
+            text_clip,
             text_box,
             title_label,
             sub_label,
@@ -1120,17 +1190,20 @@ impl VerticalTabBar {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_row_metrics(&self) -> Vec<(i32, f32)> {
+    pub(crate) fn test_row_geometry(&self) -> Vec<(gtk4::graphene::Rect, gtk4::graphene::Rect)> {
         self.rows
             .borrow()
             .iter()
             .map(|row| {
-                let bounds = row
+                let card_in_bar = row
+                    .card
+                    .compute_bounds(&self.root)
+                    .expect("card bounds inside bar");
+                let thumb_in_bar = row
                     .thumb
-                    .compute_bounds(&self.list)
-                    .expect("thumb bounds inside list");
-                let center_y = bounds.y() + bounds.height() * 0.5;
-                (row.root.height(), center_y)
+                    .compute_bounds(&self.root)
+                    .expect("thumb bounds inside bar");
+                (card_in_bar, thumb_in_bar)
             })
             .collect()
     }
@@ -1146,11 +1219,11 @@ mod tests {
 
     #[test]
     fn interpolation_and_tooltip_helpers() {
-        assert_eq!(lerp_i32(COLLAPSED_WIDTH, EXPANDED_WIDTH, 0.0), 64);
-        assert_eq!(lerp_i32(COLLAPSED_WIDTH, EXPANDED_WIDTH, 0.5), 152);
-        assert_eq!(lerp_i32(COLLAPSED_WIDTH, EXPANDED_WIDTH, 1.0), 240);
-        assert_eq!(lerp_i32(COLLAPSED_WIDTH, EXPANDED_WIDTH, -0.5), 64);
-        assert_eq!(lerp_i32(COLLAPSED_WIDTH, EXPANDED_WIDTH, 1.5), 240);
+        assert_eq!(lerp_i32(COLLAPSED_WIDTH, EXPANDED_WIDTH, 0.0), 80);
+        assert_eq!(lerp_i32(COLLAPSED_WIDTH, EXPANDED_WIDTH, 0.5), 176);
+        assert_eq!(lerp_i32(COLLAPSED_WIDTH, EXPANDED_WIDTH, 1.0), 272);
+        assert_eq!(lerp_i32(COLLAPSED_WIDTH, EXPANDED_WIDTH, -0.5), 80);
+        assert_eq!(lerp_i32(COLLAPSED_WIDTH, EXPANDED_WIDTH, 1.5), 272);
 
         assert_eq!(content_opacity_for(0.0), 0.0);
         assert_eq!(content_opacity_for(0.2), 0.0);
@@ -1179,7 +1252,7 @@ mod tests {
     fn snap_width_to_quantum_keeps_pixel_grid_alignment() {
         use crate::layout_fit::snap_quantum;
 
-        // Endpoints must always hit exact 64 / 240 regardless of scale.
+        // Endpoints must always hit exact 80 / 272 regardless of scale.
         for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
             let q = snap_quantum(scale);
             assert_eq!(
@@ -1201,7 +1274,7 @@ mod tests {
         }
 
         // Scale 1.5 (q = 2): every single intermediate step must be strictly even
-        // and non-decreasing in [64, 240].
+        // and non-decreasing in [80, 272].
         let q15 = snap_quantum(1.5);
         assert_eq!(q15, 2.0);
         let mut prev = COLLAPSED_WIDTH;
@@ -1240,7 +1313,7 @@ mod tests {
         );
         assert_eq!(
             snap_width_to_quantum(COLLAPSED_WIDTH, EXPANDED_WIDTH, 0.5, 0.0),
-            152
+            176
         );
     }
 
@@ -1326,6 +1399,70 @@ mod tests {
         (pt.x(), pt.y())
     }
 
+    fn assert_rows_top_aligned(bar: &VerticalTabBar, t: f64) {
+        let mut expected_y = 6.0;
+        for (i, row) in bar.rows.borrow().iter().enumerate() {
+            let card = row.card.compute_bounds(bar.widget()).expect("card bounds");
+            assert!(
+                (card.y() - expected_y).abs() <= 0.5,
+                "row {i} at t={t} must stay packed at y={expected_y}: {card:?}"
+            );
+            expected_y = card.y() + card.height() + 6.0;
+            assert_eq!(
+                card.height(),
+                lerp_i32(COLLAPSED_ROW_H, EXPANDED_ROW_H, t) as f32,
+                "row {i} height must follow interpolation at t={t}"
+            );
+            let indicator = row
+                .indicator
+                .compute_bounds(bar.widget())
+                .expect("indicator bounds");
+            assert_eq!(indicator.x(), 2.0);
+            assert_eq!(indicator.width(), 3.0);
+            assert!(
+                (indicator.y() + indicator.height() * 0.5 - card.y() - card.height() * 0.5).abs()
+                    <= 0.5,
+                "row {i} indicator must center vertically at t={t}"
+            );
+            assert!(!row.root.compute_expand(gtk4::Orientation::Vertical));
+            if t == 0.0 {
+                let thumb = row
+                    .thumb
+                    .compute_bounds(bar.widget())
+                    .expect("thumb bounds");
+                assert_eq!((card.x(), card.width(), card.height()), (8.0, 64.0, 40.0));
+                assert_eq!((thumb.width(), thumb.height()), (56.0, 32.0));
+                assert_eq!((thumb.x() - card.x(), thumb.y() - card.y()), (4.0, 4.0));
+            }
+            if t == 1.0 {
+                let clip = row
+                    .text_clip
+                    .compute_bounds(bar.widget())
+                    .expect("text clip bounds");
+                assert_eq!(clip.y(), card.y() + 4.0);
+                assert_eq!(clip.height(), 50.0);
+                let text = row
+                    .text_box
+                    .compute_bounds(bar.widget())
+                    .expect("text bounds");
+                assert!(text.height() > 0.0);
+                assert!(
+                    (text.y() + text.height() * 0.5 - card.y() - card.height() * 0.5).abs() <= 0.5,
+                    "row {i} text must center in card: text={text:?}, card={card:?}, clip={clip:?}"
+                );
+                for label in [&row.title_label, &row.sub_label] {
+                    let bounds = label.compute_bounds(bar.widget()).expect("label bounds");
+                    assert!(bounds.height() > 0.0, "row {i} label must have height");
+                    assert!(
+                        bounds.y() >= card.y() + 4.0
+                            && bounds.y() + bounds.height() <= card.y() + card.height() - 4.0,
+                        "row {i} label must fit the card content: {bounds:?}"
+                    );
+                }
+            }
+        }
+    }
+
     // GDK_BACKEND=x11 xvfb-run -a -s '-screen 0 1280x720x24' cargo test -p bilinux vertical_tab_bar -- --ignored --test-threads=1
     #[test]
     #[ignore = "needs a display; run under Xvfb + GDK_BACKEND=x11 --test-threads=1"]
@@ -1401,7 +1538,7 @@ mod tests {
         let header = crate::widgets::page_chrome::player_header_bar();
         header.set_show_back_button(false);
         let collapse_btn = bar.collapse_button();
-        collapse_btn.set_margin_start(10);
+        collapse_btn.set_margin_start(18);
         header.pack_start(collapse_btn);
 
         let body = gtk4::Box::builder()
@@ -1458,12 +1595,12 @@ mod tests {
                 .expect("collapse bounds");
             let center_x = b.x() + b.width() * 0.5;
             assert!(
-                (center_x - 32.0).abs() <= 2.0,
-                "{ctx_label}: collapse_btn center_x={center_x} should center over 64px"
+                (center_x - 40.0).abs() <= 2.0,
+                "{ctx_label}: collapse_btn center_x={center_x} should center over 80px"
             );
             assert!(
-                b.x() + b.width() < 64.0,
-                "{ctx_label}: collapse_btn right edge {} must not cross x=64",
+                b.x() + b.width() < 80.0,
+                "{ctx_label}: collapse_btn right edge {} must not cross x=80",
                 b.x() + b.width()
             );
         };
@@ -1482,6 +1619,15 @@ mod tests {
                 "{ctx_label}: home_btn height {} must be >= 40",
                 hb.height()
             );
+            assert_eq!(hb.width(), bar_w - 16.0, "{ctx_label}: home button width");
+            let icon = bar.test_home_icon();
+            assert_eq!(icon.pixel_size(), 20);
+            let icon_bounds = icon.compute_bounds(bar.widget()).expect("home icon bounds");
+            assert_eq!(
+                icon_bounds.x() + icon_bounds.width() * 0.5,
+                40.0,
+                "{ctx_label}: home icon must center over the 80px collapsed bar"
+            );
         };
         assert_eq!(bar_outer_width(), EXPANDED_WIDTH);
         assert_collapse_centered("expanded");
@@ -1494,14 +1640,64 @@ mod tests {
             "expanded list must fit within {EXPANDED_WIDTH}px without horizontal overflow"
         );
 
-        let expanded_row_metrics = bar.test_row_metrics();
-        assert_eq!(expanded_row_metrics.len(), 2);
+        // Exercise both one-row and two-row lists in both directions, including
+        // text visibility changes and the final interpolation step.
+        for count in [1, 2] {
+            bar.sync_tabs(&store.tabs()[..count], store.active_id());
+            assert_eq!(bar.test_row_count(), count);
+            for samples in [
+                vec![1.0, 0.99, 0.75, 0.5, 0.26, 0.21, 0.2, 0.05, 0.01, 0.0],
+                vec![0.0, 0.01, 0.05, 0.2, 0.21, 0.26, 0.5, 0.75, 0.99, 1.0],
+            ] {
+                for t in samples {
+                    bar.test_apply_progress(t);
+                    pump_for(30);
+                    assert_rows_top_aligned(&bar, t);
+                    assert_collapse_centered("row packing");
+                    assert_home_inside_bar("row packing");
+                }
+            }
+        }
 
-        // Intermediate progress widths (t = 0.5, 0.2, 0.05, and ~100 px) must
-        // NOT be clamped by GTK min-width, horizontal scroll attempts must stay
-        // pinned at 0, header controls must stay fixed at 0 px offset, and row
-        // heights / thumbnail vertical centers must stay stable across the
-        // entire transition (zero vertical jump on collapse).
+        // Top alignment must retain the natural list height and vertical scrolling.
+        let mut many_tabs = TabStore::new();
+        for i in 0..20 {
+            many_tabs.open_background(sample_spec(&format!("BVscroll{i}"), "滚动测试", false));
+        }
+        bar.sync_tabs(many_tabs.tabs(), many_tabs.active_id());
+        for t in [0.0, 1.0] {
+            bar.test_apply_progress(t);
+            pump_for(30);
+            let adj = bar.test_scroll().vadjustment();
+            assert!(adj.upper() > adj.page_size());
+            adj.set_value(adj.upper() - adj.page_size());
+            pump_for(30);
+            assert!(
+                adj.value() > 0.0,
+                "long lists must remain scrollable at t={t}"
+            );
+            adj.set_value(0.0);
+        }
+        bar.sync_tabs(store.tabs(), store.active_id());
+        pump_for(30);
+        assert_rows_top_aligned(&bar, 1.0);
+
+        let expanded_geom = bar.test_row_geometry();
+        assert_eq!(expanded_geom.len(), 2);
+        for (i, (card, _)) in expanded_geom.iter().enumerate() {
+            assert!(
+                (card.height() - EXPANDED_ROW_H as f32).abs() <= 1.0,
+                "expanded row {i} height {} expected {EXPANDED_ROW_H}",
+                card.height()
+            );
+        }
+
+        // Intermediate progress widths must NOT be clamped by GTK min-width,
+        // horizontal scroll attempts must stay pinned at 0, header/home icons
+        // must stay fixed at 0 px offset, and row height must decrease smoothly
+        // and monotonically from EXPANDED_ROW_H (58 px) to COLLAPSED_ROW_H (40 px)
+        // with no last-frame snap.
+        let mut prev_heights: Vec<f32> = expanded_geom.iter().map(|(c, _)| c.height()).collect();
         for sample_t in [0.5, 0.38, 0.26, 0.25, 0.2, 0.05] {
             bar.test_apply_progress(sample_t);
             pump_for(30);
@@ -1516,24 +1712,25 @@ mod tests {
                 "home icon shifted at t={sample_t}"
             );
             assert_home_inside_bar(&format!("t={sample_t}"));
-            let sample_metrics = bar.test_row_metrics();
-            for (i, (&(exp_h, exp_cy), &(mid_h, mid_cy))) in expanded_row_metrics
-                .iter()
-                .zip(sample_metrics.iter())
-                .enumerate()
-            {
+            let want_h = lerp_i32(COLLAPSED_ROW_H, EXPANDED_ROW_H, sample_t) as f32;
+            let sample_geom = bar.test_row_geometry();
+            for (i, (card, _)) in sample_geom.iter().enumerate() {
                 assert!(
-                    (exp_h - mid_h).abs() <= 1,
-                    "row {i} height jumped between t=1.0 ({exp_h}px) and t={sample_t} ({mid_h}px)"
+                    (card.height() - want_h).abs() <= 1.0,
+                    "row {i} height {} at t={sample_t} expected ~{want_h}",
+                    card.height()
                 );
                 assert!(
-                    (exp_cy - mid_cy).abs() <= 1.0,
-                    "row {i} thumb center y jumped between t=1.0 ({exp_cy}) and t={sample_t} ({mid_cy})"
+                    card.height() <= prev_heights[i] + 0.5,
+                    "row {i} height increased while collapsing at t={sample_t}: {} > {}",
+                    card.height(),
+                    prev_heights[i]
                 );
+                prev_heights[i] = card.height();
             }
         }
 
-        for target_w in [100, 110, 130] {
+        for target_w in [110, 140, 180] {
             let mid_t = (f64::from(target_w) - f64::from(COLLAPSED_WIDTH))
                 / f64::from(EXPANDED_WIDTH - COLLAPSED_WIDTH);
             bar.test_apply_progress(mid_t);
@@ -1565,7 +1762,7 @@ mod tests {
         bar.test_apply_progress(1.0);
         pump_for(30);
 
-        // Toggle collapse via header button: 240 -> 64 (animated).
+        // Toggle collapse via header button: 272 -> 80 (animated).
         bar.test_click_collapse();
         assert!(bar.is_collapsed());
         assert_eq!(
@@ -1596,19 +1793,42 @@ mod tests {
         assert_eq!(bar.test_home_label_clip().width(), 0);
         bar.test_home_btn().emit_clicked();
         assert_eq!(focus_main_clicks.get(), 1);
-        let collapsed_row_metrics = bar.test_row_metrics();
-        for (i, (&(exp_h, exp_cy), &(col_h, col_cy))) in expanded_row_metrics
-            .iter()
-            .zip(collapsed_row_metrics.iter())
-            .enumerate()
-        {
-            assert!(
-                (exp_h - col_h).abs() <= 1,
-                "row {i} height jumped between t=1.0 ({exp_h}px) and t=0.0 ({col_h}px)"
+        assert_rows_top_aligned(&bar, 0.0);
+        let collapsed_geom = bar.test_row_geometry();
+        for (i, (card, thumb_in_bar)) in collapsed_geom.iter().enumerate() {
+            assert_eq!(
+                (card.x(), card.width(), card.height()),
+                (8.0, 64.0, COLLAPSED_ROW_H as f32),
+                "collapsed row {i} card must be a centered 64x40 box: {card:?}"
             );
-            assert!(
-                (exp_cy - col_cy).abs() <= 1.0,
-                "row {i} thumb center y jumped between t=1.0 ({exp_cy}) and t=0.0 ({col_cy})"
+            assert_eq!(
+                thumb_in_bar.x() + thumb_in_bar.width() * 0.5,
+                40.0,
+                "collapsed row {i} thumb must center at x=40 in 80px bar: {thumb_in_bar:?}"
+            );
+            let pad_left = thumb_in_bar.x() - card.x();
+            let pad_right = (card.x() + card.width()) - (thumb_in_bar.x() + thumb_in_bar.width());
+            let pad_top = thumb_in_bar.y() - card.y();
+            let pad_bottom =
+                (card.y() + card.height()) - (thumb_in_bar.y() + thumb_in_bar.height());
+            assert_eq!(
+                (
+                    pad_left,
+                    pad_right,
+                    pad_top,
+                    pad_bottom,
+                    thumb_in_bar.width(),
+                    thumb_in_bar.height(),
+                ),
+                (
+                    4.0,
+                    4.0,
+                    4.0,
+                    4.0,
+                    COLLAPSED_THUMB_W as f32,
+                    COLLAPSED_THUMB_H as f32,
+                ),
+                "collapsed row {i} thumb must have uniform 4px padding on all sides: card={card:?} thumb={thumb_in_bar:?}"
             );
         }
         assert!(
