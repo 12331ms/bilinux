@@ -4,15 +4,16 @@
 //! stat columns and the follow button. Switches between wide and narrow
 //! layouts via [`SpaceHeader::set_narrow`].
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::{Rc, Weak};
 
 use bili_api::SpaceCard;
 use gtk4::glib::subclass::types::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
-use gtk4::{gdk, glib};
+use gtk4::{gdk, glib, graphene, gsk};
 use libadwaita as adw;
+use libadwaita::prelude::AnimationExt;
 
 use crate::cover_cache::CoverCache;
 use crate::feed_model::format_views;
@@ -27,15 +28,27 @@ const BANNER_ASPECT_RATIO: f64 = 6.4;
 const BANNER_MIN_HEIGHT: i32 = 96;
 const BANNER_MAX_HEIGHT: i32 = 360;
 const BANNER_RADIUS: f32 = 14.0;
+const BANNER_FADE_END: f64 = 0.16;
+const BANNER_SPRING_DAMPING_RATIO: f64 = 1.0;
+const BANNER_SPRING_MASS: f64 = 1.0;
+const BANNER_SPRING_STIFFNESS: f64 = 380.0;
+const BANNER_SPRING_EPSILON: f64 = 0.003;
+const BANNER_PROGRESS_EPS: f64 = 1e-4;
+const AVATAR_RING_SIZE: i32 = SPACE_AVATAR_SIZE + 8;
+const AVATAR_OVERLAP: i32 = 36;
 const SIGN_MAX_LINES: i32 = 2;
 const STAT_PLACEHOLDER: &str = "…";
 
 pub struct SpaceHeader {
     root: gtk4::Box,
     banner: CoverPicture,
-    banner_revealer: gtk4::Revealer,
+    banner_slot_view: BannerSlot,
     overlay: gtk4::Overlay,
     banner_slot: Rc<RefCell<Option<String>>>,
+    banner_revealed: Cell<bool>,
+    banner_progress: Cell<f64>,
+    banner_anim_gen: Cell<u32>,
+    banner_anim: RefCell<Option<adw::SpringAnimation>>,
     avatar_ring: gtk4::Box,
     avatar: adw::Avatar,
     narrow_action_row: gtk4::Box,
@@ -67,6 +80,7 @@ pub struct SpaceHeader {
     follow_content: adw::ButtonContent,
     whisper_btn: gtk4::Button,
     narrow: Cell<bool>,
+    me: OnceCell<Weak<Self>>,
 }
 
 impl SpaceHeader {
@@ -83,12 +97,7 @@ impl SpaceHeader {
         banner.set_aspect_ratio(BANNER_ASPECT_RATIO);
         banner.set_height_bounds(BANNER_MIN_HEIGHT, BANNER_MAX_HEIGHT);
         banner.set_css_classes(&["bilinux-cover", theme::SPACE_BANNER]);
-        let banner_revealer = gtk4::Revealer::builder()
-            .transition_type(gtk4::RevealerTransitionType::SlideUp)
-            .transition_duration(200)
-            .reveal_child(true)
-            .child(&banner)
-            .build();
+        let banner_slot_view = BannerSlot::new(&banner, BANNER_RADIUS);
 
         let narrow_action_row = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
@@ -279,7 +288,7 @@ impl SpaceHeader {
         body_row.append(&right_col);
 
         let inner = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        inner.append(&banner_revealer);
+        inner.append(&banner_slot_view);
         inner.append(&narrow_action_row);
         inner.append(&body_row);
 
@@ -291,9 +300,13 @@ impl SpaceHeader {
         let this = Rc::new(Self {
             root,
             banner,
-            banner_revealer,
+            banner_slot_view,
             overlay,
             banner_slot: Rc::new(RefCell::new(None)),
+            banner_revealed: Cell::new(true),
+            banner_progress: Cell::new(1.0),
+            banner_anim_gen: Cell::new(0),
+            banner_anim: RefCell::new(None),
             avatar_ring,
             avatar,
             narrow_action_row,
@@ -325,8 +338,18 @@ impl SpaceHeader {
             follow_content,
             whisper_btn,
             narrow: Cell::new(false),
+            me: OnceCell::new(),
         });
+        let _ = this.me.set(Rc::downgrade(&this));
 
+        {
+            let weak = Rc::downgrade(&this);
+            this.root.connect_unmap(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.snap_banner_to_target();
+                }
+            });
+        }
         {
             let weak = Rc::downgrade(&this);
             this.overlay
@@ -336,24 +359,25 @@ impl SpaceHeader {
                         return None;
                     }
                     let x = if this.narrow.get() { 12 } else { 20 };
-                    // SlideUp keeps the banner fully allocated while its
-                    // revealer shrinks. Follow the visible edge instead.
-                    let revealer = &this.banner_revealer;
-                    let banner_h = if !revealer.reveals_child() && !revealer.is_child_revealed() {
+                    // Follow the collapsible slot's live height so the avatar
+                    // stays anchored to the banner bottom during the spring
+                    // transition and rests cleanly at y=0 once collapsed.
+                    let progress = this.banner_progress.get().clamp(0.0, 1.0);
+                    let banner_h = if progress <= 0.0 {
                         0
-                    } else if revealer.height() > 0 {
-                        revealer.height()
-                    } else if revealer.reveals_child() {
-                        this.banner
-                            .measure(gtk4::Orientation::Vertical, overlay.width().max(1))
-                            .1
+                    } else if this.banner_slot_view.is_mapped() {
+                        this.banner_slot_view.height()
                     } else {
-                        0
+                        let full = this
+                            .banner
+                            .measure(gtk4::Orientation::Vertical, overlay.width().max(1))
+                            .1;
+                        (f64::from(full) * progress).round() as i32
                     };
                     let (_, nat) = child.preferred_size();
                     Some(gdk::Rectangle::new(
                         x,
-                        (banner_h - 36).max(0),
+                        (banner_h - AVATAR_OVERLAP).max(0),
                         nat.width(),
                         nat.height(),
                     ))
@@ -383,21 +407,79 @@ impl SpaceHeader {
     }
 
     pub fn set_banner_revealed(&self, revealed: bool) {
-        if self.banner_revealed() == revealed {
+        if self.banner_revealed.replace(revealed) == revealed {
             return;
         }
-        self.banner_revealer.set_reveal_child(revealed);
-        self.sync_banner_spacing();
-        self.overlay.queue_allocate();
+        let target = if revealed { 1.0 } else { 0.0 };
+        if !self.root.is_mapped() {
+            self.stop_banner_animation_and_snap(target);
+            return;
+        }
+
+        let generation = self.banner_anim_gen.get().wrapping_add(1);
+        self.banner_anim_gen.set(generation);
+        let initial_velocity = self.banner_anim.borrow_mut().take().map_or(0.0, |old| {
+            let v = old.velocity();
+            old.pause();
+            v
+        });
+
+        let from = self.banner_progress.get();
+        if (from - target).abs() <= BANNER_PROGRESS_EPS {
+            self.apply_banner_progress(target);
+            return;
+        }
+
+        let Some(weak) = self.me.get().cloned() else {
+            self.apply_banner_progress(target);
+            return;
+        };
+        let weak_target = weak.clone();
+        let cb_target = adw::CallbackAnimationTarget::new(move |value| {
+            if let Some(this) = weak_target.upgrade()
+                && this.banner_anim_gen.get() == generation
+            {
+                this.apply_banner_progress(value);
+            }
+        });
+        let anim = adw::SpringAnimation::new(
+            &self.banner_slot_view,
+            from,
+            target,
+            adw::SpringParams::new(
+                BANNER_SPRING_DAMPING_RATIO,
+                BANNER_SPRING_MASS,
+                BANNER_SPRING_STIFFNESS,
+            ),
+            cb_target,
+        );
+        anim.set_initial_velocity(initial_velocity);
+        anim.set_epsilon(BANNER_SPRING_EPSILON);
+        anim.set_clamp(true);
+
+        let weak_done = weak;
+        anim.connect_done(move |_| {
+            if let Some(this) = weak_done.upgrade()
+                && this.banner_anim_gen.get() == generation
+            {
+                *this.banner_anim.borrow_mut() = None;
+                this.apply_banner_progress(target);
+            }
+        });
+
+        // Store before `play()` and hold no RefCell borrow across `play()`
+        // because libadwaita completes synchronously when animations are off.
+        *self.banner_anim.borrow_mut() = Some(anim.clone());
+        anim.play();
     }
 
     pub fn banner_revealed(&self) -> bool {
-        self.banner_revealer.reveals_child()
+        self.banner_revealed.get()
     }
 
-    /// Expanded banner height, including while SlideUp hides its allocation.
+    /// Expanded banner height, even while collapsed or mid-transition.
     pub fn banner_height(&self) -> f64 {
-        let height = if self.banner_revealed() && self.banner.height() > 0 {
+        let height = if self.banner.height() > 0 && self.overlay.width() > 0 {
             self.banner.height()
         } else {
             self.banner
@@ -407,26 +489,73 @@ impl SpaceHeader {
         f64::from(height.max(BANNER_MIN_HEIGHT))
     }
 
-    fn sync_banner_spacing(&self) {
-        let collapsed = !self.banner_revealed();
+    fn snap_banner_to_target(&self) {
+        let target = if self.banner_revealed.get() { 1.0 } else { 0.0 };
+        self.stop_banner_animation_and_snap(target);
+    }
+
+    fn stop_banner_animation_and_snap(&self, target: f64) {
+        self.banner_anim_gen
+            .set(self.banner_anim_gen.get().wrapping_add(1));
+        if let Some(old) = self.banner_anim.borrow_mut().take() {
+            old.pause();
+        }
+        self.apply_banner_progress(target);
+    }
+
+    fn apply_banner_progress(&self, progress: f64) {
+        let p = progress.clamp(0.0, 1.0);
+        self.banner_progress.set(p);
+        self.banner_slot_view.set_progress(p);
+        self.sync_banner_spacing(p);
+        self.overlay.queue_allocate();
+    }
+
+    fn sync_banner_spacing(&self, progress: f64) {
+        let p = progress.clamp(0.0, 1.0);
         let narrow = self.narrow.get();
-        // The 72px avatar plus its ring occupies 80px at y=0 when hidden.
-        // Reserve that space without increasing the expanded layout.
-        self.body_row
-            .set_margin_top(if collapsed && !narrow { 0 } else { 12 });
-        self.body_row.set_height_request(if collapsed && !narrow {
-            SPACE_AVATAR_SIZE + 8
+        let vis_h = if p <= 0.0 {
+            0
         } else {
+            (self.banner_height() * p).round() as i32
+        };
+        let avatar_bottom = (vis_h - AVATAR_OVERLAP).max(0) + AVATAR_RING_SIZE;
+
+        // Smoothly interpolate spacing with the spring progress so neither
+        // wide nor narrow layout snaps on frame 0 and the 80 px overlay
+        // avatar never overlaps body_row or overflows the header bottom.
+        let body_margin = if narrow {
+            12
+        } else {
+            (12.0 * p).round() as i32
+        };
+        let body_min_h = if narrow || p >= 1.0 {
             -1
-        });
-        self.narrow_action_row
-            .set_margin_top(if collapsed && narrow { 0 } else { 8 });
-        self.narrow_action_row
-            .set_height_request(if collapsed && narrow {
-                SPACE_AVATAR_SIZE + 8
-            } else {
-                36
-            });
+        } else {
+            let needed = (avatar_bottom - vis_h - body_margin).max(0);
+            if needed > 0 { needed } else { -1 }
+        };
+        if self.body_row.margin_top() != body_margin {
+            self.body_row.set_margin_top(body_margin);
+        }
+        if self.body_row.height_request() != body_min_h {
+            self.body_row.set_height_request(body_min_h);
+        }
+
+        let (narrow_margin, narrow_height) = if !narrow || vis_h >= AVATAR_OVERLAP {
+            (8, 36)
+        } else {
+            let frac = (f64::from(vis_h) / f64::from(AVATAR_OVERLAP)).clamp(0.0, 1.0);
+            let margin = (8.0 * frac).round() as i32;
+            let height = (avatar_bottom - vis_h - margin).max(36);
+            (margin, height)
+        };
+        if self.narrow_action_row.margin_top() != narrow_margin {
+            self.narrow_action_row.set_margin_top(narrow_margin);
+        }
+        if self.narrow_action_row.height_request() != narrow_height {
+            self.narrow_action_row.set_height_request(narrow_height);
+        }
     }
 
     pub fn follow_button(&self) -> &gtk4::Button {
@@ -488,7 +617,7 @@ impl SpaceHeader {
             self.name_row.set_halign(gtk4::Align::Fill);
             self.info_box.set_margin_start(112);
         }
-        self.sync_banner_spacing();
+        self.sync_banner_spacing(self.banner_progress.get());
         self.overlay.queue_allocate();
     }
 
@@ -636,8 +765,18 @@ impl SpaceHeader {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_banner_revealer(&self) -> &gtk4::Revealer {
-        &self.banner_revealer
+    pub(crate) fn test_banner_slot(&self) -> &BannerSlot {
+        &self.banner_slot_view
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_set_banner_progress(&self, progress: f64) {
+        self.stop_banner_animation_and_snap(progress);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_banner_progress(&self) -> f64 {
+        self.banner_progress.get()
     }
 
     #[cfg(test)]
@@ -755,4 +894,172 @@ mod sign_layout_imp {
 
 glib::wrapper! {
     pub struct SignLayout(ObjectSubclass<sign_layout_imp::SignLayout>) @extends gtk4::LayoutManager;
+}
+
+mod banner_slot_imp {
+    use super::*;
+
+    pub struct BannerSlot {
+        pub(super) child: RefCell<Option<CoverPicture>>,
+        pub(super) progress: Cell<f64>,
+        pub(super) radius: Cell<f32>,
+        pub(super) last_height: Cell<i32>,
+    }
+
+    impl Default for BannerSlot {
+        fn default() -> Self {
+            Self {
+                child: RefCell::new(None),
+                progress: Cell::new(1.0),
+                radius: Cell::new(BANNER_RADIUS),
+                last_height: Cell::new(-1),
+            }
+        }
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for BannerSlot {
+        const NAME: &'static str = "BilinuxSpaceBannerSlot";
+        type Type = super::BannerSlot;
+        type ParentType = gtk4::Widget;
+    }
+
+    impl ObjectImpl for BannerSlot {
+        fn dispose(&self) {
+            if let Some(child) = self.child.borrow_mut().take() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for BannerSlot {
+        fn request_mode(&self) -> gtk4::SizeRequestMode {
+            gtk4::SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(&self, orientation: gtk4::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            let Some(child) = self.child.borrow().clone() else {
+                return (0, 0, -1, -1);
+            };
+            if orientation == gtk4::Orientation::Horizontal {
+                // The child always keeps its full expanded height inside the
+                // clipped slot, so never forward a shrunk height as `for_size`.
+                return child.measure(orientation, -1);
+            }
+            let p = self.progress.get().clamp(0.0, 1.0);
+            if p <= 0.0 {
+                return (0, 0, -1, -1);
+            }
+            let (min_h, nat_h, _, _) = child.measure(orientation, for_size);
+            if p >= 1.0 {
+                return (min_h, nat_h, -1, -1);
+            }
+            let vis_nat = (f64::from(nat_h) * p).round() as i32;
+            let vis_min = (f64::from(min_h) * p).round().min(f64::from(vis_nat)) as i32;
+            (vis_min, vis_nat, -1, -1)
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            let Some(child) = self.child.borrow().clone() else {
+                return;
+            };
+            if width <= 0 {
+                return;
+            }
+            let full_h = child
+                .measure(gtk4::Orientation::Vertical, width)
+                .1
+                .max(BANNER_MIN_HEIGHT);
+            let y_offset = -((full_h - height).max(0)) as f32;
+            let transform = if y_offset != 0.0 {
+                Some(gsk::Transform::new().translate(&graphene::Point::new(0.0, y_offset)))
+            } else {
+                None
+            };
+            child.allocate(width, full_h, baseline, transform);
+            self.last_height.set(height);
+        }
+
+        fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+            let p = self.progress.get().clamp(0.0, 1.0);
+            let w = self.obj().width() as f32;
+            let h = self.obj().height() as f32;
+            if p <= 0.0 || w <= 0.0 || h <= 0.0 {
+                return;
+            }
+            let Some(child) = self.child.borrow().clone() else {
+                return;
+            };
+            let clip = p < 1.0;
+            if clip {
+                let r = self.radius.get().min(w * 0.5).min(h * 0.5);
+                let bounds = graphene::Rect::new(0.0, 0.0, w, h);
+                snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(bounds, r));
+            }
+            let alpha = if p < BANNER_FADE_END {
+                (p / BANNER_FADE_END).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            if alpha < 1.0 {
+                snapshot.push_opacity(alpha);
+            }
+            self.obj().snapshot_child(&child, snapshot);
+            if alpha < 1.0 {
+                snapshot.pop();
+            }
+            if clip {
+                snapshot.pop();
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    /// Collapsible banner wrapper that preserves all four rounded corners
+    /// while sliding the full-height [`CoverPicture`] upward without
+    /// rescaling its texture.
+    pub struct BannerSlot(ObjectSubclass<banner_slot_imp::BannerSlot>)
+        @extends gtk4::Widget,
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
+}
+
+impl BannerSlot {
+    pub(crate) fn new(banner: &CoverPicture, radius: f32) -> Self {
+        let slot: Self = glib::Object::builder().property("hexpand", true).build();
+        slot.imp().radius.set(radius);
+        banner.set_parent(&slot);
+        *slot.imp().child.borrow_mut() = Some(banner.clone());
+        slot
+    }
+
+    pub(crate) fn set_progress(&self, progress: f64) {
+        let p = progress.clamp(0.0, 1.0);
+        let imp = self.imp();
+        let prev = imp.progress.replace(p);
+        if (prev - p).abs() <= f64::EPSILON {
+            return;
+        }
+        let target_h = if p <= 0.0 {
+            0
+        } else {
+            let full_h = imp.child.borrow().as_ref().map_or(0, |child| {
+                child
+                    .measure(gtk4::Orientation::Vertical, self.width().max(1))
+                    .1
+            });
+            (f64::from(full_h) * p).round() as i32
+        };
+        let endpoint_changed = (prev <= 0.0) != (p <= 0.0) || (prev >= 1.0) != (p >= 1.0);
+        if endpoint_changed || imp.last_height.get() != target_h {
+            self.queue_resize();
+        } else {
+            self.queue_draw();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn snapshot_for_test(&self, snapshot: &gtk4::Snapshot) {
+        self.imp().snapshot(snapshot);
+    }
 }

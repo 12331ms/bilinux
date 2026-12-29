@@ -3782,22 +3782,74 @@ mod tests {
         clock.disconnect(paint_id);
         assert_eq!(header_paints.get(), 0, "settled bio must emit zero paints");
 
-        let revealer = hdr.test_banner_revealer();
-        assert_eq!(revealer.transition_duration(), 200);
-        assert_eq!(
-            revealer.transition_type(),
-            gtk4::RevealerTransitionType::SlideUp
-        );
+        let banner_slot = hdr.test_banner_slot();
         let expanded_height = hdr.banner_height();
         let overlay = hdr.test_avatar_ring().parent().unwrap();
+
+        // Mid-collapse rounded-corner check: all four corners must stay clipped
+        // to the same 14px radius while sliding up, and spacing must interpolate
+        // smoothly instead of snapping on frame 0.
+        let solid = gtk4::gdk::MemoryTexture::new(
+            64,
+            16,
+            gtk4::gdk::MemoryFormat::R8g8b8a8,
+            &glib::Bytes::from_owned(vec![0xff; 64 * 16 * 4]),
+            64 * 4,
+        );
+        banner.set_texture(Some(solid.upcast_ref()));
+        hdr.test_set_banner_progress(0.5);
+        crate::pages::settings::tests::settle(120);
+        assert_eq!(body_row.margin_top(), 6);
+        let slot_w = banner_slot.width();
+        let slot_h = banner_slot.height();
+        assert!(slot_w > 100 && slot_h > 40);
+        if let Some(renderer) = header_win.renderer() {
+            let snapshot = gtk4::Snapshot::new();
+            banner_slot.snapshot_for_test(&snapshot);
+            let node = snapshot.to_node().expect("mid-collapse banner node");
+            let rendered = renderer.render_texture(
+                &node,
+                Some(&gtk4::graphene::Rect::new(
+                    0.0,
+                    0.0,
+                    slot_w as f32,
+                    slot_h as f32,
+                )),
+            );
+            let mut pixels = vec![0u8; (slot_w * slot_h * 4) as usize];
+            rendered.download(&mut pixels, (slot_w * 4) as usize);
+            let alpha_at = |x: i32, y: i32| pixels[((y * slot_w + x) * 4 + 3) as usize];
+            assert_eq!(alpha_at(0, 0), 0, "top-left corner must stay rounded");
+            assert_eq!(
+                alpha_at(slot_w - 1, 0),
+                0,
+                "top-right corner must stay rounded"
+            );
+            assert_eq!(
+                alpha_at(0, slot_h - 1),
+                0,
+                "bottom-left corner must stay rounded"
+            );
+            assert_eq!(
+                alpha_at(slot_w - 1, slot_h - 1),
+                0,
+                "bottom-right corner must stay rounded"
+            );
+            assert_eq!(alpha_at(24, 24), 255, "banner interior must stay opaque");
+        }
+        hdr.test_set_banner_progress(1.0);
+        banner.set_texture(None);
+        crate::pages::settings::tests::settle(120);
+
         for narrow in [false, true] {
             hdr.set_narrow(narrow);
             header_win.set_default_size(if narrow { 520 } else { 1400 }, 500);
+            crate::pages::settings::tests::settle(120);
             hdr.set_banner_revealed(false);
-            crate::pages::settings::tests::settle(400);
-            assert!(!revealer.reveals_child());
-            assert!(!revealer.is_child_revealed());
-            assert_eq!(revealer.height(), 0);
+            crate::pages::settings::tests::settle(600);
+            assert!(!hdr.banner_revealed());
+            assert_eq!(hdr.test_banner_progress(), 0.0);
+            assert_eq!(banner_slot.height(), 0);
             assert!(hdr.banner_height() >= 96.0);
             let avatar = hdr.test_avatar_ring().compute_bounds(&overlay).unwrap();
             assert_eq!(avatar.y(), 0.0);
@@ -3857,6 +3909,8 @@ mod tests {
         let body = body_row.compute_bounds(&overlay).unwrap();
         assert!(body.y() >= 80.0, "narrow own space must clear the avatar");
         hdr.set_banner_revealed(true);
+        crate::pages::settings::tests::settle(600);
+        assert_eq!(hdr.test_banner_progress(), 1.0);
         assert_eq!(
             (narrow_box.height_request(), narrow_box.margin_top()),
             (36, 8)
@@ -3868,6 +3922,25 @@ mod tests {
         crate::pages::settings::tests::settle(400);
         assert_eq!(hdr.banner_height(), expanded_height);
         check_avatar();
+
+        // Mid-flight reversal settles cleanly at expanded with zero idle paints.
+        hdr.set_banner_revealed(false);
+        crate::pages::settings::tests::settle(80);
+        hdr.set_banner_revealed(true);
+        crate::pages::settings::tests::settle(650);
+        assert!(hdr.banner_revealed());
+        assert_eq!(hdr.test_banner_progress(), 1.0);
+        check_avatar();
+        header_paints.set(0);
+        let counter = Rc::clone(&header_paints);
+        let paint_id = clock.connect_after_paint(move |_| counter.set(counter.get() + 1));
+        crate::pages::settings::tests::settle(400);
+        clock.disconnect(paint_id);
+        assert_eq!(
+            header_paints.get(),
+            0,
+            "mid-flight reversal must settle idle"
+        );
         header_win.set_child(None::<&gtk4::Widget>);
         header_win.destroy();
         drop(header_win);
@@ -4401,7 +4474,7 @@ mod tests {
             // to exercise focus without a relation request.
             button.set_sensitive(true);
             other_page.vadj.set_value(0.0);
-            crate::pages::settings::tests::settle(300);
+            crate::pages::settings::tests::settle(600);
             assert!(other_page.header.banner_revealed());
             assert_eq!(
                 other_page.vadj.value(),
@@ -4421,9 +4494,9 @@ mod tests {
                     > other_page.header.banner_height() + SPACE_BANNER_COLLAPSE_AT
             );
             other_page.vadj.set_value(SPACE_BANNER_COLLAPSE_AT + 1.0);
-            crate::pages::settings::tests::settle(400);
+            crate::pages::settings::tests::settle(600);
             assert!(!other_page.header.banner_revealed());
-            assert_eq!(other_page.header.test_banner_revealer().height(), 0);
+            assert_eq!(other_page.header.test_banner_slot().height(), 0);
             assert!(button.has_focus(), "visible profile action retains focus");
             assert!(other_page.header.widget().is_mapped());
             assert!(other_page.mode_bar.has_css_class(theme::SPACE_BAR_STUCK));
@@ -4455,8 +4528,9 @@ mod tests {
             );
         }
         other_page.vadj.set_value(0.0);
-        crate::pages::settings::tests::settle(400);
+        crate::pages::settings::tests::settle(600);
         assert!(other_page.header.banner_revealed());
+        assert_eq!(other_page.header.test_banner_progress(), 1.0);
         assert_eq!(other_page.vadj.value(), 0.0);
         nav_win.destroy();
         crate::pages::settings::tests::settle(50);
