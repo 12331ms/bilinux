@@ -178,17 +178,21 @@ impl InteractModel {
         self.busy.get(op)
     }
 
-    /// Whether `op` may start now. A triple blocks everything and needs
-    /// every item idle; coins also need room under the limit.
-    pub fn can(&self, op: Op) -> bool {
+    /// Whether the button may be pressed, including a coin-limit toast.
+    /// A triple blocks everything and needs every item idle.
+    pub fn can_press(&self, op: Op) -> bool {
         if self.status != Status::Ready || self.busy.triple {
             return false;
         }
         match op {
             Op::Triple => !self.busy.any(),
-            Op::Coin => !self.busy.coin && self.coins_left() > 0,
             op => !self.busy.get(op),
         }
+    }
+
+    /// Whether `op` may start a write; coins also need room under the limit.
+    pub fn can(&self, op: Op) -> bool {
+        self.can_press(op) && (op != Op::Coin || self.coins_left() > 0)
     }
 
     /// Mark `op` busy if it may start; `false` leaves the model unchanged.
@@ -1371,14 +1375,52 @@ mod tests {
     }
 
     #[test]
+    fn coin_limit_keeps_button_pressable_without_allowing_writes() {
+        for (copyright, coin) in [(1, 2), (2, 1), (2, 5)] {
+            let m = ready(
+                copyright,
+                ArchiveRelation {
+                    coin,
+                    ..ArchiveRelation::default()
+                },
+            );
+            assert_eq!(m.coins_left(), 0);
+            assert!(m.can_press(Op::Coin));
+            assert!(!m.can(Op::Coin));
+        }
+        let mut pgc = InteractModel::new_pgc(&stat(1, 2, 3), true);
+        pgc.ready(None);
+        pgc.apply_coin(1, false);
+        assert_eq!(pgc.coins_left(), 0);
+        assert!(pgc.can_press(Op::Coin));
+        assert!(!pgc.can(Op::Coin));
+    }
+
+    #[test]
+    fn can_press_respects_individual_and_triple_busy_states() {
+        let mut m = ready(1, ArchiveRelation::default());
+        for op in [Op::Like, Op::Coin, Op::Fav] {
+            assert!(m.begin(op));
+            assert!(!m.can_press(op));
+            assert!(!m.can_press(Op::Triple));
+            m.fail(op);
+            assert!(m.can_press(op));
+        }
+        assert!(m.begin(Op::Triple));
+        for op in [Op::Like, Op::Coin, Op::Fav, Op::Triple] {
+            assert!(!m.can_press(op));
+        }
+    }
+
+    #[test]
     fn logged_out_and_loading_allow_nothing() {
         let out = InteractModel::new(&stat(1, 2, 3), 1, false);
         assert_eq!(out.status(), Status::LoggedOut);
         let loading = InteractModel::new(&stat(1, 2, 3), 1, true);
         assert_eq!(loading.status(), Status::Loading);
         for op in [Op::Like, Op::Coin, Op::Fav, Op::Triple] {
-            assert!(!out.can(op));
-            assert!(!loading.can(op));
+            assert!(!out.can(op) && !out.can_press(op));
+            assert!(!loading.can(op) && !loading.can_press(op));
         }
         assert_eq!(out.like_count(), 1);
     }

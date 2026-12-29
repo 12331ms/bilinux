@@ -1206,38 +1206,46 @@ menubutton.{DETAIL_INTERACT_CIRCLE} > button * {{
 button.{DETAIL_INTERACT_BTN} {{
   min-height: 42px;
   min-width: 0;
-  padding: 0 14px;
+  padding: 0;
   border: 0;
   border-radius: var(--bilinux-radius-pill);
-  background-color: transparent;
-  box-shadow: none;
   color: var(--window-fg-color);
   font-size: 15px;
   font-weight: 400;
+}}
+button.{DETAIL_INTERACT_BTN}:first-child {{
+  margin-left: -4px;
+}}
+button.{DETAIL_INTERACT_BTN},
+button.{DETAIL_INTERACT_BTN}:hover,
+button.{DETAIL_INTERACT_BTN}:active,
+button.{DETAIL_INTERACT_BTN}.keyboard-activating,
+button.{DETAIL_INTERACT_BTN}.{INTERACT_DONE},
+button.{DETAIL_INTERACT_BTN}.{INTERACT_DONE}:hover,
+button.{DETAIL_INTERACT_BTN}.{INTERACT_DONE}:active {{
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
 }}
 button.{DETAIL_INTERACT_BTN} label {{
   font-size: 15px;
   font-weight: 400;
   color: color-mix(in srgb, var(--window-fg-color) 65%, transparent);
 }}
-button.{DETAIL_INTERACT_BTN}:hover {{
-  background-color: var(--bilinux-fill-hover);
-}}
-button.{DETAIL_INTERACT_BTN}:active {{
-  background-color: var(--bilinux-fill-press);
-}}
-button.{DETAIL_INTERACT_BTN}.{INTERACT_DONE} {{
-  background-color: var(--bilinux-accent-tint);
-  color: var(--accent-color);
-}}
+button.{DETAIL_INTERACT_BTN}:hover,
+button.{DETAIL_INTERACT_BTN}:active,
+button.{DETAIL_INTERACT_BTN}.keyboard-activating,
+button.{DETAIL_INTERACT_BTN}.{INTERACT_DONE},
+button.{DETAIL_INTERACT_BTN}:hover label,
+button.{DETAIL_INTERACT_BTN}:active label,
+button.{DETAIL_INTERACT_BTN}.keyboard-activating label,
 button.{DETAIL_INTERACT_BTN}.{INTERACT_DONE} label {{
   color: var(--accent-color);
 }}
+button.{DETAIL_INTERACT_BTN}:active,
+button.{DETAIL_INTERACT_BTN}.keyboard-activating,
 button.{DETAIL_INTERACT_BTN}.{INTERACT_DONE}:hover {{
-  background-color: color-mix(in srgb, var(--accent-bg-color) 24%, transparent);
-}}
-button.{DETAIL_INTERACT_BTN}.{INTERACT_DONE}:active {{
-  background-color: color-mix(in srgb, var(--accent-bg-color) 30%, transparent);
+  opacity: 0.8;
 }}
 button.{DETAIL_INTERACT_BTN}:focus:focus-visible {{
   outline: 2px solid var(--bilinux-focus-ring);
@@ -4857,6 +4865,47 @@ mod tests {
         assert!(!CSS.contains(".bilinux-article-pic"));
         assert!(!CSS.contains(".bilinux-article-card"));
         assert!(!CSS.contains(".bilinux-article-code"));
+    }
+
+    #[test]
+    fn detail_actions_remain_transparent_in_every_interactive_state() {
+        let css = detail_live_css();
+        for suffix in [
+            String::new(),
+            ":hover".into(),
+            ":active".into(),
+            ".keyboard-activating".into(),
+            format!(".{INTERACT_DONE}"),
+            format!(".{INTERACT_DONE}:hover"),
+            format!(".{INTERACT_DONE}:active"),
+        ] {
+            let selector = format!("button.{DETAIL_INTERACT_BTN}{suffix}");
+            let mut declarations = String::new();
+            for rule in css.split('}') {
+                if let Some((selectors, body)) = rule.split_once('{')
+                    && selectors.split(',').any(|part| part.trim() == selector)
+                {
+                    declarations.push_str(body);
+                }
+            }
+            for property in ["background-color", "background-image", "box-shadow"] {
+                let value = declarations
+                    .split(';')
+                    .filter_map(|decl| decl.trim().split_once(':'))
+                    .filter(|(key, _)| key.trim() == property)
+                    .map(|(_, value)| value.trim())
+                    .next_back();
+                assert_eq!(
+                    value,
+                    Some(if property == "background-color" {
+                        "transparent"
+                    } else {
+                        "none"
+                    }),
+                    "{selector} must clear {property}"
+                );
+            }
+        }
     }
 
     #[test]

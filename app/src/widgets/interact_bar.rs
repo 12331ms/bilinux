@@ -1,6 +1,6 @@
 //! Interaction button row in the intro panel: like / coin / favourite,
-//! each a 42 px flat pill (20 px glyph + 15 px count, highlighted with
-//! `--accent-color` + `--bilinux-accent-tint` when done). Long-pressing
+//! each a 42 px transparent button (20 px glyph + 15 px count, highlighted
+//! with `--accent-color` and a filled glyph when done). Long-pressing
 //! like (1 s) runs the one-tap triple; a 28 px linear progress ring around
 //! the 20 px thumb icon runs only while held via a one-shot
 //! `adw::TimedAnimation` (zero frames at rest, preserved under reduced
@@ -25,7 +25,7 @@ use crate::widgets::stat_icon::{StatGlyph, StatIcon};
 
 /// Hold time for the triple (1 s).
 const TRIPLE_HOLD_MS: f64 = 1000.0;
-/// Detail interaction pill glyph box (logical px).
+/// Detail interaction glyph box (logical px).
 const DETAIL_ICON_SIZE: i32 = 20;
 /// Default glyph box for [`Item::new`].
 const ICON_SIZE: i32 = 16;
@@ -328,6 +328,9 @@ impl InteractBar {
         let coin = Item::new_detail(StatGlyph::Coin, "投币");
         let fav = Item::new_detail(StatGlyph::Star, "收藏");
         let widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        // Keep 20 px between the three actions and 8 px before the end slot.
+        like.button.set_margin_end(12);
+        coin.button.set_margin_end(12);
         widget.append(&like.button);
         widget.append(&coin.button);
         widget.append(&fav.button);
@@ -482,8 +485,12 @@ impl InteractBar {
         } else {
             Some("投币")
         };
-        self.coin
-            .render(m.coin_count(), m.coins() > 0, m.can(Op::Coin), coin_tip);
+        self.coin.render(
+            m.coin_count(),
+            m.coins() > 0,
+            m.can_press(Op::Coin),
+            coin_tip,
+        );
         self.fav.render(
             m.fav_count(),
             m.faved(),
@@ -543,6 +550,11 @@ mod tests {
         let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         root.append(&like_item.button);
         root.append(&accent_probe);
+
+        let client = bili_api::Client::new(bili_api::ClientConfig::default()).expect("client");
+        let interactions = Interactions::new(client, adw::ToastOverlay::new());
+        let bar = InteractBar::new(&interactions);
+        root.append(bar.widget());
 
         let window = gtk4::Window::builder()
             .default_width(200)
@@ -622,6 +634,47 @@ mod tests {
         fav_item.render(0, false, true, Some("收藏"));
         assert!(!coin_item.icon.as_ref().expect("coin icon").filled());
         assert!(!fav_item.icon.as_ref().expect("fav icon").filled());
+
+        // Exercise the actual bar render path for original, repost, PGC and
+        // triple completion; a full coin must stay pressable at full accent.
+        let stat = bili_api::VideoStat::default();
+        let mut models = vec![
+            InteractModel::new(&stat, 1, true),
+            InteractModel::new(&stat, 2, true),
+            InteractModel::new_pgc(&stat, true),
+        ];
+        for model in &mut models {
+            model.ready(None);
+            model.apply_coin(model.coins_left(), false);
+        }
+        let mut triple = InteractModel::new(&stat, 1, true);
+        triple.ready(None);
+        triple.apply_triple(&bili_api::TripleResult {
+            like: true,
+            coin: true,
+            fav: true,
+            multiply: 2,
+        });
+        models.push(triple);
+        for model in &models {
+            assert_eq!(model.coins_left(), 0);
+            assert!(!model.can(Op::Coin));
+            bar.render(model);
+            pump_ms(80);
+            assert!(bar.coin.button.is_sensitive());
+            assert!(bar.coin.button.has_css_class(theme::INTERACT_DONE));
+            assert_eq!(bar.coin.button.tooltip_text().as_deref(), Some("已投满"));
+            let icon = bar.coin.icon.as_ref().expect("coin icon");
+            assert!(icon.filled());
+            assert_eq!(icon.color(), accent);
+            assert_eq!(bar.coin.count.color(), accent);
+            assert_eq!(bar.coin.button.opacity(), 1.0);
+            assert_eq!(icon.opacity(), 1.0);
+            assert_eq!(bar.coin.count.opacity(), 1.0);
+        }
+        for item in [&bar.like, &bar.coin, &bar.fav] {
+            assert!(item.button.measure(gtk4::Orientation::Vertical, -1).0 >= 42);
+        }
 
         let paints = Rc::new(Cell::new(0u32));
         let clock = window
