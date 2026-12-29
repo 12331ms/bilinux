@@ -13,7 +13,6 @@ use gtk4::{gio, glib};
 use libadwaita as adw;
 
 use crate::cover_cache::CoverCache;
-use crate::dyn_alert::badge_text;
 use crate::feed_model::content_shorter_than_viewport;
 use crate::layout_config::NavId;
 use crate::link_open::LinkFn;
@@ -29,6 +28,7 @@ use crate::widgets::image_viewer::ImageViewer;
 use crate::widgets::like_detail_popover::LikeDetailPopover;
 use crate::widgets::msg_row::{MsgObject, MsgRow};
 use crate::widgets::sys_msg_row::{SysMsgObject, SysMsgRow};
+use crate::widgets::unread_badge;
 use crate::widgets::whisper_view::WhisperView;
 
 /// Widest the message column gets on a wide window.
@@ -156,12 +156,9 @@ impl MessagesPage {
 
         let chips = MsgTab::ALL.map(|tab| group_chip(tab_title(tab)));
         let chip_badges = MsgTab::ALL.map(|tab| {
-            let count = badge_text(unread.count(tab));
-            gtk4::Label::builder()
-                .label(count.as_deref().unwrap_or(""))
-                .css_classes([theme::CHIP_BADGE])
-                .visible(count.is_some())
-                .build()
+            let badge = unread_badge::new(theme::CHIP_BADGE);
+            unread_badge::update(&badge, unread.count(tab));
+            badge
         });
         for ((chip, badge), tab) in chips.iter().zip(&chip_badges).zip(MsgTab::ALL) {
             let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
@@ -371,9 +368,14 @@ impl MessagesPage {
         }
         {
             let this = Rc::downgrade(self);
+            let last_whisper_unread = Cell::new(self.badge.unread().count(MsgTab::Whisper));
             self.badge.connect_changed(Rc::new(move |unread| {
                 if let Some(this) = this.upgrade() {
                     this.sync_labels(unread);
+                    let count = unread.count(MsgTab::Whisper);
+                    if count > last_whisper_unread.replace(count) && this.active(MsgTab::Whisper) {
+                        this.whisper.on_whisper_unread_increased();
+                    }
                 }
             }));
         }
@@ -483,17 +485,11 @@ impl MessagesPage {
 
     fn sync_labels(&self, unread: &MsgUnread) {
         for ((badge, chip), tab) in self.chip_badges.iter().zip(&self.chips).zip(MsgTab::ALL) {
-            let text = badge_text(unread.count(tab));
-            let label = text.as_deref().unwrap_or("");
-            if badge.label() != label {
-                badge.set_label(label);
+            if unread_badge::update(badge, unread.count(tab)) {
                 chip.update_property(&[gtk4::accessible::Property::Label(&tab_label(
                     tab,
                     unread.count(tab),
                 ))]);
-            }
-            if badge.is_visible() != text.is_some() {
-                badge.set_visible(text.is_some());
             }
         }
     }
@@ -1497,6 +1493,139 @@ mod tests {
                 next_cursor: None,
             },
         );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run under Xvfb + GDK_BACKEND=x11 --test-threads=1"]
+    fn whisper_reentry_syncs_both_panes() {
+        use crate::vod::playback::tests::{LocalMock, run};
+        use crate::widgets::whisper_msg_row::WhisperMsgObject;
+        use crate::widgets::whisper_session_row::WhisperSessionObject;
+        use serde_json::json;
+
+        adw::init().expect("display");
+        gtk4::Settings::default()
+            .unwrap()
+            .set_gtk_enable_animations(false);
+        let message = |seq: u32| {
+            json!({
+                "msg_seqno": seq, "msg_key": seq, "sender_uid": 9001, "receiver_id": 2222,
+                "msg_type": 1, "timestamp": 1_700_000_000 + seq,
+                "content": json!({"content": format!("消息 {seq}")}).to_string()
+            })
+        };
+        let sessions = (1..=4).map(|seq| json!({"code":0, "data":{"session_list":[{
+            "talker_id":9001, "session_type":1, "system_msg_type":7, "account_info":{"name":"通知"},
+            "max_seqno":seq, "last_msg":message(seq), "unread_count":u32::from(seq > 1),
+            "session_ts":1_700_000_000_000_000_u64 + u64::from(seq)
+        }]}})).collect();
+        let messages = (1..=4)
+            .map(|seq| {
+                json!({"code":0,"data":{
+                    "messages":[message(seq)], "max_seqno":seq, "min_seqno":seq
+                }})
+            })
+            .collect();
+        let ack = "/session_svr/v1/session_svr/update_ack";
+        let (server, release_ack) = LocalMock::with_held_response(
+            vec![
+                ("/session_svr/v1/session_svr/get_sessions", sessions),
+                ("/svr_sync/v1/svr_sync/fetch_session_msgs", messages),
+                (ack, vec![json!({"code":0,"data":{}})]),
+            ],
+            ack,
+        );
+        let client = server.logged_in_client();
+        let rail = Rail::new_preview(&[NavId::Messages], RailSide::Left);
+        let badge = MsgBadge::new(client.clone(), &rail, false, false);
+        let toasts = adw::ToastOverlay::new();
+        let page = MessagesPage::new(
+            client.clone(),
+            CoverCache::new(client.clone()),
+            toasts.clone(),
+            badge,
+            Rc::new(|_| {}),
+            true,
+        );
+        let nav = adw::NavigationView::new();
+        nav.add(page.nav_page());
+        toasts.set_child(Some(&nav));
+        let window = gtk4::Window::builder()
+            .default_width(1000)
+            .default_height(700)
+            .child(&toasts)
+            .build();
+        let view = &page.whisper;
+        view.seed_chat_for_test(
+            9001,
+            run(client.whisper_messages(9001, bili_api::WhisperFetchCursor::Initial, 20)).unwrap(),
+        );
+        page.pending_whisper_tab.set(true);
+        page.set_shown(true);
+        window.present();
+        let wait = |ready: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while !ready() && std::time::Instant::now() < deadline {
+                tick_layout(10);
+            }
+            assert!(ready(), "mock whisper response timed out");
+        };
+        let row = || {
+            view.session_store()
+                .item(0)
+                .and_downcast::<WhisperSessionObject>()
+                .unwrap()
+        };
+        wait(&|| view.session_store().n_items() == 1);
+        assert_eq!(row().session().unread_count, 0);
+        let initial = view.msg_store().item(0).unwrap();
+        page.set_shown(false);
+        page.pending_whisper_tab.set(true);
+        page.set_shown(true);
+        wait(&|| view.msg_store().n_items() == 2 && row().session().unread_count == 1);
+        assert!(row().selected());
+        let appended = view
+            .msg_store()
+            .item(1)
+            .and_downcast::<WhisperMsgObject>()
+            .unwrap();
+        assert_eq!(appended.msg().msg_seqno, 2);
+        assert_eq!(row().session().last_msg.as_ref(), Some(appended.msg()));
+        assert_eq!(view.msg_store().item(0).unwrap(), initial);
+        assert!(!view.spinners_spinning());
+        wait(&|| server.requests().iter().any(|r| r.contains(ack)));
+        release_ack.store(true, std::sync::atomic::Ordering::Release);
+        wait(&|| row().session().unread_count == 0);
+
+        // A pushed page hides the view while the Whisper tab stays active.
+        let other = adw::NavigationPage::with_tag(&gtk4::Label::new(Some("空间")), "空间", "space");
+        nav.push(&other);
+        wait(&|| !view.widget().is_mapped());
+        nav.pop();
+        wait(&|| view.msg_store().n_items() == 3 && row().session().max_seqno == 3);
+        wait(&|| {
+            row().session().unread_count == 0
+                && server.requests().iter().filter(|r| r.contains(ack)).count() == 2
+        });
+        page.badge.seed_whisper(2);
+        wait(&|| view.msg_store().n_items() == 4 && row().session().max_seqno == 4);
+        assert_eq!(
+            server
+                .requests()
+                .iter()
+                .filter(|r| r.contains("/get_sessions"))
+                .count(),
+            4
+        );
+        assert_eq!(
+            server
+                .requests()
+                .iter()
+                .filter(|r| r.contains("begin_seqno="))
+                .count(),
+            3
+        );
+        window.destroy();
     }
 
     #[test]

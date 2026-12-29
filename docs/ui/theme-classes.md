@@ -12,12 +12,14 @@
 - 封面与无框卡（`home.rs`）：`.bilinux-media-card`（透明无盒）、`.bilinux-rank[-top]`、`.bilinux-feed-dimmed`（首页、不感兴趣）。
 - 动态与详情（`dynamics_css()`）：`DYN_MASONRY*`、`DYN_UP_TITLE`、`UP_STRIP`/`UP_STRIP_SCROLL`/`UP_SLOT*`/`UP_ALL_AVATAR`/`UP_AVATAR_RING`/`UP_DOT`、`DYN_LIVE_*`（复用 `LIVE_RING`）、`button.bilinux-dyn-new-banner`、`DYN_CARD_BODY`/`DYN_AUTHOR_NAME`/`DYN_AUTHOR_TIME`/`DYN_CARD_NARROW`/`DYN_TOPIC`/`DYN_TITLE`/`DYN_BODY`/`DYN_MORE`/`DYN_ACCENT`/`DYN_PINNED`/`DYN_NESTED`/`.bilinux-dyn-video-cover`、`DYN_FORWARD*`、`DYN_COMPACT*`、`DYN_ACTION_BAR`/`DYN_ACTION*`（已赞复用 `INTERACT_DONE`）、`DYN_DETAIL*`/`DYN_PICS_GRID`/`DYN_PIC*`/`DYN_PANED`。
 - `UP_STRIP_SCROLL`（`bilinux-up-strip-scroll`）：横滚使用常驻、非覆盖式滚动条，固定留出轨道以免遮住昵称；左右原生 undershoot 32px 渐隐到 `--window-bg-color`，透明底、无 border / box-shadow；`UP_ALL_AVATAR`（`bilinux-up-all-avatar`）清「全部」格默认渐变改 `--bilinux-fill-select` 纯色底 + `--window-fg-color` 图标；见 UP 头像栏。
-- 详情互动行：保留 `INTERACT_BTN`、`INTERACT_DONE`；`DETAIL_INTERACT_BTN` 在常态、悬停、按下与完成态均透明无底框，以 `--accent-color` 与完成态实心图标反馈，热区高 ≥42px；三项间距 20px，首项以 CSS 左移 4px 抵消图标环内缩，与上方统计图标左对齐。子节点 `transition: none`；三连用 `ChargeRing`（`DETAIL_CHARGE_RING`）。
+- 简介 UP 组复用直播的 `AVATAR_RING` 与 `LIVE_META`，48px 头像，粉丝数使用 12/400、16px 行高。播放统计和下方的 BV 号共用 `DETAIL_STATS` 与 `dim-label`，14/400、20px 行高、等宽数字。
+- 详情互动行：保留 `INTERACT_BTN`、`INTERACT_DONE`；`DETAIL_INTERACT_BTN` 在常态、悬停、按下与完成态均透明无底框，以 `--accent-color` 与完成态实心图标反馈，热区高 ≥48px。28px 图标与 16/500 计数相隔 8px，三项间距 24px。首项以 CSS 左移 4px 抵消图标环内缩，与上方播放图标左对齐。子节点 `transition: none`。三连用 36px 的 `ChargeRing`（`DETAIL_CHARGE_RING`），描边 2.5px。稍后再看与分享用 `DETAIL_INTERACT_CIRCLE`，48×48px 热区、24px 图标。
 - 详情与直播（`detail_live_css()`，零写死色）：`PANEL_PANED`/`SURFACE`/`HEADER*`/`TITLE`/`COUNT`/`TABS`/`IN_TABS`/`SEGMENTED*`；`AVATAR_RING`；`DETAIL_*`/`PARTS_*`/`RELATED_*`；`LIVE_INFO`/`TITLE`/`BADGE*`/`META`/`RETRY`/`STREAMER_*`/`CHAT_*`/`JUMP_BTN`；`SC_STRIP`/`BODY`/`PAGER`/`NAV`。
 - 专栏（`article_css()`，零写死色与 `box-shadow`/`transition`）：`ARTICLE_*`（含 `LIST_*`、`FORMULA_INVERT/COLORED` 随深浅重载；见 article-page）。
 - 搜索页（`search_css()`，零写死色）：`SEARCH_WORD*`（单列记录行高 40px、`md` 圆角、透明底与悬停反馈）、`SEARCH_HOT_*`、`USER_CARD` / `USER_LEVEL`、`UP_CARD` / `UP_VIDEO`；搜索与 `@` 联想共用 `MENTION_POPUP` / `MENTION_ROW` 及 `.bilinux-mention-row.bilinux-reply-highlight`。
 - 直播 tab（`theme.rs`）：`LIVE_RING`、`LIVE_FOLLOW*`、`LIVE_SLOT*`、`LIVE_MORE_DOT`（见 live-discover、live-follow-strip）。
 - 筛选条、页脚与状态页：`FILTER_BAR*`、`FILTER_DROP`、`FILTER_SET`、`WEEKLY_DROP`、`LIST_END`、`STATUS_PAGE`、`STATUS_PILL`（见 filter-bar）。
+- 未读计数（`common_buttons_css()`）：`RAIL_BADGE`、`CHIP_BADGE`、`WHISPER_UNREAD_BADGE` 使用主题语义红底和对应前景色，单个数字 18×18 正圆，`UNREAD_MULTI` 两位数左右各留 5px，`UNREAD_WIDE` 的 `99+` 各留 4px。红点 `MSG_UNREAD_DOT`、`WHISPER_BIZ_DOT`、`UP_DOT` 使用同一底色。
 - 通用顶栏与芯片：`ICON_BTN`（32×32 flat）、`CHIP_BTN`（32 高选中 `--bilinux-fill-select`）、`CHIP_BADGE`；导航轨 `RAIL_*` 见 rail；外壳 `SHELL_*` / `PAGE_*` 见 page-chrome。
 - 空间 `SPACE_*` / `CHIP_COUNT`（space-page）；合集 `COLLECTION_TAG*`（space-seasons）；资料库 `LIBRARY_*` / `FAV_*`（fav-page、library-pages）；账户 `QR_*` / `ACCOUNT_*` / `ERROR_*` / `OVERVIEW_TILE`（mine-overview）。
 - 关注与合集（`follow_season_css()`）：`FOLLOW_CHIP_SCROLL`、`USER_ROW*`、`FOLLOW_DIALOG_*`、`CREATOR_BTN`（follow-manage、follow-dialogs）。

@@ -592,6 +592,13 @@ impl AppWindow {
                     None => Ok(()),
                 })
             },
+            on_open_live: {
+                let this = Rc::downgrade(self);
+                Rc::new(move |session| match this.upgrade() {
+                    Some(this) => this.push_live(session),
+                    None => Ok(()),
+                })
+            },
             on_open_space: {
                 let this = Rc::downgrade(self);
                 Rc::new(move |mid, name| {

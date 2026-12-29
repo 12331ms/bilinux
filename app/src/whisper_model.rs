@@ -188,6 +188,7 @@ pub struct WhisperSessionListModel {
     filter: WhisperSessionFilter,
     generation: u32,
     loading: bool,
+    refreshing_top: bool,
     failed: bool,
     started: bool,
     end: bool,
@@ -327,6 +328,61 @@ impl WhisperSessionListModel {
         Some(fresh)
     }
 
+    /// Refresh page one independently of the older-page cursor. A regular
+    /// first page in flight already covers this request.
+    pub fn begin_refresh_top(&mut self) -> Option<WhisperSessionTicket> {
+        if !self.started || self.refreshing_top || (self.loading && self.end_ts.is_none()) {
+            return None;
+        }
+        self.refreshing_top = true;
+        Some(WhisperSessionTicket {
+            generation: self.generation,
+            filter: self.filter,
+            end_ts: None,
+        })
+    }
+
+    /// Return the user IDs needing cards. Even a failed request releases its
+    /// own guard, but never a newer filter or identity's guard.
+    pub fn finish_refresh_top(
+        &mut self,
+        ticket: WhisperSessionTicket,
+        page: Option<WhisperSessionPage>,
+    ) -> Option<Vec<u64>> {
+        if !self.refreshing_top
+            || self.generation != ticket.generation
+            || self.filter != ticket.filter
+        {
+            return None;
+        }
+        self.refreshing_top = false;
+        let page = page?;
+        let missing = self.missing_card_uids(&page.sessions);
+        for mut incoming in page.sessions {
+            let id = incoming.talker_id;
+            if id == 0 {
+                continue;
+            }
+            if let Some(current) = self.session_by_id(id) {
+                // A chat append or ack can win the race against get_sessions.
+                if current.max_seqno > incoming.max_seqno {
+                    incoming.max_seqno = current.max_seqno;
+                    incoming.session_ts = current.session_ts;
+                    incoming.last_msg.clone_from(&current.last_msg);
+                }
+                if current.ack_seqno > incoming.ack_seqno && current.ack_seqno >= incoming.max_seqno
+                {
+                    incoming.ack_seqno = current.ack_seqno;
+                    incoming.unread_count = 0;
+                    incoming.biz_msg_unread_count = 0;
+                }
+            }
+            self.replace_session(incoming, false);
+        }
+        self.sessions.sort_by(session_sort_cmp);
+        Some(missing)
+    }
+
     /// Mark the in-flight page request failed so the same cursor can be retried.
     pub fn fail(&mut self, ticket: WhisperSessionTicket) -> bool {
         if !self.accepts(ticket) {
@@ -340,6 +396,7 @@ impl WhisperSessionListModel {
     /// Reset paging state and loaded sessions (refresh / filter switch) while
     /// keeping cached user cards.
     pub fn restart(&mut self) {
+        self.refreshing_top = false;
         self.generation = self.generation.wrapping_add(1);
         self.loading = false;
         self.failed = false;
@@ -417,11 +474,15 @@ impl WhisperSessionListModel {
 
     /// Clear unread counters on `talker_id` after `whisper_ack` succeeds.
     /// Returns the previous `(unread_count, biz_msg_unread_count)` if found.
-    pub fn clear_session_unread(&mut self, talker_id: u64) -> Option<(u32, u32)> {
+    pub fn clear_session_unread(&mut self, talker_id: u64, ack_seqno: u64) -> Option<(u32, u32)> {
         let s = self
             .sessions
             .iter_mut()
             .find(|s| s.talker_id == talker_id)?;
+        if s.max_seqno > ack_seqno {
+            return Some((0, 0));
+        }
+        s.ack_seqno = s.ack_seqno.max(ack_seqno);
         let prev = (s.unread_count, s.biz_msg_unread_count);
         s.unread_count = 0;
         s.biz_msg_unread_count = 0;
@@ -461,6 +522,13 @@ impl WhisperSessionListModel {
         if id == 0 {
             return false;
         }
+        self.replace_session(session, ephemeral);
+        self.sessions.sort_by(session_sort_cmp);
+        true
+    }
+
+    fn replace_session(&mut self, session: WhisperSession, ephemeral: bool) {
+        let id = session.talker_id;
         if ephemeral {
             self.ephemeral_talkers.insert(id);
         } else {
@@ -473,8 +541,6 @@ impl WhisperSessionListModel {
         } else {
             self.sessions.push(session);
         }
-        self.sessions.sort_by(session_sort_cmp);
-        true
     }
 
     /// Apply a pin/unpin mutation and re-sort the session list.
@@ -516,6 +582,21 @@ impl WhisperSessionListModel {
         self.seen_talkers.remove(&talker_id);
         self.ephemeral_talkers.remove(&talker_id);
         Some(removed)
+    }
+
+    /// A parallel sidebar refresh may already have the exact timestamp
+    /// or a newer preview. Only advance it for a message missing there.
+    pub fn on_chat_append(&mut self, talker_id: u64, last: &WhisperMsg) -> bool {
+        let Some(session) = self.session_by_id(talker_id) else {
+            return false;
+        };
+        if last.msg_seqno < session.max_seqno
+            || (last.msg_seqno == session.max_seqno && session.last_msg.is_some())
+        {
+            return false;
+        }
+        let ts = (last.timestamp.max(0) as u64).saturating_mul(1_000_000);
+        self.on_session_sent(talker_id, last.clone(), ts)
     }
 
     /// Update a session after sending a message: promote ephemeral sessions,
@@ -935,7 +1016,7 @@ impl WhisperChatModel {
 
     /// Called only for a visible conversation with unread messages. An old
     /// snapshot must wait for the newer messages before it can be acknowledged.
-    pub fn take_ack_target(&mut self, session_max: u64) -> Option<u64> {
+    pub fn ack_target(&self, session_max: u64) -> Option<u64> {
         if self.messages.is_empty() || (self.messages.len() == 1 && self.messages[0].msg_type == 18)
         {
             return None;
@@ -944,6 +1025,11 @@ impl WhisperChatModel {
         if seq < session_max || self.acked_seqno.is_some_and(|prev| seq <= prev) {
             return None;
         }
+        Some(seq)
+    }
+
+    pub fn take_ack_target(&mut self, session_max: u64) -> Option<u64> {
+        let seq = self.ack_target(session_max)?;
         self.acked_seqno = Some(seq);
         Some(seq)
     }
@@ -1124,6 +1210,98 @@ mod tests {
     }
 
     #[test]
+    fn refresh_top_merges_previews_preserving_cards_and_older_paging() {
+        let mut m = WhisperSessionListModel::new();
+        for id in [1, 2] {
+            let ticket = m.begin_load().unwrap();
+            m.loaded(
+                ticket,
+                WhisperSessionPage {
+                    sessions: vec![make_session(id, 500 - id, 0)],
+                    has_more: true,
+                    next_end_ts: Some(500 - id),
+                },
+            )
+            .unwrap();
+        }
+        m.record_cards(
+            &[1],
+            HashMap::from([(
+                1,
+                WhisperUserCard {
+                    mid: 1,
+                    name: "甲".into(),
+                    ..Default::default()
+                },
+            )]),
+        );
+        m.upsert_session(make_session(3, 100, 0), true);
+        let older = m.begin_load().unwrap();
+        let top = m.begin_refresh_top().unwrap();
+        assert!(m.begin_refresh_top().is_none());
+        let mut updated = make_session(1, 700, 0);
+        updated.unread_count = 5;
+        updated.is_dnd = true;
+        updated.max_seqno = 11;
+        updated.last_msg = Some(make_msg(11, 1, 700));
+        let missing = m
+            .finish_refresh_top(
+                top,
+                Some(WhisperSessionPage {
+                    sessions: vec![
+                        updated.clone(),
+                        make_session(3, 600, 0),
+                        make_session(4, 400, 900),
+                    ],
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        assert_eq!(missing, [3, 4]);
+        assert_eq!(
+            m.sessions().iter().map(|s| s.talker_id).collect::<Vec<_>>(),
+            [4, 1, 3, 2]
+        );
+        assert_eq!(m.session_by_id(1), Some(&updated));
+        assert_eq!(m.profile_of(&updated).name, "甲");
+        assert!(!m.is_ephemeral(3));
+        assert_eq!(older.end_ts, Some(498));
+        assert!(m.accepts(older));
+        assert!(!m.end());
+
+        let stale = m.begin_refresh_top().unwrap();
+        m.set_filter(WhisperSessionFilter::Unfollow);
+        assert!(
+            m.finish_refresh_top(stale, Some(WhisperSessionPage::default()))
+                .is_none()
+        );
+        assert!(m.sessions().is_empty());
+    }
+
+    #[test]
+    fn refresh_top_cannot_rewind_newer_messages_or_acks() {
+        let mut model = WhisperSessionListModel::new();
+        let initial = model.begin_load().unwrap();
+        let old_page = WhisperSessionPage {
+            sessions: vec![make_session(1, 10, 0)],
+            ..Default::default()
+        };
+        model.loaded(initial, old_page.clone()).unwrap();
+        let refresh = model.begin_refresh_top().unwrap();
+        let latest = make_msg(11, 1, 123);
+        assert!(model.on_chat_append(1, &latest));
+        assert_eq!(model.clear_session_unread(1, 10), Some((0, 0)));
+        assert_eq!(model.clear_session_unread(1, 11), Some((2, 1)));
+        model.finish_refresh_top(refresh, Some(old_page)).unwrap();
+        assert!(!model.on_chat_append(1, &make_msg(10, 1, 122)));
+        let row = model.session_by_id(1).unwrap();
+        assert_eq!(row.last_msg.as_ref(), Some(&latest));
+        assert_eq!(row.max_seqno, 11);
+        assert_eq!(row.session_ts, 123_000_000);
+        assert_eq!((row.unread_count, row.biz_msg_unread_count), (0, 0));
+    }
+
+    #[test]
     fn session_list_model_pages_dedups_caches_cards_and_clears_unread() {
         let mut m = WhisperSessionListModel::new();
         assert_eq!(m.filter(), WhisperSessionFilter::All);
@@ -1162,7 +1340,7 @@ mod tests {
         assert!(m.missing_card_uids(&fresh1).is_empty());
 
         // Clear unread on session 1 returns (unread_count=2, biz_msg_unread_count=1).
-        assert_eq!(m.clear_session_unread(1), Some((2, 1)));
+        assert_eq!(m.clear_session_unread(1, 10), Some((2, 1)));
         assert_eq!(m.session_by_id(1).unwrap().unread_count, 0);
         assert_eq!(m.session_by_id(1).unwrap().biz_msg_unread_count, 0);
 

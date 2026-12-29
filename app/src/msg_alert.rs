@@ -269,6 +269,11 @@ impl MsgBadge {
         self.apply_results(Some(counts), None);
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_whisper(&self, count: u32) {
+        self.apply_results(None, Some(count));
+    }
+
     fn apply_results(&self, msg: Option<MsgCounts>, whisper: Option<u32>) {
         if msg.is_none() && whisper.is_none() {
             return;

@@ -94,6 +94,7 @@ pub struct MineHooks {
     pub cache: Rc<CoverCache>,
     pub toasts: adw::ToastOverlay,
     pub on_prepared: Rc<dyn Fn(vod::PreparedVod) -> anyhow::Result<()>>,
+    pub on_open_live: Rc<dyn Fn(crate::live::LiveSession) -> anyhow::Result<()>>,
     pub on_open_space: Rc<dyn Fn(i64, String)>,
     pub on_open_follow: Rc<dyn Fn(i64)>,
     pub on_open_fans: Rc<dyn Fn(i64)>,
@@ -1879,6 +1880,28 @@ impl AccountInner {
         );
     }
 
+    fn bind_preview_tile(self: &Rc<Self>, tile: &OverviewTile, item: &PreviewItem) {
+        let target = classify_rail_target(item.pgc, item.live_room, &item.input);
+        let this = Rc::downgrade(self);
+        tile.set_on_activate(Rc::new(move |tile| {
+            if let Some(this) = this.upgrade() {
+                this.on_rail_activated(target.clone(), tile);
+            }
+        }));
+        if let Some(hooks) = &self.hooks.tab_open
+            && let Some(spec) = crate::tab_open::spec_from_rail_target(
+                item.pgc,
+                item.live_room,
+                &item.input,
+                &item.title,
+                &item.author_name,
+                &item.cover,
+            )
+        {
+            tile.set_tab_open(hooks.clone(), spec);
+        }
+    }
+
     fn fill_toview_rail(self: &Rc<Self>, page: &ToviewPreview) {
         let tiles = page
             .items
@@ -1889,27 +1912,7 @@ impl AccountInner {
                 tile.set_duration(item.duration);
                 tile.set_progress(overview_progress(item));
                 tile.set_meta(&item.author_name);
-                let pgc = item.pgc;
-                let input = item.input.clone();
-                let this = Rc::downgrade(self);
-                tile.set_on_activate(Rc::new(move |tile| {
-                    if let Some(this) = this.upgrade() {
-                        this.on_rail_activated(pgc, &input, tile);
-                    }
-                }));
-                if let Some(hooks) = &self.hooks.tab_open
-                    && let Some(mut spec) = crate::tab_open::spec_from_rail_target(
-                        item.pgc,
-                        &item.input,
-                        &item.title,
-                        &item.cover,
-                    )
-                {
-                    if spec.meta.subtitle.is_empty() && !item.author_name.trim().is_empty() {
-                        spec.meta.subtitle = item.author_name.trim().to_owned();
-                    }
-                    tile.set_tab_open(hooks.clone(), spec);
-                }
+                self.bind_preview_tile(&tile, item);
                 (tile, item.cover.as_str())
             })
             .collect();
@@ -1943,27 +1946,7 @@ impl AccountInner {
                     }
                 }
                 tile.set_meta(&date_snap.format_time(item.view_at));
-                let pgc = item.pgc;
-                let input = item.input.clone();
-                let this = Rc::downgrade(self);
-                tile.set_on_activate(Rc::new(move |tile| {
-                    if let Some(this) = this.upgrade() {
-                        this.on_rail_activated(pgc, &input, tile);
-                    }
-                }));
-                if let Some(hooks) = &self.hooks.tab_open
-                    && let Some(mut spec) = crate::tab_open::spec_from_rail_target(
-                        item.pgc,
-                        &item.input,
-                        &item.title,
-                        &item.cover,
-                    )
-                {
-                    if spec.meta.subtitle.is_empty() && !item.author_name.trim().is_empty() {
-                        spec.meta.subtitle = item.author_name.trim().to_owned();
-                    }
-                    tile.set_tab_open(hooks.clone(), spec);
-                }
+                self.bind_preview_tile(&tile, item);
                 (tile, item.cover.as_str())
             })
             .collect();
@@ -2009,17 +1992,45 @@ impl AccountInner {
         heading
     }
 
-    fn on_rail_activated(
-        self: &Rc<Self>,
-        pgc: Option<bili_api::PgcId>,
-        input: &str,
-        tile: &OverviewTile,
-    ) {
-        let target = classify_rail_target(pgc, input);
-        if matches!(target, RailTarget::Unsupported) {
-            self.toast("暂不支持");
-            return;
+    fn on_rail_activated(self: &Rc<Self>, target: RailTarget, tile: &OverviewTile) {
+        let client = self.client.clone();
+        match target {
+            RailTarget::Live(room) => {
+                let intent = bili_api::LiveRoomRef {
+                    room_id: room as u64,
+                };
+                self.prepare_preview(
+                    tile,
+                    crate::live::prepare(client, intent),
+                    Rc::clone(&self.hooks.on_open_live),
+                );
+            }
+            RailTarget::Pgc(id) => {
+                let intent = bili_api::PgcRef { id, start: None };
+                self.prepare_preview(
+                    tile,
+                    vod::prepare_pgc_on(client, intent, vod::saved_preference()),
+                    Rc::clone(&self.hooks.on_prepared),
+                );
+            }
+            RailTarget::Vod(input) => {
+                let req = VodRequest::in_app(input);
+                self.prepare_preview(
+                    tile,
+                    async move { vod::prepare_on(client, &req).await },
+                    Rc::clone(&self.hooks.on_prepared),
+                );
+            }
+            RailTarget::Unsupported => self.toast("暂不支持"),
         }
+    }
+
+    fn prepare_preview<T: Send + 'static>(
+        self: &Rc<Self>,
+        tile: &OverviewTile,
+        prepare: impl Future<Output = anyhow::Result<T>> + Send + 'static,
+        open: Rc<dyn Fn(T) -> anyhow::Result<()>>,
+    ) {
         if self.opening.replace(true) {
             return;
         }
@@ -2029,84 +2040,28 @@ impl AccountInner {
         let this = Rc::downgrade(self);
         let tile = tile.clone();
         crate::open_timing::begin();
-        let client = self.client.clone();
-        match target {
-            RailTarget::Pgc(id) => {
-                let pref = vod::saved_preference();
-                let intent = bili_api::PgcRef { id, start: None };
-                glib::spawn_future_local(async move {
-                    let result =
-                        runtime::spawn(
-                            async move { vod::prepare_pgc_on(client, intent, pref).await },
-                        )
-                        .await;
-                    let Some(this) = this.upgrade() else {
-                        return;
-                    };
-                    if this.generation.get() == ticket {
-                        this.opening.set(false);
-                    }
-                    tile.set_sensitive(true);
-                    if this.generation.get() != ticket || crate::guest_mode::switches() != switches
-                    {
-                        return;
-                    }
-                    let handler = Rc::clone(&this.hooks.on_prepared);
-                    match result {
-                        Ok(Ok(prepared)) => {
-                            if let Err(e) = handler(prepared) {
-                                tracing::error!(error = %e, "cannot open player page");
-                                this.toast(&format!("{e:#}"));
-                            }
-                        }
-                        Ok(Err(e)) => {
-                            tracing::warn!(error = %e, "pgc prepare failed");
-                            this.toast(&format!("{e:#}"));
-                        }
-                        Err(e) => {
-                            tracing::warn!(error = %e, "pgc prepare join failed");
-                            this.toast("后台任务失败");
-                        }
-                    }
-                });
+        let task = runtime::spawn(prepare);
+        glib::spawn_future_local(async move {
+            let result = task.await;
+            tile.set_sensitive(true);
+            let Some(this) = this.upgrade() else { return };
+            if this.generation.get() != ticket {
+                return;
             }
-            RailTarget::Vod(input) => {
-                let req = VodRequest::in_app(input);
-                glib::spawn_future_local(async move {
-                    let result =
-                        runtime::spawn(async move { vod::prepare_on(client, &req).await }).await;
-                    let Some(this) = this.upgrade() else {
-                        return;
-                    };
-                    if this.generation.get() == ticket {
-                        this.opening.set(false);
-                    }
-                    tile.set_sensitive(true);
-                    if this.generation.get() != ticket || crate::guest_mode::switches() != switches
-                    {
-                        return;
-                    }
-                    let handler = Rc::clone(&this.hooks.on_prepared);
-                    match result {
-                        Ok(Ok(prepared)) => {
-                            if let Err(e) = handler(prepared) {
-                                tracing::error!(error = %e, "cannot open player page");
-                                this.toast(&format!("{e:#}"));
-                            }
-                        }
-                        Ok(Err(e)) => {
-                            tracing::warn!(error = %e, "vod prepare failed");
-                            this.toast(&format!("{e:#}"));
-                        }
-                        Err(e) => {
-                            tracing::warn!(error = %e, "vod prepare join failed");
-                            this.toast("后台任务失败");
-                        }
-                    }
-                });
+            this.opening.set(false);
+            if crate::guest_mode::switches() != switches {
+                return;
             }
-            RailTarget::Unsupported => unreachable!(),
-        }
+            match result {
+                Ok(result) => {
+                    if let Err(e) = result.and_then(|prepared| open(prepared)) {
+                        tracing::warn!("cannot open preview");
+                        this.toast(&format!("{e:#}"));
+                    }
+                }
+                Err(_) => this.toast("后台任务失败"),
+            }
+        });
     }
 
     fn show_error(&self, err: AccountError) {
@@ -2355,14 +2310,21 @@ fn abort(task: &RefCell<Option<tokio::task::JoinHandle<()>>>) {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RailTarget {
+    Live(i64),
     Pgc(bili_api::PgcId),
     Vod(String),
     Unsupported,
 }
 
-fn classify_rail_target(pgc: Option<bili_api::PgcId>, input: &str) -> RailTarget {
+fn classify_rail_target(
+    pgc: Option<bili_api::PgcId>,
+    live_room: Option<i64>,
+    input: &str,
+) -> RailTarget {
     if let Some(id) = pgc {
         RailTarget::Pgc(id)
+    } else if let Some(room) = live_room.filter(|&room| room > 0) {
+        RailTarget::Live(room)
     } else if !input.is_empty() {
         RailTarget::Vod(input.to_owned())
     } else {
@@ -2544,18 +2506,29 @@ mod tests {
     #[test]
     fn classify_rail_target_prefers_pgc_over_input_and_rejects_empty() {
         assert_eq!(
-            classify_rail_target(Some(bili_api::PgcId::Episode(326789)), "BV1xx411c7mD"),
+            classify_rail_target(Some(bili_api::PgcId::Episode(326789)), None, "BV1xx411c7mD"),
             RailTarget::Pgc(bili_api::PgcId::Episode(326789))
         );
         assert_eq!(
-            classify_rail_target(Some(bili_api::PgcId::Season(26193)), ""),
+            classify_rail_target(Some(bili_api::PgcId::Season(26193)), None, ""),
             RailTarget::Pgc(bili_api::PgcId::Season(26193))
         );
         assert_eq!(
-            classify_rail_target(None, "BV1xx411c7mD"),
+            classify_rail_target(None, None, "BV1xx411c7mD"),
             RailTarget::Vod("BV1xx411c7mD".into())
         );
-        assert_eq!(classify_rail_target(None, ""), RailTarget::Unsupported);
+        assert_eq!(
+            classify_rail_target(None, Some(23929781), ""),
+            RailTarget::Live(23929781)
+        );
+        assert_eq!(
+            classify_rail_target(None, Some(0), ""),
+            RailTarget::Unsupported
+        );
+        assert_eq!(
+            classify_rail_target(None, None, ""),
+            RailTarget::Unsupported
+        );
     }
 
     #[test]
@@ -2639,6 +2612,7 @@ mod tests {
             cover: String::new(),
             input: "BV1xx411c7mD".into(),
             pgc: None,
+            live_room: None,
             author_name: "up".into(),
             duration: 100,
             progress: 50,
@@ -2670,6 +2644,7 @@ mod tests {
             cache,
             toasts: toasts.clone(),
             on_prepared: Rc::new(|_| Ok(())),
+            on_open_live: Rc::new(|_| Ok(())),
             on_open_space: Rc::new(|_, _| {}),
             on_open_follow: Rc::new(|_| {}),
             on_open_fans: Rc::new(|_| {}),
@@ -2844,6 +2819,7 @@ mod tests {
                 cover: String::new(),
                 input: "BV1xx411c7mD".into(),
                 pgc: None,
+                live_room: None,
                 author_name: "作者".into(),
                 duration: 120,
                 progress: 60,

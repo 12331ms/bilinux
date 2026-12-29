@@ -792,8 +792,9 @@ mod tests {
         .expect("coordinator");
         let toasts = adw::ToastOverlay::new();
         let hooks = TabOpenHooks::for_main(&coord, &toasts);
-        let spec = crate::tab_open::spec_from_rail_target(None, "BV1GJ411x7h7", "测试", "")
-            .expect("rail spec");
+        let spec =
+            crate::tab_open::spec_from_rail_target(None, None, "BV1GJ411x7h7", "测试", "", "")
+                .expect("rail spec");
         tile.set_tab_open(hooks, spec);
         assert!(tile.popup_tab_menu(Some((20.0, 20.0))));
         run_ms(40);

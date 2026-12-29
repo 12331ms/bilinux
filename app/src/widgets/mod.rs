@@ -62,6 +62,7 @@ pub mod stats_row;
 pub mod suggest_popup;
 pub mod sys_msg_row;
 pub mod toast_countdown;
+pub mod unread_badge;
 pub mod user_card;
 pub mod user_row;
 pub mod vertical_tab_bar;

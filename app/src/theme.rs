@@ -24,7 +24,7 @@ pub const APP_STYLE_PRIORITY: u32 = gtk4::STYLE_PROVIDER_PRIORITY_USER + 2;
 pub const ICON_BTN: &str = "bilinux-icon-btn";
 /// Neutral selected fill for grouped page chips.
 pub const CHIP_BTN: &str = "bilinux-chip";
-/// Tinted 18 px count capsule for page chips.
+/// Unread 18 px count capsule for page chips.
 pub const CHIP_BADGE: &str = "bilinux-chip-badge";
 /// Settings page card geometry, reorder controls and row values.
 pub const ABOUT_HERO: &str = "bilinux-about-hero";
@@ -99,10 +99,8 @@ pub const WHISPER_COMPOSER_PLACEHOLDER: &str = "bilinux-whisper-composer-placeho
 pub const WHISPER_DROP_ACTIVE: &str = "bilinux-whisper-drop-active";
 pub const WHISPER_BYTE_COUNT: &str = "bilinux-whisper-byte-count";
 pub const WHISPER_BYTE_OVER: &str = "bilinux-whisper-byte-over";
-/// Compact padding for rail counts above 99.
-pub const RAIL_BADGE_WIDE: &str = "bilinux-rail-badge-wide";
-/// Borderless count inside a horizontal rail button.
-pub const RAIL_BADGE_INLINE: &str = "bilinux-rail-badge-inline";
+pub const UNREAD_MULTI: &str = "bilinux-unread-multi";
+pub const UNREAD_WIDE: &str = "bilinux-unread-wide";
 /// Outer shell container side classes (`AppWindow` and `LayoutEditor` preview).
 pub const SHELL_LEFT: &str = "bilinux-shell-left";
 pub const SHELL_RIGHT: &str = "bilinux-shell-right";
@@ -652,7 +650,7 @@ button.{CHIP_BTN} {{
   box-shadow: none;
   transition: background-color 140ms ease-in;
 }}
-button.{CHIP_BTN} label {{ color: inherit; }}
+button.{CHIP_BTN} label:not(.{CHIP_BADGE}) {{ color: inherit; }}
 button.{CHIP_BTN}:hover {{
   background-color: var(--bilinux-fill-hover);
   transition: background-color 150ms ease-out;
@@ -661,14 +659,29 @@ button.{CHIP_BTN}:checked {{ background-color: var(--bilinux-fill-select); }}
 button.{CHIP_BTN}:checked:hover,
 button.{CHIP_BTN}:active {{ background-color: var(--bilinux-fill-press); }}
 button.{CHIP_BTN}:active {{ transition: none; }}
-.{CHIP_BADGE} {{
-  background-color: var(--bilinux-accent-tint);
-  color: var(--window-fg-color);
+.{CHIP_BADGE},
+.{RAIL_BADGE},
+.{WHISPER_UNREAD_BADGE} {{
+  background-color: var(--error-bg-color);
+  color: var(--error-fg-color);
   font-size: 11px;
   font-weight: 600;
+  font-feature-settings: 'tnum';
+  line-height: 1;
+  min-width: 18px;
   min-height: 18px;
   border-radius: var(--bilinux-radius-pill);
-  padding: 0 6px;
+  border: 0;
+  padding: 0;
+  box-shadow: none;
+}}
+label.{UNREAD_MULTI} {{
+  min-width: 8px;
+  padding: 0 5px;
+}}
+label.{UNREAD_WIDE} {{
+  min-width: 10px;
+  padding: 0 4px;
 }}
 button.{INTERACT_BTN} {{
   transition: background-color 140ms ease-in;
@@ -1203,6 +1216,7 @@ button.{DETAIL_PGC_FOLLOW}:not(.suggested-action):active {{
   transition: none;
 }}
 .{DETAIL_STATS} {{
+  font-feature-settings: 'tnum';
   font-size: 14px;
   font-weight: 400;
   line-height: 20px;
@@ -1211,14 +1225,14 @@ menubutton.{DETAIL_INTERACT_CIRCLE} > button * {{
   transition: none;
 }}
 button.{DETAIL_INTERACT_BTN} {{
-  min-height: 42px;
+  min-height: 48px;
   min-width: 0;
   padding: 0;
   border: 0;
   border-radius: var(--bilinux-radius-pill);
   color: var(--window-fg-color);
-  font-size: 15px;
-  font-weight: 400;
+  font-size: 16px;
+  font-weight: 500;
 }}
 button.{DETAIL_INTERACT_BTN}:first-child {{
   margin-left: -4px;
@@ -1235,8 +1249,8 @@ button.{DETAIL_INTERACT_BTN}.{INTERACT_DONE}:active {{
   box-shadow: none;
 }}
 button.{DETAIL_INTERACT_BTN} label {{
-  font-size: 15px;
-  font-weight: 400;
+  font-size: 16px;
+  font-weight: 500;
   color: color-mix(in srgb, var(--window-fg-color) 65%, transparent);
 }}
 button.{DETAIL_INTERACT_BTN}:hover,
@@ -1263,9 +1277,9 @@ button.{DETAIL_INTERACT_BTN}:focus:focus-visible {{
 }}
 button.{DETAIL_INTERACT_CIRCLE},
 menubutton.{DETAIL_INTERACT_CIRCLE} > button {{
-  min-width: 42px;
-  min-height: 42px;
-  -gtk-icon-size: 20px;
+  min-width: 48px;
+  min-height: 48px;
+  -gtk-icon-size: 24px;
   padding: 0;
   border: 0;
   border-radius: var(--bilinux-radius-pill);
@@ -1495,6 +1509,7 @@ listview.{RELATED_LIST} > row:focus:focus-visible .{RELATED_ROW} {{
   color: var(--accent-fg-color);
 }}
 .{LIVE_META} {{
+  font-feature-settings: 'tnum';
   font-size: 12px;
   font-weight: 400;
   line-height: 16px;
@@ -1920,7 +1935,7 @@ listview.{MSG_LIST} > row:focus:focus-visible .{MSG_ROW} {{
   min-width: 6px;
   min-height: 6px;
   border-radius: var(--bilinux-radius-pill);
-  background-color: var(--accent-bg-color);
+  background-color: var(--error-bg-color);
 }}
 .{MSG_AVATAR} {{ border-radius: var(--bilinux-radius-pill); }}
 .{MSG_AVATAR}:hover {{ box-shadow: 0 0 0 2px var(--bilinux-fill-strong); }}
@@ -2039,22 +2054,11 @@ button.{WHISPER_SESSION_MENU_BTN}:focus:focus-visible {{
   opacity: 1;
   color: var(--window-fg-color);
 }}
-.{WHISPER_UNREAD_BADGE} {{
-  min-width: 18px;
-  min-height: 18px;
-  padding: 0 5px;
-  border-radius: var(--bilinux-radius-pill);
-  background-color: var(--accent-bg-color);
-  color: var(--accent-fg-color);
-  font-size: 11px;
-  font-weight: 600;
-  font-feature-settings: 'tnum';
-}}
 .{WHISPER_BIZ_DOT} {{
   min-width: 8px;
   min-height: 8px;
   border-radius: var(--bilinux-radius-pill);
-  background-color: var(--accent-bg-color);
+  background-color: var(--error-bg-color);
 }}
 .{WHISPER_PIN_TAG} {{
   font-size: 10px;
@@ -2298,7 +2302,7 @@ button.{UP_SLOT}:checked .{UP_SLOT_NAME} {{ color: var(--window-fg-color); }}
   min-width: 10px;
   min-height: 10px;
   border-radius: var(--bilinux-radius-pill);
-  background-color: var(--accent-color);
+  background-color: var(--error-bg-color);
   box-shadow: 0 0 0 2px var(--window-bg-color);
 }}
 button.{DYN_NEW_BANNER} {{
@@ -2938,26 +2942,6 @@ button.bilinux-interact-done label {
   border: 2px solid var(--accent-color);
   border-radius: var(--bilinux-radius-pill);
   padding: 2px;
-}
-.bilinux-rail-badge {
-  background-color: var(--accent-bg-color);
-  color: var(--accent-fg-color);
-  border-radius: var(--bilinux-radius-pill);
-  font-size: 11px;
-  font-weight: 600;
-  min-width: 8px;
-  min-height: 18px;
-  line-height: 18px;
-  padding: 0 5px;
-  border: 0;
-  box-shadow: 0 0 0 2px var(--sidebar-bg-color);
-}
-.bilinux-rail-badge.bilinux-rail-badge-wide {
-  min-width: 10px;
-  padding: 0 4px;
-}
-.bilinux-rail-badge.bilinux-rail-badge-inline {
-  box-shadow: none;
 }
 /* UP space page header & second top bar (`widgets/space_header.rs`,
    `pages/space.rs`). */
@@ -4884,6 +4868,41 @@ mod tests {
         assert!(!CSS.contains(".bilinux-article-pic"));
         assert!(!CSS.contains(".bilinux-article-card"));
         assert!(!CSS.contains(".bilinux-article-code"));
+    }
+
+    #[test]
+    fn detail_stats_and_toolbar_metrics() {
+        let css = detail_live_css();
+        let check = |selector: &str, declarations: &[&str]| {
+            let rule = css.split_once(&format!("{selector} {{")).unwrap().1;
+            let body = rule.split_once('}').unwrap().0;
+            for &declaration in declarations {
+                assert!(
+                    body.contains(declaration),
+                    "missing {declaration} in {selector}"
+                );
+            }
+        };
+        check(
+            &format!(".{DETAIL_STATS}"),
+            &[
+                "font-size: 14px;",
+                "line-height: 20px;",
+                "font-feature-settings: 'tnum';",
+            ],
+        );
+        check(
+            &format!("button.{DETAIL_INTERACT_BTN}"),
+            &["min-height: 48px;", "font-size: 16px;", "font-weight: 500;"],
+        );
+        check(
+            &format!("menubutton.{DETAIL_INTERACT_CIRCLE} > button"),
+            &[
+                "min-width: 48px;",
+                "min-height: 48px;",
+                "-gtk-icon-size: 24px;",
+            ],
+        );
     }
 
     #[test]

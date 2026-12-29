@@ -277,6 +277,7 @@ impl From<ToviewItem> for PreviewItem {
             cover: item.cover,
             input: item.input,
             pgc: None,
+            live_room: None,
             author_name: item.owner_name,
             duration: item.duration,
             progress: item.progress,
@@ -359,6 +360,7 @@ impl HistoryItem {
 impl From<HistoryItem> for PreviewItem {
     fn from(item: HistoryItem) -> Self {
         Self {
+            live_room: item.live_room(),
             title: item.title,
             cover: item.cover,
             input: item.input,
@@ -460,6 +462,8 @@ pub struct PreviewItem {
     pub input: String,
     /// Projected PGC target (when from watch history); `None` for watch-later.
     pub pgc: Option<PgcId>,
+    /// Live playback target from history, independent of the VOD input.
+    pub live_room: Option<i64>,
     /// Owner/author name (`ToviewItem::owner_name` / `HistoryItem::author_name`).
     pub author_name: String,
     /// Seconds (clamped >= 0).
@@ -2383,6 +2387,8 @@ mod tests {
         assert_eq!(page.items.len(), 3);
         assert!(page.items[0].playable());
         assert_eq!(page.items[0].input, BV);
+        assert_eq!(page.items[0].live_room, None);
+        assert_eq!(page.items[1].live_room, Some(23929781));
         assert!(!page.items[1].playable());
         assert!(!page.items[2].playable());
         assert_eq!(page.items[2].pgc, None);

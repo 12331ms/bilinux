@@ -473,30 +473,14 @@ pub fn spec_from_history_item(item: &HistoryItem) -> Option<TabSpec> {
     if item.article().is_some() || item.business == "article" {
         return None;
     }
-    if let Some(pgc) = item.pgc {
-        return pgc_spec_from_id(pgc, &item.title, &item.author_name, &item.cover);
-    }
-    if let Some(room) = item.live_room() {
-        let room_id = u64::try_from(room).ok().filter(|&id| id > 0)?;
-        return Some(TabSpec {
-            key: TabKey::Live { room_id },
-            target: TabTarget::Live { room_id },
-            meta: TabMeta {
-                title: if item.title.trim().is_empty() {
-                    format!("直播间 {room_id}")
-                } else {
-                    item.title.trim().to_owned()
-                },
-                subtitle: item.author_name.trim().to_owned(),
-                cover_url: item.cover.clone(),
-                is_live: true,
-            },
-        });
-    }
-    if !item.playable() {
-        return None;
-    }
-    spec_from_input_with_meta(&item.input, &item.title, &item.author_name, &item.cover)
+    spec_from_rail_target(
+        item.pgc,
+        item.live_room(),
+        &item.input,
+        &item.title,
+        &item.author_name,
+        &item.cover,
+    )
 }
 
 pub fn spec_from_toview_item(item: &ToviewItem) -> Option<TabSpec> {
@@ -640,14 +624,33 @@ pub fn spec_from_rich_link(link: &RichLink) -> Option<TabSpec> {
 
 pub fn spec_from_rail_target(
     pgc: Option<PgcId>,
+    live_room: Option<i64>,
     input: &str,
     title: &str,
+    author: &str,
     cover: &str,
 ) -> Option<TabSpec> {
     if let Some(id) = pgc {
-        return pgc_spec_from_id(id, title, "", cover);
+        return pgc_spec_from_id(id, title, author, cover);
     }
-    spec_from_input_with_meta(input, title, "", cover)
+    if let Some(room) = live_room.filter(|&room| room > 0) {
+        let room_id = room as u64;
+        return Some(TabSpec {
+            key: TabKey::Live { room_id },
+            target: TabTarget::Live { room_id },
+            meta: TabMeta {
+                title: if title.trim().is_empty() {
+                    format!("直播间 {room_id}")
+                } else {
+                    title.trim().to_owned()
+                },
+                subtitle: author.trim().to_owned(),
+                cover_url: cover.to_owned(),
+                is_live: true,
+            },
+        });
+    }
+    spec_from_input_with_meta(input, title, author, cover)
 }
 
 pub fn spec_from_up_video(video: &UpVideo, owner_name: &str) -> Option<TabSpec> {
@@ -1393,9 +1396,15 @@ mod tests {
         assert!(spec_from_rich_link(&url_link("https://b23.tv/abcde")).is_none());
         assert!(spec_from_rich_link(&RichLink::Seek(10)).is_none());
 
-        // Rail target: PGC or input string.
+        let live = spec_from_rail_target(None, Some(23929781), "", "", "主播", "").unwrap();
+        assert_eq!(live.target, TabTarget::Live { room_id: 23929781 });
+        assert_eq!(live.key, TabKey::Live { room_id: 23929781 });
+        assert!(live.meta.is_live);
+        assert_eq!(live.meta.title, "直播间 23929781");
+        assert_eq!(live.meta.subtitle, "主播");
+        assert!(spec_from_rail_target(None, Some(0), "", "", "", "").is_none());
         assert_eq!(
-            spec_from_rail_target(Some(PgcId::Season(99)), "", "番剧", "")
+            spec_from_rail_target(Some(PgcId::Season(99)), None, "", "番剧", "", "")
                 .unwrap()
                 .key,
             TabKey::Pgc {
@@ -1404,7 +1413,7 @@ mod tests {
             }
         );
         assert_eq!(
-            spec_from_rail_target(None, "BV1GJ411x7h7", "视频", "")
+            spec_from_rail_target(None, None, "BV1GJ411x7h7", "视频", "", "")
                 .unwrap()
                 .key,
             TabKey::Archive {
@@ -1412,7 +1421,7 @@ mod tests {
                 aid: 0
             }
         );
-        assert!(spec_from_rail_target(None, "cv1234", "专栏", "").is_none());
+        assert!(spec_from_rail_target(None, None, "cv1234", "专栏", "", "").is_none());
 
         // SearchUpCard recent upload & ArticleEmbedCard video vs article.
         let up_vid = UpVideo {

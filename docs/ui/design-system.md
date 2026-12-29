@@ -28,7 +28,7 @@
 ### 图标阶梯与双态
 
 - **分工**：通用 UI 与 OSD 一律用内置 Material Symbols Rounded（`crate::icons::*`，`bilinux-*-symbolic`，`wght=500`，见 [icons](./icons.md)）；等级和认证见徽章。统计/互动字形用 `StatIcon`（见 card-stats）。
-- **尺寸（px）**：`10`（缩略图删 ×/OSD 单选）、`12`（行内徽章/副标题标）、`14`（`StatIcon` 默认/对勾/新动态横幅）、`16`（按钮/菜单/弹窗/OSD）、`18`（横排 Rail/`InteractBar`/`ArticleBar`/`DynActionRow`）、`20`（全屏 OSD/竖排 Rail 账户占位/播放窗侧栏主页图标）、`24`（竖排 Rail 目的地/投币大标/直播更多/嵌入占位）、`32`（扫码/占位）、`64`（`STATUS_PAGE`）。
+- **尺寸（px）**：`10`（缩略图删 ×/OSD 单选）、`12`（行内徽章/副标题标）、`14`（`StatIcon` 默认/对勾/新动态横幅）、`16`（按钮/菜单/弹窗/OSD）、`18`（横排 Rail/播放统计/`ArticleBar`/`DynActionRow`）、`20`（全屏 OSD/竖排 Rail 账户占位/播放窗侧栏主页图标）、`24`（竖排 Rail 目的地/投币大标/直播更多/嵌入占位/详情稍后再看与分享）、`28`（`InteractBar` 点赞、投币、收藏）、`32`（扫码/占位）、`64`（`STATUS_PAGE`）。
 - **MD3 双态（`FILL=0` ↔ `FILL=1`）**：`Rail` 切线框/`*_FILL`；`InteractBar`、`ArticleBar`、`DynActionRow`、`ReplyRow` 随 `INTERACT_DONE` 调 `StatIcon::set_filled(bool)`（`Like`/`Dislike`/`Coin`/`Star`），仅变更时 `queue_draw()`，无定时器/动画。
 
 ### 间距与同类控件形态
@@ -36,6 +36,7 @@
 - **4px 栅格**：间距/内边距取 `4 / 6 / 8 / 12 / 16 / 24`，列表行点击高 ≥ `32px`。
 - **输入框**：页面搜索统一经 `widgets::search_entry::{new, clamp}` 构造 `SearchEntry` + `LIBRARY_SEARCH`（高 34、`md`、宽上限 520）；对话框单行用 `adw::EntryRow`；浮层搜索框 `md`；多行输入复用 `REPLY_INPUT`（`lg`）。
 - **图标钮与互动基类**：顶栏/行内图标钮挂 `["flat", theme::ICON_BTN]`（32×32、`md`）；芯片 `CHIP_BTN`（高 32、`pill`）；状态页主钮 `STATUS_PILL`（高 40、`pill`，勿叠 `"pill"`）。使用 `theme::INTERACT_DONE` 的按钮必挂 `theme::INTERACT_BTN`（`common_buttons_css()` 统一管 `background-color` 过渡与 `* { transition: none }`，防用户 `gtk.css` 拖慢切换）。
+- **详情互动行**：五个操作的热区高至少 48px。点赞、投币、收藏的图标与 16/500 计数相隔 8px，操作之间相隔 24px。稍后再看与分享靠右排列，空间不足时一起换行并保持右对齐。
 - **浮层、菜单与状态页**：普通动作 / 单选列表必须遵守 [弹出菜单与列表](./pc-desktop-design.md#弹出菜单--popover-列表)，自定义菜单复用 `widgets::popup_menu`；`Popover`/`PopoverMenu` 统一 `has_arrow(false)`、外框 `xl`、行 `sm`；`MenuModel` 用 `theme::menu_button(&menu)`（关箭头）；`ComboRow` 用 `theme::style_combo_row`（关箭头、右对齐、隐藏滚动条）；`adw::StatusPage` 必挂 `theme::STATUS_PAGE`（64px 图标、17/700 标题，spinner 32×32）。焦点环 `2px solid var(--bilinux-focus-ring)`，分隔线 `var(--bilinux-line)`。
 - **`theme.rs` 基础区块**：`derived_tokens_css()`、`common_buttons_css()`（`ICON_BTN`/`CHIP_BTN`/`CHIP_BADGE`/`INTERACT_BTN`）、`shell_chrome_css()`、`discover_and_filter_css()`、`account_css()`；其余见 [主题 class](./theme-classes.md)、评论 class、[配色模式](./palette-mode.md)。
 - **新增控件必检**：复用 token/class → `icons::*`/`StatIcon` → `--bilinux-radius-*` → `menu_button`/`INTERACT_BTN`/`STATUS_PAGE` → 三档×深浅一致 → 静止 `paints = 0`。

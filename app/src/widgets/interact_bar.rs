@@ -1,8 +1,8 @@
 //! Interaction button row in the intro panel: like / coin / favourite,
-//! each a 42 px transparent button (20 px glyph + 15 px count, highlighted
+//! each a 48 px transparent button (28 px glyph + 16 px count, highlighted
 //! with `--accent-color` and a filled glyph when done). Long-pressing
-//! like (1 s) runs the one-tap triple; a 28 px linear progress ring around
-//! the 20 px thumb icon runs only while held via a one-shot
+//! like (1 s) runs the one-tap triple; a 36 px linear progress ring around
+//! the 28 px thumb icon runs only while held via a one-shot
 //! `adw::TimedAnimation` (zero frames at rest, preserved under reduced
 //! motion). All state and requests live in [`Interactions`]; this widget
 //! only renders and forwards clicks.
@@ -22,17 +22,20 @@ use crate::feed_model::format_views;
 use crate::interact::{InteractModel, Interactions, Op, Status, Subscriber};
 use crate::theme;
 use crate::widgets::stat_icon::{StatGlyph, StatIcon};
+use crate::widgets::wrap_box::WrapBox;
 
 /// Hold time for the triple (1 s).
 const TRIPLE_HOLD_MS: f64 = 1000.0;
+const TRIPLE_CHARGE_DELAY_MS: u64 = 280;
+const TRIPLE_CHARGE_MS: u32 = TRIPLE_HOLD_MS as u32 - TRIPLE_CHARGE_DELAY_MS as u32;
 /// Detail interaction glyph box (logical px).
-const DETAIL_ICON_SIZE: i32 = 20;
+const DETAIL_ICON_SIZE: i32 = 28;
 /// Default glyph box for [`Item::new`].
 const ICON_SIZE: i32 = 16;
-/// Outer box for the like glyph + 28 px circular triple-charge ring.
-const CHARGE_BOX_SIZE: i32 = 28;
+/// Leave 4 px around the thumb, matching the first button's CSS offset.
+const CHARGE_BOX_SIZE: i32 = DETAIL_ICON_SIZE + 8;
 /// Triple-charge ring stroke width (logical px).
-const RING_STROKE: f32 = 2.0;
+const RING_STROKE: f32 = 2.5;
 
 /// Build the clockwise progress ring path starting at 12 o'clock for
 /// `progress` in `(0, 1]`. Returns `None` when `progress <= 0`.
@@ -64,6 +67,7 @@ mod charge_imp {
     #[derive(Default)]
     pub struct ChargeRing {
         pub(super) progress: Cell<f64>,
+        pub(super) delay_source: RefCell<Option<glib::SourceId>>,
         pub(super) anim: RefCell<Option<adw::TimedAnimation>>,
     }
 
@@ -86,10 +90,8 @@ mod charge_imp {
         }
 
         fn dispose(&self) {
-            if let Some(anim) = self.anim.borrow_mut().take() {
-                anim.pause();
-            }
-            self.progress.set(0.0);
+            self.obj().stop();
+            self.anim.borrow_mut().take();
         }
     }
 
@@ -120,9 +122,9 @@ mod charge_imp {
 }
 
 glib::wrapper! {
-    /// 28 × 28 overlay widget that draws only the 2 px clockwise triple-charge
+    /// 36 × 36 overlay widget that draws only the 2.5 px clockwise triple-charge
     /// ring in `--accent-color` while held (`progress > 0`). Sits over a plain
-    /// 20 × 20 `StatIcon` so the thumb inherits the button's CSS `color` and
+    /// 28 × 28 `StatIcon` so the thumb inherits the button's CSS `color` and
     /// redraws automatically when `bilinux-interact-done` toggles.
     pub struct ChargeRing(ObjectSubclass<charge_imp::ChargeRing>)
         @extends gtk4::Widget,
@@ -135,6 +137,23 @@ impl ChargeRing {
     }
 
     pub(crate) fn start(&self) {
+        self.stop();
+        let weak = self.downgrade();
+        let source = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(TRIPLE_CHARGE_DELAY_MS),
+            move || {
+                if let Some(ring) = weak.upgrade() {
+                    ring.imp().delay_source.borrow_mut().take();
+                    if ring.is_mapped() {
+                        ring.play();
+                    }
+                }
+            },
+        );
+        self.imp().delay_source.replace(Some(source));
+    }
+
+    fn play(&self) {
         let imp = self.imp();
         let anim = imp
             .anim
@@ -149,20 +168,21 @@ impl ChargeRing {
                         ring.queue_draw();
                     }
                 });
-                let anim = adw::TimedAnimation::new(self, 0.0, 1.0, TRIPLE_HOLD_MS as u32, target);
+                let anim = adw::TimedAnimation::new(self, 0.0, 1.0, TRIPLE_CHARGE_MS, target);
                 anim.set_easing(adw::Easing::Linear);
                 // Keep the triple-hold progress ring visible under reduced motion.
                 anim.set_follow_enable_animations_setting(false);
                 anim
             })
             .clone();
-        imp.progress.set(0.0);
-        anim.reset();
         anim.play();
     }
 
     pub(crate) fn stop(&self) {
         let imp = self.imp();
+        if let Some(source) = imp.delay_source.borrow_mut().take() {
+            source.remove();
+        }
         if let Some(anim) = imp.anim.borrow().as_ref() {
             anim.pause();
             anim.reset();
@@ -183,7 +203,7 @@ impl ChargeRing {
     }
 }
 
-/// Build the like button's 28 × 28 icon slot: a 20 × 20 `StatIcon` centered
+/// Build the like button's 36 × 36 icon slot: a 28 × 28 `StatIcon` centered
 /// as the base child (inherits the button's CSS `color` directly, just like
 /// coin and fav) overlaid with a non-targeting [`ChargeRing`].
 fn build_like_icon_slot() -> (gtk4::Overlay, StatIcon, ChargeRing) {
@@ -302,7 +322,7 @@ impl Item {
 }
 
 pub struct InteractBar {
-    widget: gtk4::Box,
+    widget: WrapBox,
     /// Trailing slot after a flexible gap; the owner places its own extra
     /// buttons here (the intro panel's watch-later and share). The bar
     /// itself does not know them.
@@ -321,23 +341,24 @@ pub struct InteractBar {
 impl InteractBar {
     pub fn new(interactions: &Rc<Interactions>) -> Rc<Self> {
         let (like_slot, like_icon, charge) = build_like_icon_slot();
-        // The like icon overlay is 28 px wide around the 20 px glyph (4 px
+        // The like icon overlay is 36 px wide around the 28 px glyph (4 px
         // inset on each side), so spacing 4 yields the same 8 px glyph-to-count
         // gap as coin and fav.
         let like = Item::new_detail_widget(like_slot, Some(like_icon), "点赞", 4);
         let coin = Item::new_detail(StatGlyph::Coin, "投币");
         let fav = Item::new_detail(StatGlyph::Star, "收藏");
-        let widget = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        // Keep 20 px between the three actions and 8 px before the end slot.
-        like.button.set_margin_end(12);
-        coin.button.set_margin_end(12);
-        widget.append(&like.button);
-        widget.append(&coin.button);
-        widget.append(&fav.button);
+        // Keep the primary actions together when long counts push the
+        // trailing pair onto a second line. Only wrap them at smaller widths.
+        let primary = WrapBox::new(4, 24);
+        primary.append(&like.button);
+        primary.append(&coin.button);
+        primary.append(&fav.button);
+        let widget = WrapBox::new(4, 8);
+        widget.set_justify_between(true);
+        widget.append(&primary);
         let end = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(4)
-            .hexpand(true)
             .halign(gtk4::Align::End)
             .build();
         widget.append(&end);
@@ -363,7 +384,7 @@ impl InteractBar {
         this
     }
 
-    pub fn widget(&self) -> &gtk4::Box {
+    pub fn widget(&self) -> &WrapBox {
         &self.widget
     }
 
@@ -506,19 +527,25 @@ mod tests {
 
     #[test]
     fn charge_ring_path_covers_zero_partial_and_full_progress() {
-        assert!(charge_ring_path(24.0, 24.0, 0.0).is_none());
-        assert!(charge_ring_path(24.0, 24.0, -0.5).is_none());
+        let size = CHARGE_BOX_SIZE as f32;
+        assert_eq!(CHARGE_BOX_SIZE - DETAIL_ICON_SIZE, 8);
+        assert_eq!(RING_STROKE, 2.5);
+        assert!(charge_ring_path(size, size, 0.0).is_none());
+        assert!(charge_ring_path(size, size, -0.5).is_none());
         assert!(charge_ring_path(1.0, 1.0, 0.5).is_none());
+        // Allow for float rounding when GSK computes partial arc bounds.
+        let inset = RING_STROKE / 2.0 - 0.001;
         for p in [0.05, 0.25, 0.5, 0.75, 1.0] {
-            let path = charge_ring_path(24.0, 24.0, p).expect("ring path");
+            let path = charge_ring_path(size, size, p).expect("ring path");
             assert!(!path.is_empty(), "progress={p}");
             let bounds = path.bounds().expect("bounds");
             assert!(
-                bounds.x() >= 0.0 && bounds.y() >= 0.0,
+                bounds.x() >= inset && bounds.y() >= inset,
                 "progress={p} bounds={bounds:?}"
             );
             assert!(
-                bounds.x() + bounds.width() <= 24.0 && bounds.y() + bounds.height() <= 24.0,
+                bounds.x() + bounds.width() <= size - inset
+                    && bounds.y() + bounds.height() <= size - inset,
                 "progress={p} bounds={bounds:?}"
             );
         }
@@ -557,7 +584,7 @@ mod tests {
         root.append(bar.widget());
 
         let window = gtk4::Window::builder()
-            .default_width(200)
+            .default_width(480)
             .default_height(120)
             .child(&root)
             .build();
@@ -577,6 +604,10 @@ mod tests {
         assert_eq!(ring.progress(), 0.0);
         assert!(ring.anim_state().is_none());
         assert!(!ring.can_target());
+        assert_eq!((ring.width(), ring.height()), (36, 36));
+        let thumb = thumb_icon.compute_bounds(&ring).unwrap();
+        assert_eq!((thumb.x(), thumb.y()), (4.0, 4.0));
+        assert_eq!((thumb.width(), thumb.height()), (28.0, 28.0));
 
         let accent = accent_probe.color();
         let unliked_color = thumb_icon.color();
@@ -673,7 +704,26 @@ mod tests {
             assert_eq!(bar.coin.count.opacity(), 1.0);
         }
         for item in [&bar.like, &bar.coin, &bar.fav] {
-            assert!(item.button.measure(gtk4::Orientation::Vertical, -1).0 >= 42);
+            assert!(item.button.measure(gtk4::Orientation::Vertical, -1).0 >= 48);
+            assert!(item.button.compute_bounds(bar.widget()).unwrap().height() >= 48.0);
+            let icon = item
+                .icon
+                .as_ref()
+                .unwrap()
+                .compute_bounds(bar.widget())
+                .unwrap();
+            let count = item.count.compute_bounds(bar.widget()).unwrap();
+            assert_eq!((icon.width(), icon.height()), (28.0, 28.0));
+            assert_eq!(count.x() - icon.x() - icon.width(), 8.0);
+            let font = item.count.pango_context().font_description().unwrap();
+            assert_eq!(font.size(), 16 * gtk4::pango::SCALE);
+            assert_eq!(font.weight(), gtk4::pango::Weight::Medium);
+        }
+
+        for (left, right) in [(&bar.like, &bar.coin), (&bar.coin, &bar.fav)] {
+            let left = left.button.compute_bounds(bar.widget()).unwrap();
+            let right = right.button.compute_bounds(bar.widget()).unwrap();
+            assert_eq!(right.x() - left.x() - left.width(), 24.0);
         }
 
         let paints = Rc::new(Cell::new(0u32));
@@ -693,8 +743,22 @@ mod tests {
         pump_ms(250);
         assert_eq!(paints.get(), 0, "idle ChargeRing must produce zero paints");
 
+        ring.start();
+        for delay in [0, 120] {
+            pump_ms(delay);
+            assert_eq!(ring.progress(), 0.0);
+            assert_ne!(ring.anim_state(), Some(adw::AnimationState::Playing));
+            assert_eq!(paints.get(), 0);
+        }
+        ring.stop();
+        pump_ms(super::TRIPLE_CHARGE_DELAY_MS + 60);
+        assert_eq!(paints.get(), 0);
+        assert_eq!(ring.progress(), 0.0);
+        assert_ne!(ring.anim_state(), Some(adw::AnimationState::Playing));
+
         // Start: plays even with gtk-enable-animations=false, progress advances.
         ring.start();
+        pump_ms(super::TRIPLE_CHARGE_DELAY_MS + 80);
         assert_eq!(ring.anim_state(), Some(adw::AnimationState::Playing));
         pump_ms(180);
         assert!(
@@ -717,7 +781,7 @@ mod tests {
 
         // Unmap while charging must also stop cleanly and reset to 0.
         ring.start();
-        pump_ms(80);
+        pump_ms(super::TRIPLE_CHARGE_DELAY_MS + 100);
         assert!(ring.progress() > 0.0);
         like_item.button.set_visible(false);
         pump_ms(80);
