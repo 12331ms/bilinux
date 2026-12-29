@@ -45,6 +45,7 @@ pub mod msg_row;
 pub mod overview_tile;
 pub mod page_chrome;
 pub mod pgc_card;
+pub mod popup_menu;
 pub mod rail;
 pub mod related_row;
 pub mod reply_composer;

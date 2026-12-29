@@ -530,10 +530,16 @@ pub const ACCOUNT_VSEP: &str = "bilinux-account-vsep";
 pub const ACCOUNT_HSEP: &str = "bilinux-account-hsep";
 pub const ACCOUNT_STAT_BTN: &str = "bilinux-account-stat";
 pub const ACCOUNT_STAT_NUM: &str = "bilinux-account-stat-num";
-pub const ACCOUNT_MENU_BTN: &str = "bilinux-account-menu-btn";
+/// Custom action menus matching the native feed-card context menu.
+pub const POPUP_MENU: &str = "bilinux-popup-menu";
+pub const MENU_BODY: &str = "bilinux-menu-body";
+pub const MENU_ROW: &str = "bilinux-menu-row";
+/// Avatar rows keep the leading, top and bottom insets equal.
+pub const MENU_AVATAR_ROW: &str = "bilinux-menu-avatar-row";
+/// Symmetric icon actions sharing the 44px outer height of avatar rows.
+pub const MENU_AVATAR_ACTION_ROW: &str = "bilinux-menu-avatar-action-row";
 pub const ACCOUNT_SHELF_LINK: &str = "bilinux-shelf-link";
 pub const ACCOUNT_SHELF_SCROLL: &str = "bilinux-shelf-scroll";
-pub const ACCOUNT_LOGOUT_BTN: &str = "bilinux-account-logout";
 pub const OVERVIEW_TILE: &str = "bilinux-overview-tile";
 /// Follow / fans list and season / series detail redesign (`follow_season_css`).
 pub const FOLLOW_CHIP_SCROLL: &str = "bilinux-follow-chip-scroll";
@@ -3474,14 +3480,7 @@ button.{ACCOUNT_STAT_BTN} {{
   font-weight: 700;
   font-feature-settings: 'tnum';
 }}
-button.{ACCOUNT_MENU_BTN} {{
-  min-height: 40px;
-  padding: 0 16px;
-  border-radius: var(--bilinux-radius-md);
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--window-fg-color);
-}}
+
 button.{ACCOUNT_SHELF_LINK} {{
   min-height: 32px;
   padding: 0 6px 0 8px;
@@ -3502,15 +3501,7 @@ scrolledwindow.{ACCOUNT_SHELF_SCROLL} > undershoot.left {{
   min-width: 0;
   background-image: none;
 }}
-button.{ACCOUNT_LOGOUT_BTN} {{
-  --bilinux-destructive-color: var(--destructive-color);
-  min-height: 40px;
-  padding: 0 16px;
-  border-radius: var(--bilinux-radius-md);
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--bilinux-destructive-color);
-}}
+
 .{OVERVIEW_TILE}:focus:focus-visible .bilinux-feed-card {{
   outline: 2px solid var(--bilinux-focus-ring);
   outline-offset: 6px;
@@ -3713,19 +3704,47 @@ popover,
 popover *:not(spinner) {{
   transition: none;
 }}
-popover.menu > contents {{
+popover.menu > contents,
+popover.{POPUP_MENU} > contents {{
   border-radius: var(--bilinux-radius-xl);
 }}
 popover.menu > contents > stack > box,
-popover.menu > contents > scrolledwindow > viewport > stack > box {{
+popover.menu > contents > scrolledwindow > viewport > stack > box,
+popover.menu .{MENU_BODY} {{
   padding: 6px;
 }}
-popover.menu modelbutton.flat {{
+popover.menu modelbutton.flat,
+popover.menu .{MENU_ROW} {{
+  font-size: inherit;
+  font-weight: inherit;
   min-height: 34px;
   min-width: 160px;
   padding: 0 12px;
   border-radius: var(--bilinux-radius-sm);
+  margin: 0;
+  border: 0;
+  box-shadow: none;
+  background-color: transparent;
 }}
+popover.menu .{MENU_ROW}.{MENU_AVATAR_ROW} {{
+  min-height: 32px;
+  padding: 6px 12px 6px 6px;
+}}
+popover.menu .{MENU_ROW}.{MENU_AVATAR_ACTION_ROW} {{
+  min-height: 44px;
+}}
+popover.menu modelbutton.flat:hover,
+popover.menu modelbutton.flat:selected,
+popover.menu modelbutton.flat:focus:focus-visible,
+popover.menu .{MENU_ROW}:hover,
+popover.menu .{MENU_ROW}:focus:focus-visible {{
+  background-color: var(--bilinux-fill-hover);
+}}
+popover.menu modelbutton.flat:active,
+popover.menu .{MENU_ROW}:active {{
+  background-color: var(--bilinux-fill-press);
+}}
+popover.menu .{MENU_ROW} image {{ -gtk-icon-size: 16px; }}
 popover.menu separator {{
   min-height: 1px;
   margin: 6px 0;

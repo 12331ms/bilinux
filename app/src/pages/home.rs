@@ -1196,24 +1196,14 @@ pub(crate) fn apply_dyn_clamp(clamp: &adw::ClampScrollable, columns: u8) {
 /// Header column picker for the dynamics destination: a `MenuButton`
 /// whose popover holds one radio group 「1 列 / 2 列 / 3 列」.
 fn dyn_columns_menu() -> (gtk4::MenuButton, [gtk4::CheckButton; 3]) {
-    let checks = ["1 列", "2 列", "3 列"].map(gtk4::CheckButton::with_label);
+    let checks = ["1 列", "2 列", "3 列"].map(crate::widgets::popup_menu::check_row);
     checks[1].set_group(Some(&checks[0]));
     checks[2].set_group(Some(&checks[0]));
-    let column = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(2)
-        .margin_top(4)
-        .margin_bottom(4)
-        .margin_start(4)
-        .margin_end(4)
-        .build();
+    let column = crate::widgets::popup_menu::body();
     for check in &checks {
         column.append(check);
     }
-    let popover = gtk4::Popover::builder()
-        .has_arrow(false)
-        .child(&column)
-        .build();
+    let popover = crate::widgets::popup_menu::popover(&column);
     let button = gtk4::MenuButton::builder()
         .icon_name(crate::icons::GRID)
         .has_frame(false)

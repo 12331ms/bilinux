@@ -653,14 +653,6 @@ impl AppWindow {
                     }
                 })
             },
-            player_open: {
-                let coord = Rc::downgrade(&self.coordinator);
-                Rc::new(move || {
-                    coord
-                        .upgrade()
-                        .is_some_and(|coord| coord.has_active_player_tab())
-                })
-            },
             on_identity_switch: {
                 let coord = Rc::downgrade(&self.coordinator);
                 Rc::new(move |kind| {

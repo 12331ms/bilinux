@@ -8,44 +8,25 @@ pub(super) struct Switcher {
     pub(super) button: gtk4::MenuButton,
     pub(super) rows: gtk4::Box,
     pub(super) actions: gtk4::Box,
-    pub(super) notice: gtk4::Label,
-    pub(super) popover: gtk4::Popover,
 }
 
 impl Switcher {
     pub(super) fn new(actions: gtk4::Box) -> Self {
-        let rows = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        let rows = crate::widgets::popup_menu::section();
         let list = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .vscrollbar_policy(gtk4::PolicyType::Automatic)
             .propagate_natural_height(true)
+            .vexpand(false)
+            .valign(gtk4::Align::Start)
             .max_content_height(256)
             .child(&rows)
             .build();
-        let notice = gtk4::Label::builder()
-            .label("切换账号将关闭播放窗口和所有播放标签")
-            .wrap(true)
-            .xalign(0.0)
-            .max_width_chars(20)
-            .margin_start(10)
-            .margin_end(10)
-            .margin_top(4)
-            .margin_bottom(4)
-            .css_classes(["caption", "dim-label"])
-            .visible(false)
-            .build();
-        let content = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(4)
-            .width_request(240)
-            .build();
-        content.append(&notice);
+        let content = crate::widgets::popup_menu::body();
+        content.set_width_request(240);
         content.append(&list);
         content.append(&actions);
-        let popover = gtk4::Popover::builder()
-            .has_arrow(false)
-            .child(&content)
-            .build();
+        let popover = crate::widgets::popup_menu::popover(&content);
         let button = gtk4::MenuButton::builder()
             .label("切换账号")
             .has_frame(false)
@@ -58,19 +39,7 @@ impl Switcher {
             button,
             rows,
             actions,
-            notice,
-            popover,
         }
-    }
-
-    pub(super) fn bind(&self, inner: &Rc<AccountInner>) {
-        let this = Rc::downgrade(inner);
-        let notice = self.notice.clone();
-        self.popover.connect_show(move |_| {
-            if let Some(this) = this.upgrade() {
-                notice.set_visible((this.hooks.player_open)());
-            }
-        });
     }
 }
 
@@ -172,22 +141,18 @@ impl AccountInner {
             .hexpand(true)
             .build();
         let check = gtk4::Image::builder()
-            .pixel_size(18)
-            .width_request(18)
+            .pixel_size(16)
+            .width_request(16)
             .build();
         if active {
             check.set_icon_name(Some(crate::icons::CHECK));
             check.add_css_class("accent");
         }
-        let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+        let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
         content.append(&avatar);
         content.append(&label);
         content.append(&check);
-        let row = gtk4::Button::builder()
-            .css_classes(["flat"])
-            .height_request(48)
-            .child(&content)
-            .build();
+        let row = crate::widgets::popup_menu::avatar_button(&content);
         let text = if active {
             format!("{name}，当前账号")
         } else {

@@ -101,7 +101,6 @@ pub struct MineHooks {
     pub on_open_history: Rc<dyn Fn()>,
     pub on_open_fav: Rc<dyn Fn(i64, String)>,
     pub on_open_fav_folders: Rc<dyn Fn(i64)>,
-    pub player_open: Rc<dyn Fn() -> bool>,
     /// Reset navigation before publishing the new identity.
     pub on_identity_switch: Rc<dyn Fn(IdentitySwitchKind)>,
     pub tab_open: Option<crate::tab_open::TabOpenHooks>,
@@ -426,7 +425,6 @@ fn build_page_shell(
 }
 
 fn bind_signals(inner: &Rc<AccountInner>, bp_bin: &adw::BreakpointBin) {
-    inner.widgets.picker.bind(inner);
     {
         let this = Rc::downgrade(inner);
         inner.widgets.add_btn.connect_clicked(move |_| {
@@ -833,22 +831,14 @@ fn build_widgets() -> (Widgets, adw::BreakpointBin) {
     counts_row.append(&following_btn);
     counts_row.append(&follower_btn);
 
-    let enter_guest_btn = gtk4::Button::builder()
-        .label("进入游客模式")
-        .css_classes(["flat", theme::ACCOUNT_MENU_BTN])
-        .build();
-
-    let logout_btn = gtk4::Button::builder()
-        .label("退出登录")
-        .css_classes(["flat", theme::ACCOUNT_LOGOUT_BTN])
-        .build();
-    let add_btn = gtk4::Button::builder()
-        .label("添加账号")
-        .css_classes(["flat", theme::ACCOUNT_MENU_BTN])
-        .build();
-    let menu_actions = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+    let enter_guest_btn = crate::widgets::popup_menu::text_button("进入游客模式");
+    let logout_btn = crate::widgets::popup_menu::text_button("退出登录");
+    logout_btn.add_css_class(theme::DESTRUCTIVE_TEXT);
+    let add_btn = crate::widgets::popup_menu::icon_button(crate::icons::ADD, "添加账号");
+    add_btn.add_css_class(theme::MENU_AVATAR_ACTION_ROW);
+    let menu_actions = crate::widgets::popup_menu::section();
     menu_actions.append(&add_btn);
-    menu_actions.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+    menu_actions.append(&crate::widgets::popup_menu::separator());
     menu_actions.append(&enter_guest_btn);
     menu_actions.append(&logout_btn);
     let picker = Switcher::new(menu_actions);
@@ -2687,7 +2677,6 @@ mod tests {
             on_open_history: Rc::new(|| {}),
             on_open_fav: Rc::new(|_, _| {}),
             on_open_fav_folders: Rc::new(|_| {}),
-            player_open: Rc::new(|| true),
             on_identity_switch: {
                 let switches = Rc::clone(&identity_switches);
                 Rc::new(move |kind| switches.borrow_mut().push(kind))
@@ -2931,8 +2920,14 @@ mod tests {
             Some(w.account_card.clone().upcast::<gtk4::Widget>())
         );
         assert_eq!(w.enter_guest_btn.parent(), w.logout_btn.parent());
-        assert!(w.enter_guest_btn.is_ancestor(&w.picker.popover));
-        assert!(w.add_btn.is_ancestor(&w.picker.popover));
+        assert!(
+            w.enter_guest_btn
+                .is_ancestor(&w.picker.button.popover().expect("account popover"))
+        );
+        assert!(
+            w.add_btn
+                .is_ancestor(&w.picker.button.popover().expect("account popover"))
+        );
         let stored = [
             bili_api::StoredAccount {
                 mid: 42,
@@ -2953,7 +2948,40 @@ mod tests {
         inner.apply_accounts(&stored);
         w.picker.button.popup();
         run_ms(120);
-        assert!(w.picker.notice.is_visible());
+        assert_eq!(w.add_btn.icon_name().as_deref(), Some(crate::icons::ADD));
+        assert_eq!(w.add_btn.tooltip_text().as_deref(), Some("添加账号"));
+        assert!(w.add_btn.label().is_none());
+        assert_eq!(w.add_btn.halign(), gtk4::Align::Fill);
+        assert!(w.add_btn.hexpands());
+        let add_bounds = w
+            .add_btn
+            .compute_bounds(&w.picker.actions)
+            .expect("add bounds");
+        assert!(
+            (add_bounds.x() + add_bounds.width() / 2.0 - w.picker.actions.width() as f32 / 2.0)
+                .abs()
+                <= 1.0,
+            "the full-width add row stays centered in the action list"
+        );
+        assert!(
+            (add_bounds.width() - w.picker.actions.width() as f32).abs() <= 1.0,
+            "add target fills the action list width"
+        );
+        assert!(w.add_btn.has_css_class(theme::MENU_ROW));
+        assert!(w.add_btn.has_css_class(theme::MENU_AVATAR_ACTION_ROW));
+        assert!(!w.add_btn.has_css_class(theme::MENU_AVATAR_ROW));
+        assert_eq!(
+            w.picker.actions.first_child(),
+            Some(w.add_btn.clone().upcast())
+        );
+        let sep = w.add_btn.next_sibling().expect("separator after add row");
+        assert!(sep.is::<gtk4::Separator>());
+        assert_eq!(sep.next_sibling(), Some(w.enter_guest_btn.clone().upcast()));
+        assert_eq!(
+            w.enter_guest_btn.next_sibling(),
+            Some(w.logout_btn.clone().upcast())
+        );
+        assert!(w.logout_btn.next_sibling().is_none());
         assert!(w.picker.actions.is_visible());
         let active = w
             .picker
@@ -2962,7 +2990,67 @@ mod tests {
             .and_downcast::<gtk4::Button>()
             .unwrap();
         assert_eq!(active.tooltip_text().as_deref(), Some("测试账号，当前账号"));
-        assert!(active.compute_bounds(&w.picker.rows).unwrap().height() >= 40.0);
+        assert_eq!(active.height_request(), -1, "avatar rows grow naturally");
+        let content = active.child().expect("account row content");
+        assert_eq!(content.margin_top(), 0);
+        assert_eq!(content.margin_bottom(), 0);
+        assert!(active.has_css_class(theme::MENU_ROW));
+        assert!(active.has_css_class(theme::MENU_AVATAR_ROW));
+        let avatar = content
+            .first_child()
+            .and_downcast::<adw::Avatar>()
+            .expect("account avatar");
+        let body = w.picker.actions.parent().expect("menu body");
+        assert!(body.has_css_class(theme::MENU_BODY));
+        let popover = w.picker.button.popover().expect("account popover");
+        // Compare physical bounds in one coordinate space, including CSS padding.
+        let avatar_bounds = avatar.compute_bounds(&popover).expect("avatar bounds");
+        let row_bounds = active.compute_bounds(&popover).expect("avatar row bounds");
+        assert!(
+            (add_bounds.height() - row_bounds.height()).abs() <= 1.0,
+            "add and avatar rows have equal outer heights"
+        );
+        assert!(
+            (add_bounds.height() - 44.0).abs() <= 1.0,
+            "add row outer height is 44px"
+        );
+        assert!(
+            (row_bounds.height() - 44.0).abs() <= 1.0,
+            "avatar row outer height is 44px"
+        );
+        let body_bounds = body.compute_bounds(&popover).expect("menu body bounds");
+        let row_left = avatar_bounds.x() - row_bounds.x();
+        let row_top = avatar_bounds.y() - row_bounds.y();
+        assert!(
+            (row_left - row_top).abs() <= 1.0,
+            "avatar row leading/top insets differ: {row_left}/{row_top}"
+        );
+        assert!((row_left - 6.0).abs() <= 1.0 && (row_top - 6.0).abs() <= 1.0);
+        let body_left = avatar_bounds.x() - body_bounds.x();
+        let body_top = avatar_bounds.y() - body_bounds.y();
+        assert!(
+            (body_left - body_top).abs() <= 1.0,
+            "menu body leading/top insets differ: {body_left}/{body_top}"
+        );
+        assert!((body_left - 12.0).abs() <= 1.0 && (body_top - 12.0).abs() <= 1.0);
+        assert_eq!(w.picker.rows.spacing(), 0);
+        assert_eq!(w.picker.actions.spacing(), 0);
+        let icon = w
+            .add_btn
+            .child()
+            .and_downcast::<gtk4::Image>()
+            .expect("centered icon");
+        let bounds = icon.compute_bounds(&w.picker.actions).expect("icon bounds");
+        assert!(
+            (bounds.x() + bounds.width() / 2.0 - (add_bounds.x() + add_bounds.width() / 2.0)).abs()
+                <= 1.0
+        );
+        assert!(
+            (bounds.y() + bounds.height() / 2.0 - (add_bounds.y() + add_bounds.height() / 2.0))
+                .abs()
+                <= 1.0,
+            "add icon stays vertically centered"
+        );
         assert_eq!(
             active
                 .child()
