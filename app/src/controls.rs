@@ -17,7 +17,7 @@ use crate::danmaku_layer::DanmakuLayer;
 use crate::danmaku_panel::DanmakuPanel;
 use crate::danmaku_send::{DanmakuSender, RightsSource};
 use crate::osd::{self, AutoHide, OsdWidthTier, Poll};
-use crate::osd_more::{MoreEntry, MoreMenu, icon_button, icon_menu_button};
+use crate::osd_more::{MoreEntry, MoreMenu, icon_button};
 use crate::playback_mode::{self, PlaybackMode, PlaybackSettings, Speed, VideoAspectMode};
 use crate::quality_menu::{MenuOption, QualityMenu};
 use crate::seek_chapters::ChapterTicks;
@@ -67,8 +67,6 @@ pub struct Controls {
     volume_menu: RefCell<Option<Rc<VolumeMenu>>>,
     fullscreen_btn: gtk4::Button,
     more_menu: RefCell<Option<Rc<MoreMenu>>>,
-    compose_btn: gtk4::MenuButton,
-    compose_popover: gtk4::Popover,
     width_tier: Cell<OsdWidthTier>,
     pending_tier: Cell<OsdWidthTier>,
     resize_idle: RefCell<Option<glib::SourceId>>,
@@ -103,8 +101,8 @@ pub struct Controls {
     panel: RefCell<Option<Rc<DanmakuPanel>>>,
     /// VOD block rules (danmaku panel 「屏蔽」 page and right-click menu).
     block_editor: RefCell<Option<Rc<BlockEditor>>>,
-    /// Danmaku entry: with the style popover on the detail page, alone on
-    /// the live page.
+    /// Unified danmaku compose button & popover (entry + style on VOD, entry
+    /// alone on live).
     sender: RefCell<Option<Rc<DanmakuSender>>>,
     /// Secondary click on the picture (the danmaku menu).
     on_context: RefCell<Option<ContextHandler>>,
@@ -273,16 +271,6 @@ impl Controls {
         sep_set.set_visible(false);
         let fullscreen_btn = icon_button(crate::icons::FULLSCREEN, "全屏（f）");
         g_set.append(&fullscreen_btn);
-        let compose_popover = gtk4::Popover::builder()
-            .has_arrow(false)
-            .autohide(true)
-            .css_classes(["bilinux-osd-popover", "bilinux-dm-compose-popover"])
-            .build();
-        compose_popover.set_offset(0, -6);
-        let compose_btn =
-            icon_menu_button(crate::icons::CHAT_ADD, "发弹幕（Enter）", &compose_popover);
-        compose_btn.set_visible(false);
-        g_dm.append(&compose_btn);
         let main_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         main_row.append(&g_play);
         main_row.append(&seek_slot);
@@ -331,8 +319,6 @@ impl Controls {
             volume_menu: RefCell::new(None),
             fullscreen_btn,
             more_menu: RefCell::new(None),
-            compose_btn,
-            compose_popover,
             width_tier: Cell::new(OsdWidthTier::Wide),
             pending_tier: Cell::new(OsdWidthTier::Wide),
             resize_idle: RefCell::new(None),
@@ -489,7 +475,6 @@ impl Controls {
             vol.teardown();
         }
         self.chapter_ticks.set_chapters(&[]);
-        self.compose_popover.popdown();
         *self.on_live_refresh.borrow_mut() = None;
         if let Some(menu) = self.quality_menu.borrow().as_ref() {
             menu.popdown();
@@ -506,12 +491,6 @@ impl Controls {
         if let Some(menu) = self.aspect_menu.borrow().as_ref() {
             menu.popdown();
         }
-        let sender = self.sender.borrow().clone();
-        if let Some(sender) = sender {
-            sender.set_compose(&self.compose_popover, false);
-        }
-        self.compose_popover.set_child(None::<&gtk4::Widget>);
-        self.compose_btn.set_popover(None::<&gtk4::Popover>);
         // on_back may hold references back into the page's owner; drop it
         // so a torn-down page does not keep that owner alive.
         *self.on_back.borrow_mut() = None;
@@ -856,8 +835,8 @@ impl Controls {
         self.sync_width_layout();
     }
 
-    /// Add the danmaku entry (and, for VOD, the style popover) to the bar,
-    /// after the volume (network VOD or live danmaku layer, after
+    /// Add the unified danmaku compose button & popover to the bar, after the
+    /// danmaku settings button (network VOD or live danmaku layer, after
     /// [`Self::set_danmaku`]). `toast` reports send results. Then
     /// [`Self::set_danmaku_target`] / [`Self::set_live_danmaku_target`].
     pub fn add_danmaku_sender(self: &Rc<Self>, client: bili_api::Client, toast: Rc<dyn Fn(&str)>) {
@@ -867,7 +846,7 @@ impl Controls {
         let Some(layer) = self.danmaku.borrow().clone() else {
             return;
         };
-        // Weak: the entry and popover live in our own bar.
+        // Weak: the button and popover live in our own bar.
         let this = Rc::downgrade(self);
         let sender = DanmakuSender::new(client, &layer, toast, self.live, move |hold| {
             if let Some(this) = this.upgrade() {
@@ -875,7 +854,7 @@ impl Controls {
             }
         });
         self.g_dm.insert_child_after(
-            &sender.root,
+            &sender.button,
             self.panel.borrow().as_ref().map(|p| &p.button),
         );
         *self.sender.borrow_mut() = Some(sender);
@@ -889,9 +868,8 @@ impl Controls {
         self.close_aux_popovers();
         let sender = self.sender.borrow_mut().take();
         if let Some(sender) = sender {
-            sender.set_compose(&self.compose_popover, false);
             sender.detach();
-            self.g_dm.remove(&sender.root);
+            self.g_dm.remove(&sender.button);
         }
         self.sync_width_layout();
     }
@@ -1038,9 +1016,6 @@ impl Controls {
         let more = self.more_menu.borrow().clone();
         if let Some(more) = more {
             more.popdown();
-        }
-        if self.compose_popover.is_visible() {
-            self.compose_popover.popdown();
         }
         let quality = self.quality_menu.borrow().clone();
         if let Some(menu) = quality {
@@ -1325,31 +1300,29 @@ impl Controls {
         glib::Propagation::Stop
     }
 
-    /// Show the OSD and focus the danmaku entry (VOD or live with a sender).
-    /// A blocked entry still shows the OSD (its placeholder says why).
+    /// Show the OSD and open/focus the unified danmaku compose popover (VOD or
+    /// live with a sender). A blocked sender still shows the OSD.
     fn send_action(self: &Rc<Self>) -> glib::Propagation {
         let Some(sender) = self.sender.borrow().clone() else {
             return glib::Propagation::Proceed;
         };
         // Key inside an open bar menu or panel belongs to it.
-        if self.bar_menu_open() || sender.is_open() {
+        if self.bar_menu_open() {
             return glib::Propagation::Proceed;
         }
         self.notify_activity();
-        if self.width_tier.get() == OsdWidthTier::Narrow && sender.can_send() {
-            self.compose_btn.popup();
-        }
-        sender.focus();
+        sender.open_compose();
         glib::Propagation::Stop
     }
 
-    /// A quality / mode / speed / subtitle menu or the danmaku panel is open.
+    /// A quality / mode / speed / subtitle menu, compose popover, or the
+    /// danmaku panel is open.
     fn bar_menu_open(&self) -> bool {
         self.more_menu
             .borrow()
             .as_ref()
             .is_some_and(|m| m.is_open())
-            || self.compose_popover.is_visible()
+            || self.sender.borrow().as_ref().is_some_and(|s| s.is_open())
             || self
                 .chapters_menu
                 .borrow()
@@ -1558,16 +1531,17 @@ impl Controls {
                     panel.popdown();
                     return glib::Propagation::Stop;
                 }
-                // Esc in the danmaku entry: focus back to the player, the
-                // draft stays.
+                // Esc in the danmaku entry: close compose popover and hand
+                // focus back to the player, the draft stays.
                 let sender = self
                     .sender
                     .borrow()
                     .as_ref()
-                    .filter(|s| s.has_focus())
+                    .filter(|s| s.has_focus() || s.is_open())
                     .map(Rc::clone);
                 if let Some(sender) = sender {
                     sender.release_focus();
+                    sender.popdown();
                     return glib::Propagation::Stop;
                 }
             }
@@ -1806,11 +1780,6 @@ impl Controls {
                     .as_ref()
                     .map(|m| Rc::clone(&m.menu)),
             );
-            if !self.live
-                && let Some(sender) = self.sender.borrow().as_ref()
-            {
-                entries.push(MoreEntry::Style(Rc::downgrade(sender)));
-            }
         }
         push_choice(
             &mut entries,
@@ -1835,10 +1804,6 @@ impl Controls {
             .cloned();
         if let Some(more) = more {
             more.popdown();
-            return true;
-        }
-        if self.compose_popover.is_visible() {
-            self.compose_popover.popdown();
             return true;
         }
         false
@@ -1872,10 +1837,7 @@ impl Controls {
         }
         let sender = self.sender.borrow().clone();
         visible(&self.seek_row, two_row);
-        visible(
-            &self.seek_slot,
-            !two_row || sender.is_none() || tier == OsdWidthTier::Narrow,
-        );
+        visible(&self.seek_slot, true);
         if let Some(menu) = self.quality_menu.borrow().as_ref() {
             menu.set_collapsed(tier == OsdWidthTier::Narrow);
         }
@@ -1895,24 +1857,6 @@ impl Controls {
         if let Some(menu) = self.speed_menu.borrow().as_ref() {
             menu.menu.set_collapsed(tier.compact());
         }
-        if let Some(sender) = &sender {
-            let show_style = !self.live && !tier.compact();
-            if !show_style {
-                sender.popdown();
-            }
-            visible(&sender.style_button, show_style);
-            sender.set_compose(&self.compose_popover, tier == OsdWidthTier::Narrow);
-            sender.set_entry_layout(
-                self.fullscreen.get(),
-                two_row,
-                tier.compact(),
-                tier == OsdWidthTier::Narrow,
-            );
-        }
-        visible(
-            &self.compose_btn,
-            sender.is_some() && tier == OsdWidthTier::Narrow,
-        );
         if let Some(vol) = self.volume_menu.borrow().as_ref() {
             vol.set_layout(tier == OsdWidthTier::Narrow, self.fullscreen.get());
         }
@@ -2089,31 +2033,6 @@ impl Controls {
                 this.toggle_fullscreen();
             }
         });
-        let weak = Rc::downgrade(self);
-        self.compose_popover.connect_show(move |_| {
-            if let Some(this) = weak.upgrade()
-                && this.alive.get()
-            {
-                this.compose_btn.add_css_class("bilinux-osd-open");
-                this.hold_osd(true);
-                let sender = this.sender.borrow().clone();
-                if let Some(sender) = sender {
-                    sender.focus();
-                }
-            }
-        });
-        let weak = Rc::downgrade(self);
-        self.compose_popover.connect_closed(move |_| {
-            if let Some(this) = weak.upgrade() {
-                let sender = this.sender.borrow().clone();
-                if let Some(sender) = sender {
-                    sender.release_focus();
-                }
-                this.compose_btn.remove_css_class("bilinux-osd-open");
-                this.hold_osd(false);
-            }
-        });
-        self.compose_popover.connect_unmap(release_popover_focus);
         // Controllers and signal handlers live on widgets that Controls (or
         // the page holding it) also references. A strong `Rc<Self>` or a
         // strong overlay here would form a cycle that keeps the popped page
@@ -3137,10 +3056,12 @@ mod tests {
                     )
                 );
                 assert_eq!(menu.button.is_visible(), tier != OsdWidthTier::Narrow);
-                assert_eq!(
-                    controls.compose_btn.is_visible(),
-                    tier == OsdWidthTier::Narrow
+                let sender = controls.test_sender().expect("sender");
+                assert!(
+                    sender.button.is_visible(),
+                    "unified danmaku compose button stays visible in tier {tier:?}"
                 );
+                assert!(controls.seek_slot.is_visible());
                 assert_eq!(
                     controls
                         .volume_menu
@@ -3183,11 +3104,6 @@ mod tests {
                     "fit_btn stays off g_set"
                 );
                 assert!(controls.resize_idle.borrow().is_none());
-                if two_row && tier != OsdWidthTier::Narrow {
-                    let sender = controls.test_sender().expect("sender");
-                    assert!(sender.root.hexpands());
-                    assert!(sender.entry_wrap.width() <= 360, "stretch is capped");
-                }
             }
             // Pause and state setters occur only on a real change; top bar
             // never repeats "已暂停" and hides its status group when empty.
@@ -3229,14 +3145,7 @@ mod tests {
                     .width_request(),
                 92
             );
-            assert_eq!(
-                controls
-                    .test_sender()
-                    .expect("sender")
-                    .entry_wrap
-                    .height_request(),
-                40
-            );
+            assert!(controls.test_sender().expect("sender").button.is_visible());
             assert_eq!(
                 controls.fullscreen_btn.icon_name().as_deref(),
                 Some(crate::icons::FULLSCREEN_EXIT)
@@ -3278,14 +3187,6 @@ mod tests {
                     .iter()
                     .any(|e| matches!(e, MoreEntry::Fit(_))),
                 "Fit entry must appear in More while windowed"
-            );
-            assert_eq!(
-                controls
-                    .test_sender()
-                    .expect("sender")
-                    .entry_wrap
-                    .height_request(),
-                32
             );
             // Newly introduced signal/idle/menu owners must not retain Controls.
             let weak = Rc::downgrade(&controls);

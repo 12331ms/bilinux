@@ -2,7 +2,6 @@
 
 use crate::chapters_menu::{ChapterSlot, ChaptersMenu, clear_chapter_slots};
 use crate::controls::Controls;
-use crate::danmaku_send::DanmakuSender;
 use crate::quality_menu::{QualityMenu, option_row};
 use gtk4::{glib, prelude::*};
 use std::cell::RefCell;
@@ -10,7 +9,6 @@ use std::rc::{Rc, Weak};
 
 pub(crate) enum MoreEntry {
     Choice(Weak<QualityMenu>),
-    Style(Weak<DanmakuSender>),
     Fit(glib::WeakRef<gtk4::ToggleButton>),
     Chapters(Weak<ChaptersMenu>),
 }
@@ -20,7 +18,6 @@ pub(crate) struct MoreMenu {
     popover: gtk4::Popover,
     stack: gtk4::Stack,
     controls: Weak<Controls>,
-    borrowed_style: RefCell<Option<Weak<DanmakuSender>>>,
     chapter_slots: RefCell<Vec<ChapterSlot>>,
 }
 
@@ -97,7 +94,6 @@ impl MoreMenu {
             popover: popover.clone(),
             stack,
             controls: Rc::downgrade(controls),
-            borrowed_style: RefCell::new(None),
             chapter_slots: RefCell::new(Vec::new()),
         });
         let weak = Rc::downgrade(&this);
@@ -150,17 +146,6 @@ impl MoreMenu {
                     let Some(menu) = menu.upgrade() else { continue };
                     let s = menu.snapshot();
                     (s.title, s.value, s.sensitive, s.tooltip)
-                }
-                MoreEntry::Style(sender) => {
-                    let Some(sender) = sender.upgrade() else {
-                        continue;
-                    };
-                    (
-                        "弹幕样式".into(),
-                        sender.style_text(),
-                        sender.can_send(),
-                        None,
-                    )
                 }
                 MoreEntry::Chapters(menu) => {
                     let Some(menu) = menu.upgrade() else {
@@ -226,12 +211,6 @@ impl MoreMenu {
                 let Some(owner) = menu.upgrade() else { return };
                 owner.snapshot().title
             }
-            MoreEntry::Style(sender) => {
-                if sender.upgrade().is_none() {
-                    return;
-                }
-                "弹幕样式".into()
-            }
             MoreEntry::Chapters(menu) => {
                 if menu.upgrade().is_none() {
                     return;
@@ -274,14 +253,6 @@ impl MoreMenu {
                     page.append(&row);
                 }
             }
-            MoreEntry::Style(sender) => {
-                let Some(owner) = sender.upgrade() else {
-                    return;
-                };
-                self.popover.add_css_class("bilinux-dm-style-popover");
-                page.append(&owner.borrow_style_content());
-                *self.borrowed_style.borrow_mut() = Some(sender.clone());
-            }
             MoreEntry::Chapters(menu) => {
                 let Some(owner) = menu.upgrade() else {
                     return;
@@ -318,20 +289,11 @@ impl MoreMenu {
     }
 
     fn cleanup_detail(&self) {
-        self.restore_style();
-        if let Some(old) = self.stack.child_by_name("detail") {
-            self.stack.remove(&old);
-        }
-    }
-
-    fn restore_style(&self) {
-        self.popover.remove_css_class("bilinux-dm-style-popover");
         self.popover
             .remove_css_class("bilinux-osd-chapters-popover");
         clear_chapter_slots(&mut self.chapter_slots.borrow_mut());
-        let borrowed = self.borrowed_style.borrow_mut().take();
-        if let Some(sender) = borrowed.and_then(|s| s.upgrade()) {
-            sender.restore_style_content();
+        if let Some(old) = self.stack.child_by_name("detail") {
+            self.stack.remove(&old);
         }
     }
 
@@ -346,18 +308,6 @@ impl MoreMenu {
         self.cleanup_detail();
         self.button.set_popover(None::<&gtk4::Popover>);
         self.popover.set_child(None::<&gtk4::Widget>);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_open_style(self: &Rc<Self>, sender: &Rc<DanmakuSender>) {
-        self.button.popup();
-        self.open_page(&MoreEntry::Style(Rc::downgrade(sender)));
-        assert_eq!(
-            self.stack.transition_type(),
-            gtk4::StackTransitionType::SlideLeftRight
-        );
-        assert_eq!(self.stack.transition_duration(), 200);
-        assert_eq!(self.stack.visible_child_name().as_deref(), Some("detail"));
     }
 
     #[cfg(test)]

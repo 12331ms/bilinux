@@ -1,11 +1,12 @@
 //! Posting a danmaku from the OSD bar: the viewer's rights → limits
-//! (pure), the per-page cooldown and `rnd` counter, the bar's entry and
-//! style popover, and the send flow (post on tokio, then the local
-//! insert through [`DanmakuLayer::insert_own`]).
+//! (pure), the per-page cooldown and `rnd` counter, the unified compose
+//! button and popover (entry, send button, and VOD style controls), and the
+//! send flow (post on tokio, then the local insert through
+//! [`DanmakuLayer::insert_own`]).
 //!
-//! A live room ([`DanmakuSender::set_live_target`]) shares the entry and
-//! its focus handling but has no style popover, no cooldown and no local
-//! insert: the websocket echo is the feedback.
+//! A live room ([`DanmakuSender::set_live_target`]) shares the compose
+//! button, entry, and focus handling, but hides the style controls and has no
+//! cooldown or local insert: the websocket echo is the feedback.
 //!
 //! Nothing here runs while idle: no timer outside a cooldown, no redraw.
 //! The message text never reaches a log (only cid / room, mode, length,
@@ -24,6 +25,7 @@ use crate::danmaku_layer::DanmakuLayer;
 
 /// Placeholder when sending is possible.
 pub const PLACEHOLDER: &str = "发个弹幕见证当下";
+const COMPOSE_TOOLTIP: &str = "发弹幕（Enter）";
 const REASON_LOGGED_OUT: &str = "登录后发弹幕";
 const REASON_LEVEL0: &str = "答题转正后才能发弹幕";
 const REASON_BANNED: &str = "账号封禁中";
@@ -377,22 +379,17 @@ enum Target {
     Live { room_id: u64 },
 }
 
-/// The OSD bar's danmaku entry and style popover (VOD); the entry alone in
-/// a live room.
+/// The OSD bar's unified danmaku compose button and popover (entry, send
+/// button, and VOD style controls; live rooms hide the style controls).
 pub struct DanmakuSender {
-    /// `[样式][entry]`, appended to the bar by `Controls`.
-    pub root: gtk4::Box,
-    entry: gtk4::Entry,
-    pub(crate) entry_wrap: gtk4::Box,
-    entry_slot: gtk4::Overlay,
-    entry_max_width: Cell<i32>,
-    entry_position_handler: RefCell<Option<glib::SignalHandlerId>>,
-    count_label: gtk4::Label,
-    pub(crate) style_button: gtk4::MenuButton,
+    /// Unified compose `MenuButton`, appended to `g_dm` by `Controls`.
+    pub button: gtk4::MenuButton,
     popover: gtk4::Popover,
+    entry: gtk4::Entry,
+    entry_wrap: gtk4::Box,
+    count_label: gtk4::Label,
+    send_btn: gtk4::Button,
     style_content: gtk4::Box,
-    /// Compose is owned by Controls; a weak handle closes it on Esc/success.
-    compose: RefCell<Option<glib::WeakRef<gtk4::Popover>>>,
     mode_buttons: Vec<(DmMode, gtk4::ToggleButton)>,
     color_buttons: Vec<(u32, gtk4::ToggleButton)>,
     size_buttons: Vec<(u8, gtk4::ToggleButton)>,
@@ -422,9 +419,9 @@ pub struct DanmakuSender {
 }
 
 impl DanmakuSender {
-    /// `on_hold(true)` while the entry has focus or the style popover is
-    /// open (keeps the OSD shown); always balanced. `live`: a live room's
-    /// entry (the style button is never shown).
+    /// `on_hold(true)` while the compose popover is open or the entry has
+    /// focus (keeps the OSD shown); always balanced. `live`: a live room's
+    /// sender (style controls stay hidden).
     pub fn new(
         client: Client,
         layer: &Rc<DanmakuLayer>,
@@ -435,7 +432,6 @@ impl DanmakuSender {
         let entry = gtk4::Entry::builder()
             .placeholder_text(PLACEHOLDER)
             .width_chars(6)
-            .max_width_chars(28)
             .hexpand(true)
             .valign(gtk4::Align::Center)
             .has_frame(false)
@@ -454,46 +450,27 @@ impl DanmakuSender {
         let entry_wrap = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(6)
-            .height_request(32)
-            .width_request(220)
+            .hexpand(true)
+            .height_request(34)
             .css_classes(["bilinux-dm-entry-box"])
             .build();
         entry_wrap.append(&entry);
         entry_wrap.append(&count_label);
-        let entry_slot = gtk4::Overlay::new();
-        entry_slot.set_width_request(220);
-        entry_slot.set_height_request(32);
-        entry_slot.set_valign(gtk4::Align::Center);
-        entry_slot.set_child(Some(&gtk4::Box::new(gtk4::Orientation::Horizontal, 0)));
-        entry_slot.add_overlay(&entry_wrap);
-        let popover = gtk4::Popover::new();
-        popover.set_focusable(false);
-        popover.set_autohide(true);
-        popover.set_has_arrow(false);
-        popover.set_width_request(340);
-        popover.set_css_classes(&["bilinux-osd-popover", "bilinux-dm-style-popover"]);
-        popover.set_offset(0, -6);
-        let style_button = gtk4::MenuButton::builder()
-            .icon_name(crate::icons::TEXT_FORMAT)
-            .direction(gtk4::ArrowType::Up)
-            .width_request(32)
-            .height_request(32)
-            .css_classes(["bilinux-osd-icon"])
+
+        let send_btn = gtk4::Button::builder()
+            .label("发送")
+            .height_request(34)
+            .valign(gtk4::Align::Center)
             .focusable(false)
-            .has_frame(false)
-            .tooltip_text("弹幕样式")
-            .popover(&popover)
+            .can_focus(false)
+            .focus_on_click(false)
+            .sensitive(false)
+            .tooltip_text("发送（Enter）")
+            .css_classes(["bilinux-dm-send-btn"])
             .build();
-        // Same as the danmaku panel: the internal toggle must not take
-        // focus when the popover closes (space would reopen it).
-        let mut child = style_button.first_child();
-        while let Some(w) = child {
-            if !w.is::<gtk4::Popover>() {
-                w.set_focusable(false);
-                w.set_focus_on_click(false);
-            }
-            child = w.next_sibling();
-        }
+        let input_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        input_row.append(&entry_wrap);
+        input_row.append(&send_btn);
 
         let toggle = |label: &str| {
             let b = gtk4::ToggleButton::with_label(label);
@@ -538,8 +515,8 @@ impl DanmakuSender {
             }
         }
 
-        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        content.add_css_class("bilinux-dm-style-content");
+        let style_content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        style_content.add_css_class("bilinux-dm-style-content");
         let row = |title: &str, buttons: &[&gtk4::ToggleButton]| {
             let r = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
             r.set_height_request(36);
@@ -562,11 +539,11 @@ impl DanmakuSender {
             r.append(&segments);
             r
         };
-        content.append(&row(
+        style_content.append(&row(
             "模式",
             &mode_buttons.iter().map(|(_, b)| b).collect::<Vec<_>>(),
         ));
-        content.append(&row(
+        style_content.append(&row(
             "字号",
             &size_buttons.iter().map(|(_, b)| b).collect::<Vec<_>>(),
         ));
@@ -590,28 +567,54 @@ impl DanmakuSender {
             grid.attach(b, i % 7, i / 7, 1, 1);
         }
         color_row.append(&grid);
-        content.append(&color_row);
+        style_content.append(&color_row);
+
+        let style_sep = gtk4::Separator::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .css_classes(["bilinux-osd-hsep"])
+            .visible(!live)
+            .build();
+        // Live sends white scroll only: style controls stay hidden.
+        style_content.set_visible(!live);
+
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        content.append(&input_row);
+        content.append(&style_sep);
+        content.append(&style_content);
+
+        let popover = gtk4::Popover::new();
+        popover.set_focusable(false);
+        popover.set_autohide(true);
+        popover.set_has_arrow(false);
+        popover.set_width_request(if live { 320 } else { 340 });
+        popover.set_css_classes(&["bilinux-osd-popover", "bilinux-dm-compose-popover"]);
+        popover.set_offset(0, -6);
         popover.set_child(Some(&crate::controls::popover_focus_host(&content)));
         popover.connect_unmap(crate::controls::release_popover_focus);
 
-        let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-        root.append(&style_button);
-        root.append(&entry_slot);
-        // Live sends white scroll only: the style button stays hidden.
-        style_button.set_visible(!live);
+        let button = gtk4::MenuButton::builder()
+            .icon_name(crate::icons::SEND)
+            .direction(gtk4::ArrowType::Up)
+            .width_request(32)
+            .height_request(32)
+            .css_classes(["bilinux-osd-icon"])
+            .focusable(false)
+            .has_frame(false)
+            .tooltip_text(COMPOSE_TOOLTIP)
+            .popover(&popover)
+            .build();
+        // Gate only the internal toggle so the popover's entry can still take
+        // focus while closing the popover does not leave focus on the toggle.
+        crate::osd_more::gate_menu_button(&button);
 
         let this = Rc::new(Self {
-            root,
+            button,
+            popover,
             entry,
             entry_wrap,
-            entry_slot,
-            entry_max_width: Cell::new(220),
-            entry_position_handler: RefCell::new(None),
             count_label,
-            style_button,
-            popover,
-            style_content: content,
-            compose: RefCell::new(None),
+            send_btn,
+            style_content,
             mode_buttons,
             color_buttons,
             size_buttons,
@@ -639,27 +642,6 @@ impl DanmakuSender {
 
     /// Signal handlers live on our own widgets: capture weakly.
     fn bind(self: &Rc<Self>) {
-        // Pure allocation only: the field stretches in two-row layouts but never
-        // exceeds 360px. There is no setter, visibility change or reparent here.
-        let weak = Rc::downgrade(self);
-        let id = self
-            .entry_slot
-            .connect_get_child_position(move |slot, child| {
-                let this = weak.upgrade()?;
-                if child != this.entry_wrap.upcast_ref::<gtk4::Widget>()
-                    || slot.width() <= 0
-                    || slot.height() <= 0
-                {
-                    return None;
-                }
-                Some(gtk4::gdk::Rectangle::new(
-                    0,
-                    0,
-                    slot.width().min(this.entry_max_width.get()),
-                    slot.height(),
-                ))
-            });
-        *self.entry_position_handler.borrow_mut() = Some(id);
         let focus = gtk4::EventControllerFocus::new();
         {
             let this = Rc::downgrade(self);
@@ -696,18 +678,14 @@ impl DanmakuSender {
         {
             // Bubble, after the inner text (and its input method) had the
             // key: an Esc it leaves unhandled must not reach the navigation
-            // view (pop-on-escape) and leave the page; it only hands focus
-            // back to the player, the draft stays.
+            // view (pop-on-escape) and leave the page; it closes the compose
+            // popover and hands focus back to the player while keeping the draft.
             let keys = gtk4::EventControllerKey::new();
             let this = Rc::downgrade(self);
             keys.connect_key_pressed(move |_, key, _, _| match this.upgrade() {
                 Some(this) if key == gtk4::gdk::Key::Escape && this.has_focus() => {
-                    if this.is_open() {
-                        this.popdown();
-                    } else {
-                        this.release_focus();
-                        this.close_compose();
-                    }
+                    this.release_focus();
+                    this.popdown();
                     glib::Propagation::Stop
                 }
                 _ => glib::Propagation::Proceed,
@@ -731,8 +709,8 @@ impl DanmakuSender {
             self.entry.add_controller(click);
         }
         {
-            // Keep the full padded box (32px windowed / 40px fullscreen) clickable
-            // even though the inner entry is vertically centered.
+            // Keep the full padded box clickable even though the inner entry
+            // is vertically centered.
             let box_click = gtk4::GestureClick::new();
             box_click.set_button(gtk4::gdk::BUTTON_PRIMARY);
             let this = Rc::downgrade(self);
@@ -746,7 +724,7 @@ impl DanmakuSender {
             self.entry_wrap.add_controller(box_click);
         }
         {
-            // The cooldown tick skips updates while the OSD is hidden.
+            // The cooldown tick skips updates while the popover is hidden.
             let this = Rc::downgrade(self);
             self.entry.connect_map(move |_| {
                 if let Some(this) = this.upgrade() {
@@ -765,10 +743,21 @@ impl DanmakuSender {
         }
         {
             let this = Rc::downgrade(self);
+            self.send_btn.connect_clicked(move |_| {
+                if let Some(this) = this.upgrade() {
+                    this.send();
+                }
+            });
+        }
+        {
+            let this = Rc::downgrade(self);
             self.popover.connect_show(move |_| {
                 if let Some(this) = this.upgrade() {
-                    this.style_button.add_css_class("bilinux-osd-open");
+                    this.button.add_css_class("bilinux-osd-open");
                     (this.on_hold)(true);
+                    this.sync_placeholder();
+                    this.sync_entry_state();
+                    this.focus();
                 }
             });
         }
@@ -776,7 +765,8 @@ impl DanmakuSender {
             let this = Rc::downgrade(self);
             self.popover.connect_closed(move |_| {
                 if let Some(this) = this.upgrade() {
-                    this.style_button.remove_css_class("bilinux-osd-open");
+                    this.release_focus();
+                    this.button.remove_css_class("bilinux-osd-open");
                     (this.on_hold)(false);
                 }
             });
@@ -951,6 +941,11 @@ impl DanmakuSender {
         self.pending_rights.get()
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_entry(&self) -> gtk4::Entry {
+        self.entry.clone()
+    }
+
     fn logged_in(&self) -> bool {
         self.client.has_cookie("bili_jct") && self.client.has_cookie("SESSDATA")
     }
@@ -993,7 +988,7 @@ impl DanmakuSender {
             self.allow_focus(false);
         }
         self.entry.set_sensitive(limits.can_send());
-        self.style_button.set_sensitive(limits.can_send());
+        self.style_content.set_sensitive(limits.can_send());
         let top_bottom_tip = (!limits.top_bottom).then_some("当前等级不能发顶部 / 底部弹幕");
         for (mode, b) in &self.mode_buttons {
             let allowed = *mode == DmMode::Scroll || limits.top_bottom;
@@ -1009,6 +1004,7 @@ impl DanmakuSender {
                 b.set_tooltip_text(Some("当前等级不能发彩色弹幕"));
             }
         }
+        self.sync_button_tooltip();
         self.sync_style();
         self.sync_placeholder();
         self.sync_entry_state();
@@ -1072,6 +1068,7 @@ impl DanmakuSender {
             self.allow_focus(false);
         }
         self.entry.set_sensitive(limits.can_send());
+        self.sync_button_tooltip();
         self.sync_placeholder();
         self.sync_entry_state();
     }
@@ -1092,6 +1089,13 @@ impl DanmakuSender {
         self.syncing.set(false);
     }
 
+    fn sync_button_tooltip(&self) {
+        let tip = self.limits.get().blocked.unwrap_or(COMPOSE_TOOLTIP);
+        if self.button.tooltip_text().as_deref() != Some(tip) {
+            self.button.set_tooltip_text(Some(tip));
+        }
+    }
+
     fn sync_placeholder(&self) {
         let left = self.cooldown.get().remaining_secs(Instant::now());
         let text = placeholder(&self.limits.get(), left);
@@ -1100,8 +1104,19 @@ impl DanmakuSender {
         }
     }
 
-    /// Focus the entry (Enter on the player). `false` when it cannot take
-    /// focus (sending blocked).
+    /// Open the unified compose popover and focus the entry (Enter on the
+    /// player). Returns `false` when sending is blocked (caller still shows
+    /// the OSD without popping open the popover).
+    pub fn open_compose(&self) -> bool {
+        if !self.can_send() {
+            return false;
+        }
+        self.button.popup();
+        self.focus()
+    }
+
+    /// Focus the entry inside the compose popover. `false` when it cannot
+    /// take focus (sending blocked).
     pub fn focus(&self) -> bool {
         if !self.entry.is_sensitive() {
             return false;
@@ -1146,18 +1161,19 @@ impl DanmakuSender {
     fn sync_entry_state(&self) {
         let focused = self.has_focus();
         let sending = self.sending.get();
+        let can_send = self.limits.get().can_send();
         set_class(&self.entry_wrap, "bilinux-dm-focused", focused && !sending);
         set_class(&self.entry_wrap, "bilinux-dm-sending", sending);
-        set_class(
-            &self.entry_wrap,
-            "bilinux-dm-disabled",
-            !self.limits.get().can_send(),
-        );
-        let want_cursor = (self.limits.get().can_send() && !sending).then_some("text");
+        set_class(&self.entry_wrap, "bilinux-dm-disabled", !can_send);
+        let want_cursor = (can_send && !sending).then_some("text");
         if self.entry_wrap.cursor().and_then(|c| c.name()).as_deref() != want_cursor {
             self.entry_wrap.set_cursor_from_name(want_cursor);
         }
         let text = self.entry.text();
+        let ready = can_send && !sending && message(text.as_str()).is_some();
+        if self.send_btn.is_sensitive() != ready {
+            self.send_btn.set_sensitive(ready);
+        }
         let show = focused && !text.is_empty();
         if show {
             let value = format!("{}/{}", text.chars().count(), self.limits.get().max_chars);
@@ -1168,123 +1184,6 @@ impl DanmakuSender {
         if self.count_label.get_visible() != show {
             self.count_label.set_visible(show);
         }
-    }
-
-    pub(crate) fn set_compose(&self, popover: &gtk4::Popover, narrow: bool) {
-        let in_compose = self.compose.borrow().is_some();
-        if in_compose == narrow {
-            return;
-        }
-        self.release_focus();
-        if narrow {
-            self.entry_slot.remove_overlay(&self.entry_wrap);
-            popover.set_child(Some(&crate::controls::popover_focus_host(&self.entry_wrap)));
-            *self.compose.borrow_mut() = Some(popover.downgrade());
-        } else {
-            popover.popdown();
-            if let Some(host) = self.entry_wrap.parent().and_downcast::<gtk4::Stack>() {
-                host.remove(&self.entry_wrap);
-            }
-            popover.set_child(None::<&gtk4::Widget>);
-            self.entry_slot.add_overlay(&self.entry_wrap);
-            self.compose.borrow_mut().take();
-        }
-    }
-
-    pub(crate) fn close_compose(&self) {
-        let popover = self.compose.borrow().as_ref().and_then(|p| p.upgrade());
-        if let Some(popover) = popover {
-            popover.popdown();
-        }
-    }
-
-    pub(crate) fn set_entry_layout(
-        &self,
-        fullscreen: bool,
-        two_row: bool,
-        compact: bool,
-        narrow: bool,
-    ) {
-        let expand = two_row && !narrow;
-        let width = if expand {
-            120
-        } else if fullscreen && !narrow {
-            280
-        } else if compact && !narrow {
-            160
-        } else {
-            220
-        };
-        self.entry_max_width.set(if expand { 360 } else { width });
-        let height = if fullscreen && !narrow { 40 } else { 32 };
-        if self.entry_wrap.height_request() != height {
-            self.entry_wrap.set_height_request(height);
-        }
-        if self.entry_slot.height_request() != height {
-            self.entry_slot.set_height_request(height);
-        }
-        if self.entry_wrap.width_request() != width {
-            self.entry_wrap.set_width_request(width);
-        }
-        if self.entry_slot.width_request() != width {
-            self.entry_slot.set_width_request(width);
-        }
-        if self.entry_slot.get_visible() == narrow {
-            self.entry_slot.set_visible(!narrow);
-        }
-        if self.root.get_visible() == narrow {
-            self.root.set_visible(!narrow);
-        }
-        if self.entry_slot.hexpands() != expand {
-            self.entry_slot.set_hexpand(expand);
-        }
-        if self.root.hexpands() != expand {
-            self.root.set_hexpand(expand);
-        }
-    }
-
-    pub(crate) fn borrow_style_content(&self) -> gtk4::Box {
-        self.popdown();
-        if let Some(host) = self.style_content.parent().and_downcast::<gtk4::Stack>() {
-            host.remove(&self.style_content);
-        }
-        self.popover.set_child(None::<&gtk4::Widget>);
-        self.style_content.clone()
-    }
-
-    pub(crate) fn restore_style_content(&self) {
-        if self
-            .popover
-            .child()
-            .and_downcast::<gtk4::Stack>()
-            .is_some_and(|host| self.style_content.parent().as_ref() == Some(host.upcast_ref()))
-        {
-            return;
-        }
-        if let Some(parent) = self.style_content.parent().and_downcast::<gtk4::Box>() {
-            parent.remove(&self.style_content);
-        } else if let Some(parent) = self.style_content.parent().and_downcast::<gtk4::Stack>() {
-            parent.remove(&self.style_content);
-        }
-        self.popover
-            .set_child(Some(&crate::controls::popover_focus_host(
-                &self.style_content,
-            )));
-    }
-
-    pub(crate) fn style_text(&self) -> String {
-        let style = self.style.get();
-        let mode = match style.mode {
-            DmMode::Scroll => "滚动",
-            DmMode::Top => "顶部",
-            DmMode::Bottom => "底部",
-        };
-        let size = if style.size == SIZE_SMALL {
-            "小"
-        } else {
-            "标准"
-        };
-        format!("{mode} · {size}")
     }
 
     pub fn is_open(&self) -> bool {
@@ -1406,7 +1305,7 @@ impl DanmakuSender {
                     });
                     this.entry.set_text("");
                     this.release_focus();
-                    this.close_compose();
+                    this.popdown();
                     this.start_cooldown(limits.cooldown);
                     if shown_on == Some(false) {
                         (this.toast)("已发送（弹幕已关闭）");
@@ -1471,7 +1370,7 @@ impl DanmakuSender {
                     );
                     this.entry.set_text("");
                     this.release_focus();
-                    this.close_compose();
+                    this.popdown();
                     let shown = this.layer.upgrade().map(|layer| layer.is_enabled());
                     if shown == Some(false) {
                         (this.toast)("已发送（弹幕已关闭）");
@@ -1541,17 +1440,13 @@ impl DanmakuSender {
     /// is dropped with the controls.
     pub fn teardown(&self) {
         self.alive.set(false);
-        if let Some(id) = self.entry_position_handler.borrow_mut().take() {
-            self.entry_slot.disconnect(id);
-        }
         if let Some(id) = self.cooldown_id.borrow_mut().take() {
             id.remove();
         }
         self.popdown();
-        self.close_compose();
         self.release_focus();
-        self.restore_style_content();
-        self.compose.borrow_mut().take();
+        self.button.set_popover(None::<&gtk4::Popover>);
+        self.popover.set_child(None::<&gtk4::Widget>);
     }
 }
 
@@ -1596,31 +1491,73 @@ mod tests {
             let sender = controls.test_sender().expect("sender");
             sender.set_target(1, 1, RightsSource::LoggedOut);
             assert!(!sender.entry.is_sensitive());
+            assert!(!sender.style_content.is_sensitive());
+            assert!(!sender.send_btn.is_sensitive());
             assert!(sender.entry_wrap.has_css_class("bilinux-dm-disabled"));
+            assert_eq!(
+                sender.button.tooltip_text().as_deref(),
+                Some(REASON_LOGGED_OUT)
+            );
             assert_eq!(
                 sender.entry.placeholder_text().as_deref(),
                 Some(REASON_LOGGED_OUT)
             );
-            // In-memory rights only. No credentials and no post are needed for UI states.
-            sender.limits.set(limits(true, None));
-            sender.entry.set_sensitive(true);
-            sender.style_button.set_sensitive(true);
-            sender.entry.set_max_length(100);
-            sender.sync_entry_state();
-            assert_eq!(sender.entry_wrap.height_request(), 32);
-            assert_eq!(sender.entry.valign(), gtk4::Align::Center);
-            assert!(!sender.count_label.is_visible());
-            assert!(!sender.entry_wrap.has_css_class("bilinux-dm-focused"));
             window.present();
             pump();
+            // Blocked Enter shows the OSD without opening the compose popover.
             assert_eq!(
                 controls.on_key(gtk4::gdk::Key::Return, gtk4::gdk::ModifierType::empty()),
                 glib::Propagation::Stop
             );
             pump();
+            assert!(!sender.is_open());
+            assert!(!sender.has_focus());
+
+            // In-memory rights only. No credentials and no post are needed for UI states.
+            sender.limits.set(limits(true, None));
+            sender.entry.set_sensitive(true);
+            sender.style_content.set_sensitive(true);
+            sender.entry.set_max_length(100);
+            sender.sync_button_tooltip();
+            sender.sync_placeholder();
+            sender.sync_entry_state();
+            assert_eq!(
+                sender.button.tooltip_text().as_deref(),
+                Some(COMPOSE_TOOLTIP)
+            );
+            assert_eq!(
+                sender.button.icon_name().as_deref(),
+                Some(crate::icons::SEND)
+            );
+            assert_eq!(sender.button.direction(), gtk4::ArrowType::Up);
+            assert_eq!(sender.popover.width_request(), 340);
+            assert!(
+                sender
+                    .style_content
+                    .prev_sibling()
+                    .expect("style sep")
+                    .get_visible()
+            );
+            assert!(sender.style_content.get_visible());
+            assert_eq!(sender.entry_wrap.height_request(), 34);
+            assert_eq!(sender.entry.valign(), gtk4::Align::Center);
+            assert!(!sender.count_label.is_visible());
+            assert!(!sender.send_btn.is_sensitive());
+            assert!(!sender.entry_wrap.has_css_class("bilinux-dm-focused"));
+
+            // Enter opens the unified compose+style popover and focuses the entry.
+            assert_eq!(
+                controls.on_key(gtk4::gdk::Key::Return, gtk4::gdk::ModifierType::empty()),
+                glib::Propagation::Stop
+            );
+            pump();
+            assert!(sender.is_open());
+            assert!(sender.entry_wrap.is_ancestor(&sender.popover));
+            assert!(sender.style_content.is_ancestor(&sender.popover));
             sender.entry.set_text("测试🙂");
             pump();
             assert!(sender.has_focus());
+            assert!(sender.send_btn.is_sensitive());
             let wrap_h = sender.entry_wrap.height();
             assert!(wrap_h > 0);
             let bounds = sender
@@ -1634,62 +1571,65 @@ mod tests {
             assert!(sender.entry_wrap.has_css_class("bilinux-dm-focused"));
             assert_eq!(sender.count_label.label().as_str(), "3/100");
             assert!(sender.count_label.is_visible());
+            // Picking a style option inside the popover keeps focus in the entry.
+            sender.color_buttons[1].1.set_active(true);
+            pump();
+            assert_eq!(sender.style.get().color, PRESET_COLORS[1]);
+            assert!(sender.has_focus());
+
             sender.sending.set(true);
             sender.entry.set_editable(false);
             sender.sync_entry_state();
             assert!(sender.entry_wrap.has_css_class("bilinux-dm-sending"));
             assert!(!sender.entry_wrap.has_css_class("bilinux-dm-focused"));
             assert!(!sender.entry.is_editable());
+            assert!(!sender.send_btn.is_sensitive());
             sender.sending.set(false);
             sender.entry.set_editable(true);
             sender.sync_entry_state();
+            assert!(sender.send_btn.is_sensitive());
+
             sender.start_cooldown(Duration::from_secs(2));
             assert_eq!(
                 sender.entry.placeholder_text().as_deref(),
                 Some("2 秒后可以再发")
             );
             assert!(sender.entry.is_editable());
-            sender.release_focus();
-            pump();
-            assert!(!sender.count_label.is_visible());
-            assert!(!sender.entry.can_focus());
-            window.set_default_size(500, 420);
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while sender.compose.borrow().is_none() && Instant::now() < deadline {
-                pump();
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert!(sender.compose.borrow().is_some(), "narrow reuses the entry");
-            assert!(
-                !sender.root.is_visible() && !sender.entry_slot.is_visible(),
-                "narrow hides the empty bar slot"
-            );
-            assert_eq!(
-                sender.entry.text().as_str(),
-                "测试🙂",
-                "reparent preserves draft"
-            );
-            controls.on_key(gtk4::gdk::Key::Return, gtk4::gdk::ModifierType::empty());
-            pump();
-            assert!(sender.has_focus());
-            let compose = sender
-                .compose
-                .borrow()
-                .as_ref()
-                .and_then(|p| p.upgrade())
-                .expect("compose");
-            assert!(compose.is_visible());
-            assert!(sender.entry_wrap.is_ancestor(&compose));
+
+            // Escape closes the compose popover, releases focus, and preserves draft.
             assert_eq!(
                 controls.on_key(gtk4::gdk::Key::Escape, gtk4::gdk::ModifierType::empty()),
                 glib::Propagation::Stop
             );
             pump();
-            assert!(!compose.is_visible());
+            assert!(!sender.is_open());
+            assert!(!sender.has_focus());
+            assert!(!sender.count_label.is_visible());
+            assert!(!sender.entry.can_focus());
+            assert_eq!(sender.entry.text().as_str(), "测试🙂");
+
+            // Narrow tier keeps the exact same unified button, popover, style controls, and draft.
+            window.set_default_size(500, 420);
+            pump();
+            assert!(sender.button.get_visible());
+            assert_eq!(sender.entry.text().as_str(), "测试🙂");
+            assert_eq!(
+                controls.on_key(gtk4::gdk::Key::Return, gtk4::gdk::ModifierType::empty()),
+                glib::Propagation::Stop
+            );
+            pump();
+            assert!(sender.is_open());
+            assert!(sender.has_focus());
+            assert!(sender.style_content.get_visible());
+            assert_eq!(
+                controls.on_key(gtk4::gdk::Key::Escape, gtk4::gdk::ModifierType::empty()),
+                glib::Propagation::Stop
+            );
+            pump();
+            assert!(!sender.is_open());
             assert!(!sender.has_focus());
             assert_eq!(sender.entry.text().as_str(), "测试🙂");
-            assert_eq!(sender.popover.width_request(), 340);
-            assert_eq!(sender.style_button.direction(), gtk4::ArrowType::Up);
+
             assert_eq!(sender.color_buttons.len(), 14);
             for (_, button) in &sender.color_buttons {
                 assert_eq!(button.width_request(), 24);
@@ -1734,30 +1674,15 @@ mod tests {
                     );
                 }
             }
-            // The style stack temporarily borrows the exact same content, then returns it.
-            sender.limits.set(limits(true, None));
-            let more = controls.test_more();
-            more.test_open_style(&sender);
-            pump();
-            assert!(sender.popover.child().is_none());
-            assert!(sender.style_content.parent().is_some());
-            more.popdown();
-            pump();
-            assert!(more.test_is_main());
-            assert!(sender.style_content.is_ancestor(&sender.popover));
             let weak = Rc::downgrade(&sender);
             controls.teardown();
             assert!(sender.cooldown_id.borrow().is_none());
             drop(sender);
-            drop(more);
             drop(controls);
             layer.teardown();
             window.destroy();
             pump();
-            assert!(
-                weak.upgrade().is_none(),
-                "compose and style callbacks are weak"
-            );
+            assert!(weak.upgrade().is_none(), "compose callbacks are weak");
 
             let (controls, window, layer) = crate::controls::osd_test_controls(true);
             controls.set_danmaku(layer.clone());
@@ -1767,16 +1692,29 @@ mod tests {
             );
             controls.set_live_danmaku_target(1);
             let sender = controls.test_sender().expect("live sender");
-            assert!(!sender.style_button.get_visible());
+            assert!(sender.button.get_visible());
+            assert!(
+                !sender
+                    .style_content
+                    .prev_sibling()
+                    .expect("style sep")
+                    .get_visible()
+            );
+            assert!(!sender.style_content.get_visible());
+            assert_eq!(sender.popover.width_request(), 320);
             assert_eq!(sender.entry.max_length(), 20);
             sender.limits.set(live_limits(true, Some(20)));
             sender.entry.set_sensitive(true);
+            sender.sync_button_tooltip();
+            sender.sync_entry_state();
             window.present();
             pump();
             controls.on_key(gtk4::gdk::Key::Return, gtk4::gdk::ModifierType::empty());
             pump();
+            assert!(sender.is_open());
             sender.entry.set_text("直播测试");
             pump();
+            assert!(sender.send_btn.is_sensitive());
             assert_eq!(sender.count_label.label().as_str(), "4/20");
             assert!(sender.cooldown_id.borrow().is_none());
             controls.teardown();

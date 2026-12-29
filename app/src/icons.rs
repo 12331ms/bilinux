@@ -37,7 +37,7 @@ pub const WATCH_LATER: &str = "bilinux-watch-later-symbolic";
 pub const VOLUME_UP: &str = "bilinux-volume-up-symbolic";
 pub const VOLUME_OFF: &str = "bilinux-volume-off-symbolic";
 pub const LOCK: &str = "bilinux-lock-symbolic";
-pub const CHAT_ADD: &str = "bilinux-chat-add-symbolic";
+pub const SEND: &str = "bilinux-send-symbolic";
 pub const INFO: &str = "bilinux-info-symbolic";
 pub const KEY: &str = "bilinux-key-symbolic";
 pub const WARNING: &str = "bilinux-warning-symbolic";
@@ -48,7 +48,6 @@ pub const COPY: &str = "bilinux-copy-symbolic";
 pub const SYNC: &str = "bilinux-sync-symbolic";
 pub const MOOD: &str = "bilinux-mood-symbolic";
 pub const MY_LOCATION: &str = "bilinux-my-location-symbolic";
-pub const TEXT_FORMAT: &str = "bilinux-text-format-symbolic";
 pub const ARROW_DOWN: &str = "bilinux-arrow-down-symbolic";
 pub const CHEVRON_RIGHT: &str = "bilinux-chevron-right-symbolic";
 pub const CHEVRON_LEFT: &str = "bilinux-chevron-left-symbolic";
@@ -119,7 +118,7 @@ pub const ALL: &[&str] = &[
     VOLUME_UP,
     VOLUME_OFF,
     LOCK,
-    CHAT_ADD,
+    SEND,
     INFO,
     KEY,
     WARNING,
@@ -130,7 +129,6 @@ pub const ALL: &[&str] = &[
     SYNC,
     MOOD,
     MY_LOCATION,
-    TEXT_FORMAT,
     ARROW_DOWN,
     CHEVRON_RIGHT,
     CHEVRON_LEFT,
@@ -217,7 +215,7 @@ mod tests {
 
     #[test]
     fn all_icons_have_bilinux_symbolic_naming() {
-        assert_eq!(ALL.len(), 77, "expected 77 bundled icons");
+        assert_eq!(ALL.len(), 76, "expected 76 bundled icons");
         let mut seen = HashSet::new();
         for &name in ALL {
             assert!(

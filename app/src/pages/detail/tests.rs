@@ -1955,10 +1955,7 @@ fn pgc_interactions_danmaku_comments_share_and_up_info_widget_checks() {
     assert_eq!(sender.test_target_vod(), Some((4001, 5001)));
 
     // Post PGC danmaku via actual entry widget.
-    let dm_entry = widgets(&sender.root.clone().upcast())
-        .into_iter()
-        .find_map(|w| w.downcast::<gtk4::Entry>().ok())
-        .expect("sender entry");
+    let dm_entry = sender.test_entry();
     dm_entry.set_text("hello pgc danmaku");
     dm_entry.emit_activate();
     pump(|| server.post_bodies("/x/v2/dm/post").len() == 1);

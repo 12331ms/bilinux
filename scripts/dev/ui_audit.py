@@ -86,7 +86,6 @@ DOCUMENTED_COLOR_EXCEPTIONS: dict[str, set[str]] = {
 
 # Intentional marker CSS classes with no CSS styling rules of their own.
 MARKER_CLASSES: set[str] = {
-    "bilinux-dm-compose-popover",
     "bilinux-dm-header",
     "bilinux-in-tabs",
     "bilinux-msg-login-btn",
