@@ -279,6 +279,25 @@ impl HistorySectionModel {
         }
     }
 
+    pub fn insert_at(&self, position: u32, item: HistoryObject) {
+        let mut entries = self.imp().entries.borrow_mut();
+        let position = position.min(entries.len() as u32);
+        let bucket = self.imp().snapshot.get().bucket(item.item().view_at);
+        entries.insert(position as usize, (item, bucket));
+        let (mut start, mut end) = section_bounds(&entries, position);
+        if position > 0
+            && (position as usize + 1) < entries.len()
+            && entries[position as usize - 1].1 == entries[position as usize + 1].1
+            && entries[position as usize - 1].1 != bucket
+        {
+            start = section_bounds(&entries, position - 1).0;
+            end = section_bounds(&entries, position + 1).1;
+        }
+        drop(entries);
+        self.items_changed(position, 0, 1);
+        self.sections_changed(start, end - start);
+    }
+
     pub fn remove_at(&self, position: u32) -> bool {
         let mut entries = self.imp().entries.borrow_mut();
         let Ok(index) = usize::try_from(position) else {
@@ -472,6 +491,43 @@ pub(crate) mod section_tests {
         model.remove_all();
         assert_eq!(model.n_items(), 0);
         assert_eq!(model.section(0), (0, u32::MAX));
+
+        insertions_update_items_and_sections_at_every_boundary();
+    }
+
+    fn insertions_update_items_and_sections_at_every_boundary() {
+        let now = glib::DateTime::now_local().unwrap().to_unix();
+        let earlier = now - 5 * 86_400;
+        let model = HistorySectionModel::new();
+        let items: Rc<RefCell<Vec<(u32, u32, u32)>>> = Rc::default();
+        let sections: Rc<RefCell<Vec<(u32, u32)>>> = Rc::default();
+        let sink = Rc::clone(&items);
+        model.connect_items_changed(move |_, pos, removed, added| {
+            sink.borrow_mut().push((pos, removed, added))
+        });
+        let sink = Rc::clone(&sections);
+        model.connect_sections_changed(move |_, pos, count| sink.borrow_mut().push((pos, count)));
+        for (pos, timestamp, expected) in [
+            (0, now, (0, 1)),
+            (0, now, (0, 2)),
+            (2, now, (0, 3)),
+            (1, earlier, (0, 4)),
+        ] {
+            model.insert_at(pos, item(timestamp));
+            assert_eq!(items.borrow().last(), Some(&(pos, 0, 1)));
+            assert_eq!(sections.borrow().last(), Some(&expected));
+        }
+        assert_eq!(model.section(0), (0, 1));
+        assert_eq!(model.section(1), (1, 2));
+        assert_eq!(model.section(2), (2, 4));
+        model.remove_at(1);
+        assert_eq!(model.section(0), (0, 3));
+        model.insert_at(1, item(now));
+        assert_eq!(sections.borrow().last(), Some(&(0, 4)));
+        assert_eq!(model.section(2), (0, 4));
+        model.insert_at(u32::MAX, item(earlier));
+        assert_eq!(items.borrow().last(), Some(&(4, 0, 1)));
+        assert_eq!(sections.borrow().last(), Some(&(4, 1)));
     }
 
     #[test]

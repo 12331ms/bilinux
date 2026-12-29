@@ -71,6 +71,7 @@ mod imp {
         /// Width / height ratio when `fixed` and `fixed_height` are `None`
         /// (defaults to 16:9; PGC posters set 3:4).
         pub(super) aspect_ratio: Cell<f64>,
+        pub(super) height_bounds: Cell<Option<(i32, i32)>>,
     }
 
     #[glib::object_subclass]
@@ -92,6 +93,7 @@ mod imp {
                 fixed: Cell::new(None),
                 fixed_height: Cell::new(None),
                 aspect_ratio: Cell::new(COVER_RATIO),
+                height_bounds: Cell::new(None),
             }
         }
     }
@@ -129,7 +131,14 @@ mod imp {
                 };
             }
             if orientation == gtk4::Orientation::Vertical {
-                if for_size > 0 {
+                if let Some((min, max)) = self.height_bounds.get() {
+                    let nat = if for_size > 0 {
+                        ((for_size as f64 / self.aspect_ratio.get()).ceil() as i32).clamp(min, max)
+                    } else {
+                        max
+                    };
+                    (min, nat, -1, -1)
+                } else if for_size > 0 {
                     let h = (for_size as f64 / self.aspect_ratio.get()).ceil() as i32;
                     (h, h, -1, -1)
                 } else {
@@ -193,6 +202,9 @@ mod imp {
                 snapshot.scale(zoom, zoom);
                 snapshot.translate(&graphene::Point::new(-w / 2.0, -h / 2.0));
             }
+            // Keep the source texture until the renderer applies the surface
+            // scale. A TextureScaleNode can resample at logical size first,
+            // even with Linear, losing detail on fractional-scale displays.
             snapshot.append_texture(&texture, &graphene::Rect::new(x, y, dw, dh));
             if zoomed {
                 snapshot.restore();
@@ -248,6 +260,7 @@ impl CoverPicture {
     /// size" warning in rows that hold the picture at a fixed size.
     pub fn set_fixed_size(&self, width: i32, height: i32) {
         let size = Some((width.max(1), height.max(1)));
+        self.imp().height_bounds.set(None);
         self.imp().fixed_height.set(None);
         if self.imp().fixed.replace(size) != size {
             self.queue_resize();
@@ -259,6 +272,7 @@ impl CoverPicture {
     /// [`Self::set_fixed_size`].
     pub fn set_fixed_height(&self, height: i32) {
         let h = Some(height.max(1));
+        self.imp().height_bounds.set(None);
         self.imp().fixed.set(None);
         if self.imp().fixed_height.replace(h) != h {
             self.queue_resize();
@@ -268,8 +282,20 @@ impl CoverPicture {
     /// Restore aspect-ratio height-for-width sizing (undoes
     /// [`Self::set_fixed_size`] and [`Self::set_fixed_height`]).
     pub fn clear_fixed_size(&self) {
-        let changed = self.imp().fixed.replace(None).is_some()
+        let changed = self.imp().height_bounds.replace(None).is_some()
+            | self.imp().fixed.replace(None).is_some()
             | self.imp().fixed_height.replace(None).is_some();
+        if changed {
+            self.queue_resize();
+        }
+    }
+
+    pub fn set_height_bounds(&self, min: i32, max: i32) {
+        let min = min.max(1);
+        let bounds = Some((min, max.max(min)));
+        let changed = self.imp().fixed.replace(None).is_some()
+            | self.imp().fixed_height.replace(None).is_some()
+            | (self.imp().height_bounds.replace(bounds) != bounds);
         if changed {
             self.queue_resize();
         }
@@ -366,5 +392,54 @@ impl CoverPicture {
 impl Default for CoverPicture {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a GSK renderer under Xvfb"]
+    fn fractional_scale_preserves_physical_detail() {
+        adw::init().expect("display");
+        let window = gtk4::Window::new();
+        gtk4::prelude::WidgetExt::realize(&window);
+        let renderer = window.renderer().expect("renderer");
+        // One-pixel stripes at the physical size expose any intermediate
+        // resampling into the smaller logical allocation.
+        let mut pixels = Vec::new();
+        for _ in 0..162 {
+            for _ in 0..144 {
+                pixels.extend_from_slice(&[0, 0, 0, 255, 255, 255, 255, 255]);
+            }
+        }
+        let texture = gdk::MemoryTexture::new(
+            288,
+            162,
+            gdk::MemoryFormat::R8g8b8a8,
+            &glib::Bytes::from_owned(pixels),
+            288 * 4,
+        )
+        .upcast();
+        let cover = CoverPicture::new();
+        cover.set_fixed_size(192, 108);
+        cover.allocate(192, 108, -1, None);
+        cover.set_texture(Some(&texture));
+        let snapshot = gtk4::Snapshot::new();
+        snapshot.scale(1.5, 1.5);
+        cover.imp().snapshot(&snapshot);
+        let result = renderer.render_texture(snapshot.to_node().expect("cover"), None);
+        assert_eq!((result.width(), result.height()), (288, 162));
+        let mut out = vec![0; 288 * 162 * 4];
+        result.download(&mut out, 288 * 4);
+        for x in 16..272 {
+            let value = out[(81 * 288 + x) * 4];
+            assert!(
+                if x % 2 == 0 { value < 16 } else { value > 239 },
+                "stripe {x}: {value}"
+            );
+        }
+        window.destroy();
     }
 }

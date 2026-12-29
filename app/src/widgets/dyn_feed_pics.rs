@@ -29,11 +29,6 @@ use crate::widgets::gif_player::GifPlayer;
 /// Outer corner radius of the grid.
 const RADIUS: f32 = 10.0;
 const CELL_RADIUS: f32 = 4.0;
-/// Single-picture request widths round up to this step (device px).
-const SINGLE_STEP: u32 = 120;
-/// Grid-cell request sizes: step and cap (device px).
-const CELL_STEP: u32 = 60;
-const CELL_MAX: u32 = 480;
 /// 「长图」badge inset from the cell's bottom-right corner.
 const BADGE_INSET: i32 = 8;
 /// Placeholder background of a cell without a texture (see `theme.rs`).
@@ -42,21 +37,32 @@ pub const PIC_CLASS: &str = "bilinux-dyn-pic";
 /// Request URL for one cell of `count` pictures, `cell_w` × `cell_h`
 /// logical px at `scale`. `.gif` pictures always request the bare original
 /// image so animation frames are preserved. A static single picture keeps its
-/// aspect ratio (`@{w}w`, never above the original width) so a long image can
-/// be cropped from the top client-side; static grid cells are square CDN crops.
+/// aspect ratio (`@{w}w`, supersampled into warm buckets and falling back to
+/// the bare original when already small enough to avoid Q72 re-encoding);
+/// static grid cells use warm square CDN crops.
 fn cell_url(pic: &DynPic, count: usize, cell_w: i32, scale: f64) -> String {
     if bili_api::is_gif_url(&pic.url) {
         return bili_api::image_url_width(&pic.url, 0);
     }
     let px = (f64::from(cell_w.max(1)) * scale.max(1.0)).ceil() as u32;
     if count == 1 {
-        let mut w = px.div_ceil(SINGLE_STEP) * SINGLE_STEP;
-        if pic.width > 0 {
-            w = w.min(pic.width);
+        let target = (px * 3).div_ceil(2);
+        let w = if target <= 720 {
+            720
+        } else if target <= 960 {
+            960
+        } else if target <= 1280 {
+            1280
+        } else {
+            1440
+        };
+        if pic.width > 0 && w >= pic.width {
+            bili_api::image_url_width(&pic.url, 0)
+        } else {
+            bili_api::image_url_width(&pic.url, w)
         }
-        bili_api::image_url_width(&pic.url, w)
     } else {
-        let side = (px.div_ceil(CELL_STEP) * CELL_STEP).min(CELL_MAX);
+        let side = crate::widgets::dyn_pics::grid_request_px(px);
         bili_api::cover_url(&pic.url, side, side)
     }
 }
@@ -274,11 +280,7 @@ mod imp {
 
         fn size_allocate(&self, width: i32, _height: i32, _baseline: i32) {
             let geometry = self.geometry_at(width);
-            let scale = self
-                .obj()
-                .native()
-                .and_then(|n| n.surface())
-                .map_or_else(|| f64::from(self.obj().scale_factor()), |s| s.scale());
+            let scale = crate::cover_cache::widget_scale(&*self.obj());
             let cells = self.cells.borrow().clone();
             let pics = self.pics.borrow().clone();
             for (index, cell) in cells.iter().enumerate() {
@@ -494,43 +496,30 @@ mod tests {
 
     fn pic(width: u32) -> DynPic {
         DynPic {
-            url: "https://i0.hdslb.com/bfs/a.jpg".to_owned(),
+            url: "a.jpg".to_owned(),
             width,
             height: 100,
         }
     }
 
     #[test]
-    fn single_url_is_width_only_rounded_and_capped() {
-        assert_eq!(
-            cell_url(&pic(0), 1, 342, 1.0),
-            "https://i0.hdslb.com/bfs/a.jpg@360w.jpg"
-        );
-        assert_eq!(
-            cell_url(&pic(0), 1, 342, 2.0),
-            "https://i0.hdslb.com/bfs/a.jpg@720w.jpg"
-        );
+    fn single_url_is_width_only_bucketed_and_preserves_small_original() {
+        assert_eq!(cell_url(&pic(0), 1, 342, 1.0), "a.jpg@720w.jpg");
+        assert_eq!(cell_url(&pic(0), 1, 342, 1.5), "a.jpg@960w.jpg");
+        assert_eq!(cell_url(&pic(0), 1, 342, 2.0), "a.jpg@1280w.jpg");
         assert_eq!(
             cell_url(&pic(500), 1, 342, 2.0),
-            "https://i0.hdslb.com/bfs/a.jpg@500w.jpg",
-            "never above the original width"
+            "a.jpg",
+            "small original skips lossy Q72 transcode"
         );
     }
 
     #[test]
-    fn grid_url_is_square_crop_rounded_and_capped() {
-        assert_eq!(
-            cell_url(&pic(0), 3, 171, 1.0),
-            "https://i0.hdslb.com/bfs/a.jpg@180w_180h_1c.jpg"
-        );
-        assert_eq!(
-            cell_url(&pic(0), 9, 171, 1.5),
-            "https://i0.hdslb.com/bfs/a.jpg@300w_300h_1c.jpg"
-        );
-        assert_eq!(
-            cell_url(&pic(0), 2, 260, 2.0),
-            "https://i0.hdslb.com/bfs/a.jpg@480w_480h_1c.jpg"
-        );
+    fn grid_url_is_square_crop_bucketed() {
+        assert_eq!(cell_url(&pic(0), 9, 150, 1.5), "a.jpg@320w_320h_1c.jpg");
+        assert_eq!(cell_url(&pic(0), 3, 171, 1.0), "a.jpg@320w_320h_1c.jpg");
+        assert_eq!(cell_url(&pic(0), 9, 171, 1.5), "a.jpg@480w_480h_1c.jpg");
+        assert_eq!(cell_url(&pic(0), 2, 260, 2.0), "a.jpg@720w_720h_1c.jpg");
     }
 
     #[test]

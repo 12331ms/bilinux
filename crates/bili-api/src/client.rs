@@ -221,7 +221,16 @@ impl Client {
     /// Buvid and ticket failures degrade; only a total failure to obtain WBI keys
     /// returns `Err`.
     pub async fn init(&self) -> Result<()> {
-        self.init_buvid().await;
+        // Opening Mine reuses the shell client. Keep its existing device
+        // identity and avoid a redundant SPI round trip before nav.
+        let has_device = self
+            .read_state()
+            .lock_jar()
+            .iter_unexpired()
+            .any(|cookie| cookie.name() == "buvid3" && !cookie.value().is_empty());
+        if !has_device {
+            self.init_buvid().await;
+        }
         if self.ticket_needs_refresh() {
             match self.refresh_ticket().await {
                 Ok(()) => {}
@@ -1381,6 +1390,25 @@ pub(crate) mod tests {
             ..ClientConfig::default()
         })
         .expect("client")
+    }
+
+    #[tokio::test]
+    async fn repeated_init_reuses_device_ticket_and_wbi() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/x/frontend/finger/spi"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "code": 0, "data": {"b_3": "device", "b_4": "secondary"}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = mock_client(&server).await;
+        client.insert_cookie("bili_ticket_expires", &(unix_secs() + 172_800).to_string());
+        client.set_wbi("cached".into());
+        client.init().await.unwrap();
+        client.init().await.unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
     #[tokio::test]

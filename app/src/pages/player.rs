@@ -2427,7 +2427,7 @@ impl OwnerChrome {
             *self.request_url.borrow_mut() = None;
             return;
         }
-        let url = bili_api::cover_url(&owner.face, 96, 96);
+        let url = crate::cover_cache::avatar_url(&owner.face);
         *self.request_url.borrow_mut() = Some(url.clone());
         let weak = Rc::downgrade(self);
         let guard = url.clone();
@@ -2439,7 +2439,7 @@ impl OwnerChrome {
                 return;
             }
             if let Some(texture) = texture {
-                this.avatar.set_custom_image(Some(texture));
+                crate::cover_cache::set_avatar_image(&this.avatar, texture);
             }
         });
     }

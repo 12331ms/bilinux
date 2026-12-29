@@ -45,14 +45,19 @@ pub struct DislikeTarget {
     pub mid: i64,
 }
 
-/// Append an hdslb size suffix (`@{w}w_{h}h_1c.jpg`) to a cover URL,
-/// replacing any suffix the URL already carries.
+/// Replace an hdslb size suffix with a square or rectangular crop.
+/// Common video and avatar sizes are served from warm WebP variants.
+/// Keep JPEG for other crops where WebP conversion can add latency.
 pub fn cover_url(base: &str, w: u32, h: u32) -> String {
     let base = match base.split_once('@') {
         Some((stem, _)) => stem,
         None => base,
     };
-    format!("{base}@{w}w_{h}h_1c.jpg")
+    let ext = match (w, h) {
+        (96, 96) | (320, 180) | (480, 270) | (672, 378) => "webp",
+        _ => "jpg",
+    };
+    format!("{base}@{w}w_{h}h_1c.{ext}")
 }
 
 /// Append a width-only hdslb suffix (`@{w}w.jpg`: aspect-preserving resize
@@ -293,7 +298,7 @@ impl Client {
             .send_raw("fetch_image", Method::GET, url.to_owned(), None)
             .await?;
         match self.response_bytes("fetch_image", resp).await? {
-            Some(bytes) => Ok(bytes.to_vec()),
+            Some(bytes) => Ok(bytes.into()),
             // 304 or an empty 2xx body; an empty image is not an error.
             None => Ok(Vec::new()),
         }
@@ -422,10 +427,10 @@ mod tests {
 
     #[test]
     fn cover_url_appends_suffix() {
-        assert_eq!(
-            cover_url("https://i0.hdslb.com/bfs/archive/abc.jpg", 480, 270),
-            "https://i0.hdslb.com/bfs/archive/abc.jpg@480w_270h_1c.jpg"
-        );
+        assert_eq!(cover_url("cover", 480, 270), "cover@480w_270h_1c.webp");
+        assert_eq!(cover_url("cover", 672, 378), "cover@672w_378h_1c.webp");
+        assert_eq!(cover_url("face", 96, 96), "face@96w_96h_1c.webp");
+        assert_eq!(cover_url("grid", 320, 320), "grid@320w_320h_1c.jpg");
     }
 
     #[test]

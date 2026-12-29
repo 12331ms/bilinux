@@ -591,7 +591,7 @@ impl Rail {
         self.imp().last_login.replace(state.clone());
         let url = match state {
             LoginState::LoggedIn { face, .. } if !face.is_empty() => {
-                Some(bili_api::cover_url(face, 96, 96))
+                Some(crate::cover_cache::avatar_url(face))
             }
             _ => None,
         };
@@ -619,7 +619,7 @@ impl Rail {
             if let Some(texture) = texture {
                 rail.imp().mine_texture.replace(Some(texture.clone()));
                 if let Some(avatar) = rail.imp().mine_avatar.upgrade() {
-                    avatar.set_custom_image(Some(texture));
+                    crate::cover_cache::set_avatar_image(&avatar, texture);
                 }
             }
         });
@@ -648,7 +648,7 @@ impl Rail {
             LoginState::LoggedIn { uname, .. } => {
                 let avatar = adw::Avatar::new(size, Some(uname), true);
                 if let Some(texture) = self.imp().mine_texture.borrow().as_ref() {
-                    avatar.set_custom_image(Some(texture));
+                    crate::cover_cache::set_avatar_image(&avatar, texture);
                 }
                 ring.append(&avatar);
                 self.imp().mine_avatar.set(Some(&avatar));
@@ -1120,6 +1120,17 @@ mod tests {
         let texture: gtk4::gdk::Texture =
             gtk4::gdk::MemoryTexture::new(4, 4, gtk4::gdk::MemoryFormat::R8g8b8a8, &bytes, 16)
                 .upcast();
+        let assert_avatar_texture = |avatar: &adw::Avatar| {
+            let image = avatar.custom_image().expect("cached avatar");
+            assert!(!image.is::<gtk4::gdk::Texture>());
+            let snap = gtk4::Snapshot::new();
+            image.snapshot(&snap, 4.0, 4.0);
+            let node = snap.to_node().expect("avatar image");
+            let source = node
+                .downcast_ref::<gtk4::gsk::TextureNode>()
+                .expect("direct texture node");
+            assert_eq!(source.texture(), texture);
+        };
         // Simulate a completed cache request, then rebuild without a request.
         rail.imp().mine_texture.replace(Some(texture.clone()));
         rail.update_account_content();
@@ -1160,7 +1171,7 @@ mod tests {
             );
             let avatar = rail.imp().mine_avatar.upgrade().unwrap();
             assert_eq!(avatar.size(), if vertical { 32 } else { 28 });
-            assert_eq!(avatar.custom_image().as_ref(), Some(texture.upcast_ref()));
+            assert_avatar_texture(&avatar);
             let mine = button(&rail, NavId::Mine);
             let ring = mine.child().unwrap();
             assert!(ring.has_css_class("bilinux-rail-acct-ring"));
@@ -1311,15 +1322,7 @@ mod tests {
         assert!(button(&rail, NavId::Mine).is_active());
         assert_active_icons(&rail, Some(NavId::Mine));
         assert_eq!(badge(&rail, NavId::Dynamics).label(), "7");
-        assert_eq!(
-            rail.imp()
-                .mine_avatar
-                .upgrade()
-                .unwrap()
-                .custom_image()
-                .as_ref(),
-            Some(texture.upcast_ref())
-        );
+        assert_avatar_texture(&rail.imp().mine_avatar.upgrade().unwrap());
         assert!(!rail.set_items(&[NavId::Search, NavId::Dynamics]));
         rail.set_selected(NavId::Dynamics);
         assert_active_icons(&rail, Some(NavId::Dynamics));

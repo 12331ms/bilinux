@@ -1,5 +1,6 @@
 //! Application pages (code-built, no Blueprint). One module per page.
 
+pub mod about;
 pub mod account;
 pub mod article;
 pub mod article_list;

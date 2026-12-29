@@ -186,11 +186,9 @@ fn register_resources() {
     });
 }
 
-/// Register the bundled icon GResource and add its resource path to the
-/// default display's `gtk4::IconTheme`. Safe to call repeatedly.
+/// Install both icon sets once. Re-adding a path invalidates GTK's icon
+/// theme, and widget constructors call this on every list row.
 pub fn install() {
-    register_resources();
-
     thread_local! {
         static INSTALLED: Cell<bool> = const { Cell::new(false) };
     }
@@ -201,7 +199,10 @@ pub fn install() {
         let Some(display) = gdk::Display::default() else {
             return;
         };
-        gtk4::IconTheme::for_display(&display).add_resource_path(RESOURCE_PREFIX);
+        register_resources();
+        let theme = gtk4::IconTheme::for_display(&display);
+        crate::app_icon::install(&theme);
+        theme.add_resource_path(RESOURCE_PREFIX);
         installed.set(true);
     });
 }
@@ -681,6 +682,27 @@ mod tests {
             "iconless `add_titled(` calls found (use `add_titled_with_icon` instead):\n{}",
             offenders.join("\n")
         );
+    }
+
+    #[test]
+    #[ignore = "requires Xvfb / display"]
+    fn repeated_theme_install_keeps_icon_paths_unique() {
+        libadwaita::init().expect("display");
+        let display = gdk::Display::default().expect("default display");
+        let theme = gtk4::IconTheme::for_display(&display);
+        for _ in 0..64 {
+            crate::theme::install();
+        }
+        let paths = theme.resource_path();
+        for prefix in [crate::app_icon::RESOURCE_PREFIX, RESOURCE_PREFIX] {
+            assert_eq!(paths.iter().filter(|p| p.as_str() == prefix).count(), 1);
+        }
+        assert_eq!(
+            gtk4::Window::default_icon_name().as_deref(),
+            Some(crate::app_icon::NAME)
+        );
+        assert!(theme.has_icon(crate::app_icon::NAME));
+        assert!(theme.has_icon(MESSAGES));
     }
 
     #[test]

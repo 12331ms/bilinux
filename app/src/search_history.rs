@@ -79,6 +79,16 @@ impl SearchHistory {
         had
     }
 
+    /// Append an older snapshot after words entered since it was cleared.
+    pub fn restore_older(&mut self, words: &[String]) {
+        for word in words {
+            if !self.words.contains(word) {
+                self.words.push(word.clone());
+            }
+        }
+        self.words.truncate(MAX_WORDS);
+    }
+
     /// Apply one edit; returns whether the list changed.
     pub fn apply(&mut self, edit: &Edit) -> bool {
         match edit {
@@ -198,6 +208,17 @@ mod tests {
 
     fn words(h: &SearchHistory) -> Vec<&str> {
         h.words().iter().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn restore_older_keeps_new_words_first_and_caps_duplicates() {
+        let mut history = SearchHistory::default();
+        history.push("新词");
+        history.restore_older(&["旧词".into(), "新词".into(), "更早".into()]);
+        assert_eq!(history.words(), &["新词", "旧词", "更早"]);
+        history.restore_older(&(0..40).map(|i| format!("词{i}")).collect::<Vec<_>>());
+        assert_eq!(history.words().len(), MAX_WORDS);
+        assert_eq!(&history.words()[..3], &["新词", "旧词", "更早"]);
     }
 
     #[test]

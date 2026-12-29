@@ -156,11 +156,11 @@ impl AccountInner {
             .text(name)
             .build();
         if !account.face.is_empty() {
-            let url = bili_api::cover_url(&account.face, 64, 64);
+            let url = crate::cover_cache::avatar_url(&account.face);
             let target = avatar.downgrade();
             self.hooks.cache.request_once(&url, move |texture| {
                 if let (Some(avatar), Some(texture)) = (target.upgrade(), texture) {
-                    avatar.set_custom_image(Some(texture));
+                    crate::cover_cache::set_avatar_image(&avatar, texture);
                 }
             });
         }

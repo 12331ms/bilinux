@@ -213,7 +213,8 @@ pub struct SearchPage {
     open_gen: Cell<u64>,
     // Empty-entry view, history and search words.
     home: SearchHome,
-    history: RefCell<SearchHistory>,
+    history: Rc<RefCell<SearchHistory>>,
+    pending_history_clears: Rc<RefCell<std::collections::HashSet<u64>>>,
     /// `None`: in memory only (tests).
     history_path: Option<PathBuf>,
     /// `Some` while the file is still loading on the blocking pool: edits
@@ -563,7 +564,8 @@ impl SearchPage {
             suppress_filters: Cell::new(false),
             open_gen: Cell::new(0),
             home,
-            history: RefCell::new(SearchHistory::default()),
+            history: Rc::default(),
+            pending_history_clears: Rc::default(),
             history_pending: RefCell::new(env.history_path.as_ref().map(|_| Vec::new())),
             history_path: env.history_path,
             words_requested: Cell::new(false),
@@ -1774,7 +1776,7 @@ impl SearchPage {
                     // Focus sits on 清空, which hides with the block.
                     this.entry.grab_focus();
                     this.entry.set_position(-1);
-                    this.edit_history(Edit::Clear);
+                    this.clear_history_with_undo();
                 }
             });
         }
@@ -1897,6 +1899,55 @@ impl SearchPage {
         }
     }
 
+    fn clear_history_with_undo(self: &Rc<Self>) {
+        let words = self.history.borrow().words().to_vec();
+        if words.is_empty() {
+            return;
+        }
+        self.history.borrow_mut().clear();
+        if let Some(edits) = self.history_pending.borrow_mut().as_mut() {
+            edits.push(Edit::Clear);
+        }
+        self.home.set_history(&[]);
+        let key = search_history::next_seq();
+        self.pending_history_clears.borrow_mut().insert(key);
+        let pending = crate::toasts::PendingRemoval::new(&self.pending_history_clears, key);
+        let page = Rc::downgrade(self);
+        let history = Rc::clone(&self.history);
+        let path = self.history_path.clone();
+        let on_undo = {
+            let page = page.clone();
+            let pending = Rc::clone(&pending);
+            move || {
+                pending.finish();
+                if let Some(page) = page.upgrade() {
+                    page.history.borrow_mut().restore_older(&words);
+                    if let Some(edits) = page.history_pending.borrow_mut().as_mut() {
+                        let current = page.history.borrow().words().to_vec();
+                        edits.push(Edit::Clear);
+                        edits.extend(current.into_iter().rev().map(Edit::Push));
+                    }
+                    page.history_changed();
+                }
+            }
+        };
+        let on_commit = move || {
+            pending.finish();
+            if let Some(page) = page.upgrade() {
+                page.history_changed();
+            } else if let Some(path) = path {
+                let snapshot = history.borrow().clone();
+                let seq = search_history::next_seq();
+                runtime::spawn_blocking(move || {
+                    if let Err(e) = search_history::save(&path, &snapshot, seq) {
+                        tracing::warn!(error = %e, "search history save failed");
+                    }
+                });
+            }
+        };
+        crate::toasts::show_with_undo(&self.toasts, "已清空搜索历史", "撤销", on_undo, on_commit);
+    }
+
     /// Read the file on the blocking pool, then replay the edits made in
     /// the meantime on top of it (saving if they changed it).
     fn load_history(self: &Rc<Self>) {
@@ -1935,6 +1986,9 @@ impl SearchPage {
     fn history_changed(&self) {
         let snapshot = self.history.borrow().clone();
         self.home.set_history(snapshot.words());
+        if !self.pending_history_clears.borrow().is_empty() {
+            return;
+        }
         let Some(path) = self.history_path.clone() else {
             return;
         };
@@ -2775,6 +2829,14 @@ mod tests {
         spin(10);
         assert!(page.home.history_words().is_empty());
         assert!(!page.home.history_visible());
+        page.record_history("新输入");
+        let undo = crate::toasts::undo_toast_for_test(&page.toasts);
+        undo.emit_by_name::<()>("button-clicked", &[]);
+        undo.dismiss();
+        assert_eq!(page.home.history_words(), ["新输入", "原神", "影视飓风"]);
+        page.home.clear_btn.emit_clicked();
+        crate::toasts::flush_undo_toasts_on(&page.toasts);
+        assert!(page.pending_history_clears.borrow().is_empty());
         // Empty Enter searches the default word.
         page.default_word.replace(Some(DefaultWord {
             show_name: "默认展示".into(),

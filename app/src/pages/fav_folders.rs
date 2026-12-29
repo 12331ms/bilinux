@@ -469,9 +469,8 @@ mod split_layout_imp {
                         if f.in_alpha < 1.0 {
                             snapshot.push_opacity(f.in_alpha);
                         }
-                        snapshot.append_scaled_texture(
+                        snapshot.append_texture(
                             &baked.texture,
-                            gsk::ScalingFilter::Trilinear,
                             &graphene::Rect::new(
                                 f.col_x,
                                 0.0,
@@ -501,9 +500,8 @@ mod split_layout_imp {
                             if f.out_alpha < 1.0 {
                                 snapshot.push_opacity(f.out_alpha);
                             }
-                            snapshot.append_scaled_texture(
+                            snapshot.append_texture(
                                 &baked.texture,
-                                gsk::ScalingFilter::Trilinear,
                                 &graphene::Rect::new(
                                     f.col_x,
                                     0.0,
@@ -1075,14 +1073,32 @@ impl CollectedModel {
     /// (never below 0) and the unread part of the server's list moves one
     /// slot up. Its key stays in `seen`, so a lagging page cannot bring
     /// the row back.
-    pub fn note_removed(&mut self) {
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    pub fn note_pending_removed(&mut self) {
         if let Some(count) = self.count.as_mut() {
             *count = count.saturating_sub(1).max(0);
         }
+    }
+
+    pub fn note_restored(&mut self) {
+        if let Some(count) = self.count.as_mut() {
+            *count = count.saturating_add(1);
+        }
+    }
+
+    pub fn note_committed_removed(&mut self) {
         self.unfetched = self.unfetched.saturating_sub(1);
         if self.loading {
             self.shifted_in_flight = true;
         }
+    }
+
+    pub fn note_removed(&mut self) {
+        self.note_pending_removed();
+        self.note_committed_removed();
     }
 
     /// An entry not fetched yet was unsubscribed elsewhere: the counter
@@ -1303,6 +1319,7 @@ pub struct FavFoldersPage {
     subs: ListPane,
     created_model: RefCell<FavFoldersModel>,
     subs_model: RefCell<CollectedModel>,
+    pending_unsubs: Rc<RefCell<HashSet<(CollectedKind, i64)>>>,
     /// The subscriptions chip has been selected once, which is what sends
     /// that view's first request.
     subs_opened: Cell<bool>,
@@ -1491,6 +1508,7 @@ impl FavFoldersPage {
             subs,
             created_model: RefCell::new(FavFoldersModel::new()),
             subs_model: RefCell::new(CollectedModel::new()),
+            pending_unsubs: Rc::default(),
             subs_opened: Cell::new(false),
             subs_stale: Cell::new(false),
             creating: Cell::new(false),
@@ -2563,54 +2581,99 @@ impl FavFoldersPage {
         });
     }
 
-    /// Unsubscribe right away (no confirm). The row's button stays greyed
-    /// out until the answer: success removes the row, failure gives the
-    /// button back.
+    /// Remove locally while the countdown leaves the server subscription intact.
     fn start_unsubscribe(self: &Rc<Self>, obj: &CollectedObject) {
-        if obj.busy() {
+        let item = obj.item().clone();
+        let key = (item.kind, item.id);
+        if obj.busy() || self.pending_unsubs.borrow().contains(&key) {
             return;
         }
-        let item = obj.item();
-        let (kind, id) = (item.kind, item.id);
-        obj.set_busy(true);
-        let client = self.client.clone();
-        let obj = obj.downgrade();
-        let this = Rc::downgrade(self);
-        crate::runtime::spawn_for_identity(async move {
-            let result = runtime::spawn(async move {
-                match kind {
-                    CollectedKind::Folder => client.fav_folder_subscribe(id, false).await,
-                    CollectedKind::Season => client.fav_season_subscribe(id, false).await,
+        let Some(orig_idx) = self.find_subscription(item.kind, item.id) else {
+            return;
+        };
+        let generation = self.subs_model.borrow().generation();
+        self.remove_row(View::Subs, orig_idx);
+        self.subs_model.borrow_mut().note_pending_removed();
+        self.sync_count();
+        self.sync_active_subscription(item.kind, item.id, false);
+        if self.subs.items.n_items() == 0 {
+            self.subs.show_empty(SUBS_EMPTY);
+        }
+        self.pending_unsubs.borrow_mut().insert(key);
+        let pending = crate::toasts::PendingRemoval::new(&self.pending_unsubs, key);
+        let page = Rc::downgrade(self);
+        let on_undo = {
+            let page = page.clone();
+            let item = item.clone();
+            let pending = Rc::clone(&pending);
+            move || {
+                pending.finish();
+                if let Some(page) = page.upgrade() {
+                    page.restore_unsubscribed(orig_idx, &item, generation);
                 }
-            })
-            .await;
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            let message = match result {
-                Ok(Ok(())) => {
-                    this.on_unsubscribed(kind, id);
-                    return;
-                }
-                Ok(Err(e)) => folders_error_message(&e),
-                Err(e) => {
-                    tracing::warn!(error = %e, "fav unsubscribe join failed");
-                    "后台任务失败".to_owned()
-                }
-            };
-            if let Some(obj) = obj.upgrade() {
-                obj.set_busy(false);
             }
-            this.toast(&message);
-        });
+        };
+        let client = self.client.clone();
+        let overlay = self.toasts.downgrade();
+        let on_commit = move || {
+            let task = runtime::spawn(async move {
+                match key.0 {
+                    CollectedKind::Folder => client.fav_folder_subscribe(key.1, false).await,
+                    CollectedKind::Season => client.fav_season_subscribe(key.1, false).await,
+                }
+            });
+            runtime::spawn_for_identity(async move {
+                let message = match task.await {
+                    Ok(Ok(())) => {
+                        pending.finish();
+                        if let Some(page) = page.upgrade()
+                            && page.subs_model.borrow().generation() == generation
+                        {
+                            page.subs_model.borrow_mut().note_committed_removed();
+                            if page.subs.items.n_items() == 0 && !page.subs_model.borrow().end() {
+                                page.load_subs();
+                            }
+                        }
+                        return;
+                    }
+                    Ok(Err(e)) => folders_error_message(&e),
+                    Err(_) => "后台任务失败".to_owned(),
+                };
+                pending.finish();
+                if let Some(page) = page.upgrade() {
+                    page.restore_unsubscribed(orig_idx, &item, generation);
+                    page.toast(&message);
+                } else if let Some(overlay) = overlay.upgrade() {
+                    crate::toasts::show(&overlay, &message);
+                }
+            });
+        };
+        crate::toasts::show_with_undo(&self.toasts, "已取消订阅", "撤销", on_undo, on_commit);
     }
 
-    /// The server dropped the subscription: take its row out, count it
-    /// out, and keep the view filled (next page, or the empty state once
-    /// the list has ended).
-    fn on_unsubscribed(self: &Rc<Self>, kind: CollectedKind, id: i64) {
-        self.toast("已取消订阅");
-        self.drop_subscription(kind, id);
+    fn sync_active_subscription(&self, kind: CollectedKind, id: i64, subscribed: bool) {
+        if kind == CollectedKind::Folder
+            && let Some(active) = self.active_fav.borrow().as_ref()
+            && active.media_id() == id
+        {
+            active.sync_external_subscription(subscribed);
+        }
+    }
+
+    fn restore_unsubscribed(&self, orig_idx: u32, item: &CollectedItem, generation: u32) {
+        if self.subs_model.borrow().generation() != generation
+            || self.find_subscription(item.kind, item.id).is_some()
+        {
+            return;
+        }
+        self.subs.items.insert(
+            orig_idx.min(self.subs.items.n_items()),
+            &CollectedObject::new(item.clone()),
+        );
+        self.subs_model.borrow_mut().note_restored();
+        self.subs.show_list();
+        self.sync_count();
+        self.sync_active_subscription(item.kind, item.id, true);
     }
 
     /// Take a listed entry out and count it out; the list then refills or
@@ -4024,6 +4087,22 @@ mod tests {
         );
         assert_eq!(page.count_label.label(), "5 个");
         assert!(page.count_label.is_visible());
+        let snapshot = page
+            .subs
+            .items
+            .item(1)
+            .and_downcast::<CollectedObject>()
+            .unwrap();
+        page.start_unsubscribe(&snapshot);
+        assert_eq!(page.subs.items.n_items(), 4);
+        assert_eq!(page.count_label.label(), "4 个");
+        let undo = crate::toasts::undo_toast_for_test(&page.toasts);
+        undo.emit_by_name::<()>("button-clicked", &[]);
+        undo.dismiss();
+        assert!(page.pending_unsubs.borrow().is_empty());
+        assert_eq!(page.subs.items.n_items(), 5);
+        assert_eq!(page.count_label.label(), "5 个");
+        settle(900);
         let sub_rows = rows(&page.subs.list_view);
         assert_eq!(
             sub_rows.iter().map(row_title).collect::<Vec<_>>(),
@@ -4126,7 +4205,7 @@ mod tests {
 
         // 12. Unsubscribed entries leave the list and the count; the last
         // one leaves the empty state.
-        page.on_unsubscribed(SEASON, 2);
+        page.drop_subscription(SEASON, 2);
         settle(100);
         assert_eq!(page.subs.items.n_items(), 4);
         assert_eq!(page.count_label.label(), "4 个");
@@ -4136,7 +4215,7 @@ mod tests {
                 .all(|row| row_title(row) != "订阅 2")
         );
         for (kind, id) in [(FOLDER, 1), (SEASON, 3), (SEASON, 4), (FOLDER, 5)] {
-            page.on_unsubscribed(kind, id);
+            page.drop_subscription(kind, id);
         }
         settle(100);
         assert_eq!(
@@ -4166,7 +4245,7 @@ mod tests {
             settle(20);
         }
         assert_eq!(page.subs.items.n_items(), 1);
-        page.on_unsubscribed(SEASON, 7);
+        page.drop_subscription(SEASON, 7);
         assert_eq!(page.subs.items.n_items(), 0);
         assert_eq!(page.count_label.label(), "20 个");
         assert!(

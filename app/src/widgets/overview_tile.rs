@@ -474,62 +474,88 @@ impl OverviewTile {
         self.imp().stop_motion();
     }
 
-    pub fn set_cover(&self, base_url: &str, cache: &Rc<CoverCache>) {
-        let imp = self.imp();
-        imp.cover.set_texture(None);
-        if base_url.is_empty() {
-            *imp.request_url.borrow_mut() = None;
-            return;
+    /// A Box maps the entire row, including tiles clipped by the viewport.
+    /// Shelf cells have a fixed width and no spacing, so the adjustment
+    /// identifies visible cells even before GTK allocates individual children.
+    pub fn bind_shelf_covers(
+        scroll: &gtk4::ScrolledWindow,
+        tiles: Vec<(Self, &str)>,
+        cache: &Rc<CoverCache>,
+    ) {
+        let mut pending: Vec<_> = tiles
+            .into_iter()
+            .map(|(tile, base)| {
+                (
+                    tile.downgrade(),
+                    Cell::new((!base.is_empty()).then(|| base.to_owned())),
+                )
+            })
+            .collect();
+        if scroll.direction() == gtk4::TextDirection::Rtl {
+            pending.reverse();
         }
-        let base = base_url.to_owned();
-        if self.is_mapped() {
-            self.request_cover_now(&base, cache);
-            return;
-        }
-        let weak = self.downgrade();
+        let pending = Rc::new(pending);
         let cache = Rc::clone(cache);
-        self.connect_map(move |_| {
-            let Some(this) = weak.upgrade() else {
+        let sync = move |adj: &gtk4::Adjustment| {
+            if adj.page_size() <= 0.0 {
                 return;
-            };
-            if this.imp().request_url.borrow().is_none() {
-                this.request_cover_now(&base, &cache);
             }
-        });
+            let width = f64::from(TILE_CELL_W);
+            let first = (adj.value() / width).floor() as usize;
+            let end = ((adj.value() + adj.page_size()) / width).ceil() as usize;
+            for (tile, base) in pending.iter().take(end).skip(first) {
+                if let Some(tile) = tile.upgrade()
+                    && tile.is_mapped()
+                    && let Some(base) = base.take()
+                {
+                    tile.request_cover_now(&base, &cache);
+                }
+            }
+        };
+        let adj = scroll.hadjustment();
+        adj.connect_changed(sync.clone());
+        adj.connect_value_changed(sync.clone());
+        scroll.connect_map(move |scroll| sync(&scroll.hadjustment()));
     }
 
     fn request_cover_now(&self, base: &str, cache: &Rc<CoverCache>) {
         let imp = self.imp();
-        let scale = self
-            .native()
-            .and_then(|n| n.surface())
-            .map(|s| s.scale())
-            .unwrap_or(1.0);
+        let scale = crate::cover_cache::widget_scale(self);
         let (rw, rh) = cover_size(COVER_W, scale);
         let url = bili_api::cover_url(base, rw, rh);
         *imp.request_url.borrow_mut() = Some(url.clone());
         let weak = self.downgrade();
         let guard = url.clone();
         imp.in_request.set(true);
-        cache.request_once(&url, move |texture| {
-            let Some(tile) = weak.upgrade() else {
-                return;
-            };
-            let imp = tile.imp();
-            if imp.request_url.borrow().as_deref() != Some(guard.as_str()) {
-                return;
-            }
-            if let Some(texture) = texture {
-                let fade = crate::widgets::feed_card::cover_fades_in(
-                    imp.in_request.get(),
-                    imp.cover.has_texture(),
-                );
-                imp.cover.set_texture(Some(texture));
-                if fade {
-                    imp.cover.fade_in();
+        let alive = weak.clone();
+        let expected = guard.clone();
+        cache.request_while(
+            &url,
+            move || {
+                alive.upgrade().is_some_and(|tile| {
+                    tile.imp().request_url.borrow().as_deref() == Some(expected.as_str())
+                })
+            },
+            move |texture| {
+                let Some(tile) = weak.upgrade() else {
+                    return;
+                };
+                let imp = tile.imp();
+                if imp.request_url.borrow().as_deref() != Some(guard.as_str()) {
+                    return;
                 }
-            }
-        });
+                if let Some(texture) = texture {
+                    let fade = crate::widgets::feed_card::cover_fades_in(
+                        imp.in_request.get(),
+                        imp.cover.has_texture(),
+                    );
+                    imp.cover.set_texture(Some(texture));
+                    if fade {
+                        imp.cover.fade_in();
+                    }
+                }
+            },
+        );
         imp.in_request.set(false);
     }
 
@@ -640,6 +666,8 @@ mod tests {
         let shelf_row_two = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         shelf_row_two.append(&long_two);
         shelf_row_two.append(&short_two);
+        let offscreen = OverviewTile::new();
+        shelf_row_two.append(&offscreen);
         let shelf_scroll_two = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Automatic)
             .vscrollbar_policy(gtk4::PolicyType::Never)
@@ -666,6 +694,21 @@ mod tests {
             .default_height(600)
             .content(&shelf_stack)
             .build();
+        let cache = CoverCache::new(bili_api::Client::new(Default::default()).unwrap());
+        let (w, h) = cover_size(COVER_W, crate::cover_cache::widget_scale(&tile));
+        let bytes = glib::Bytes::from_owned(vec![255u8; 16]);
+        let texture = gdk::MemoryTexture::new(2, 2, gdk::MemoryFormat::R8g8b8a8, &bytes, 8);
+        cache.insert_test_texture(&bili_api::cover_url("fixture", w, h), texture.upcast());
+        OverviewTile::bind_shelf_covers(
+            &shelf_scroll_two,
+            vec![
+                (long_two.clone(), "fixture"),
+                (short_two.clone(), "fixture"),
+                (offscreen.clone(), "fixture"),
+            ],
+            &cache,
+        );
+        assert!(!long_two.imp().cover.has_texture());
         shelf_win.present();
         run_ms(50);
 
@@ -694,6 +737,22 @@ mod tests {
         );
         assert_eq!(long_two.width(), TILE_CELL_W);
         assert_eq!(long_one.width(), TILE_CELL_W);
+        assert!(long_two.imp().cover.has_texture());
+        assert!(
+            short_two.imp().cover.has_texture(),
+            "partially visible tile"
+        );
+        assert!(!offscreen.imp().cover.has_texture());
+        shelf_scroll_two.set_visible(false);
+        let adj = shelf_scroll_two.hadjustment();
+        adj.set_value(adj.upper() - adj.page_size());
+        assert!(!offscreen.imp().cover.has_texture(), "hidden shelf");
+        shelf_scroll_two.set_visible(true);
+        run_ms(50);
+        assert!(
+            offscreen.imp().cover.has_texture(),
+            "scrolled shelf on remap"
+        );
         shelf_win.close();
 
         tile.set_activatable(false);

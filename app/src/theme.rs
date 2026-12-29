@@ -27,6 +27,10 @@ pub const CHIP_BTN: &str = "bilinux-chip";
 /// Tinted 18 px count capsule for page chips.
 pub const CHIP_BADGE: &str = "bilinux-chip-badge";
 /// Settings page card geometry, reorder controls and row values.
+pub const ABOUT_HERO: &str = "bilinux-about-hero";
+pub const ABOUT_ICON: &str = "bilinux-about-icon";
+pub const ABOUT_NAME: &str = "bilinux-about-name";
+pub const ABOUT_VERSION: &str = "bilinux-about-version";
 pub const SETTINGS_COLUMN: &str = "bilinux-settings-column";
 pub const SETTINGS_SORT_BTN: &str = "bilinux-settings-sort-btn";
 pub const SETTINGS_PILL_BTN: &str = "bilinux-settings-pill";
@@ -901,6 +905,20 @@ button.{SETTINGS_PILL_BTN}:focus:focus-visible {{
 }}
 label.{SETTINGS_ROW_VALUE} {{ font-size: 14px; font-weight: 400; }}
 row.{SETTINGS_MONO_ROW} .subtitle {{ font-family: monospace; font-size: 12px; }}
+.{ABOUT_HERO} {{ padding: 12px 0 24px; }}
+.{ABOUT_ICON} {{ color: var(--window-fg-color); }}
+label.{ABOUT_NAME} {{ font-size: 28px; font-weight: 700; color: var(--window-fg-color); }}
+button.{ABOUT_VERSION} {{
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: var(--bilinux-radius-pill);
+  color: var(--window-fg-color);
+  background-color: var(--bilinux-fill-select);
+  box-shadow: none;
+}}
+button.{ABOUT_VERSION}:hover {{ background-color: var(--bilinux-fill-press); }}
+button.{ABOUT_VERSION}:active {{ background-color: var(--bilinux-fill-strong); }}
+
 label.{SHORTCUT_KEYCAP} {{
   min-width: 26px;
   min-height: 26px;
@@ -1941,7 +1959,7 @@ listview.{MSG_LIKE_LIST} > row:focus:focus-visible .{MSG_LIKE_ROW} {{
   background-color: var(--window-bg-color);
 }}
 .{WHISPER_FILTER_BAR} {{
-  min-height: 44px;
+  min-height: 36px;
   padding: 6px 12px;
   border-bottom: 1px solid var(--bilinux-line);
 }}
@@ -2033,8 +2051,8 @@ button.{WHISPER_SESSION_MENU_BTN}:focus:focus-visible {{
   color: var(--accent-color);
 }}
 .{WHISPER_CHAT_HEADER} {{
-  min-height: 44px;
-  padding: 4px 12px;
+  min-height: 36px;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--bilinux-line);
   background-color: var(--window-bg-color);
 }}
@@ -2412,7 +2430,7 @@ button.{DYN_ACTION_DETAIL}.{INTERACT_DONE} label {{
 }}
 .{DYN_LIVE_CARD} {{
   background-color: var(--card-bg-color);
-  border: 1px solid var(--bilinux-line);
+  color: var(--card-fg-color);
   border-radius: var(--bilinux-radius-2xl);
   padding: 12px 8px 8px;
 }}
@@ -4733,6 +4751,10 @@ mod tests {
         let css = settings_css();
         assert_theme_colors_only("settings_css", &css);
         for class in [
+            ABOUT_HERO,
+            ABOUT_ICON,
+            ABOUT_NAME,
+            ABOUT_VERSION,
             SETTINGS_COLUMN,
             SETTINGS_SORT_BTN,
             SETTINGS_PILL_BTN,
@@ -4978,6 +5000,19 @@ mod tests {
         assert!(css.contains(DYN_AUTHOR_TIME));
         assert!(css.contains(DYN_ACTION_BAR));
         assert!(css.contains(DYN_LIVE_CARD));
+        let live_card_block = css
+            .split_once(&format!(".{DYN_LIVE_CARD} {{\n"))
+            .expect("DYN_LIVE_CARD rule")
+            .1
+            .split_once('}')
+            .expect("closed DYN_LIVE_CARD rule")
+            .0;
+        assert!(live_card_block.contains("background-color: var(--card-bg-color);"));
+        assert!(live_card_block.contains("border-radius: var(--bilinux-radius-2xl);"));
+        assert!(
+            !live_card_block.contains("border:"),
+            "live sidebar card must stay borderless like dynamics cards"
+        );
         assert!(css.contains(DYN_LIVE_ROW));
         assert!(css.contains(&format!(".{DYN_MORE} {{ color: var(--accent-color);")));
         assert!(!CSS.contains(".bilinux-up-dot"));

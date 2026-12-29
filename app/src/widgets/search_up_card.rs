@@ -378,14 +378,14 @@ impl SearchUpCard {
         surface.set_parent(self);
 
         if !item.avatar.is_empty() {
-            let url = bili_api::cover_url(&item.avatar, 96, 96);
+            let url = crate::cover_cache::avatar_url(&item.avatar);
             let weak = avatar.downgrade();
             cache.request_once(&url, move |texture| {
                 let Some(texture) = texture else {
                     return;
                 };
                 if let Some(avatar) = weak.upgrade() {
-                    avatar.set_custom_image(Some(texture));
+                    crate::cover_cache::set_avatar_image(&avatar, texture);
                 }
             });
         }

@@ -12,7 +12,7 @@ use bili_api::{EmotePackage, EmotePanel, PackageKind};
 use gtk4::glib::subclass::types::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
-use gtk4::{gdk, glib, gsk};
+use gtk4::{gdk, glib};
 
 use crate::cover_cache::CoverCache;
 use crate::gif_decode::DecodedImage;
@@ -141,7 +141,7 @@ mod pic_imp {
                 obj.height() as f32,
                 scale,
             );
-            snapshot.append_scaled_texture(&tex, gsk::ScalingFilter::Trilinear, &rect);
+            snapshot.append_texture(&tex, &rect);
         }
     }
 

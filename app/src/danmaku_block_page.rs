@@ -544,7 +544,7 @@ impl BlockPage {
             let (kind, filter) = (rule.kind, rule.filter);
             del.connect_clicked(move |_| {
                 if let Some(editor) = editor.upgrade() {
-                    editor.remove(kind, &filter);
+                    editor.remove_with_undo(kind, &filter);
                 }
             });
         }

@@ -98,6 +98,10 @@ impl Default for HistoryModel {
 }
 
 impl HistoryModel {
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
     pub fn new() -> Self {
         Self {
             phase: HistoryPhase::Idle,
@@ -324,6 +328,7 @@ pub struct HistoryPage {
     toasts: adw::ToastOverlay,
     client: Client,
     model: RefCell<HistoryModel>,
+    pending_removes: Rc<RefCell<HashSet<String>>>,
     handlers: Rc<RefCell<Handlers>>,
     opening: Cell<bool>,
     open_gen: Cell<u32>,
@@ -506,6 +511,7 @@ impl HistoryPage {
             toasts,
             client,
             model: RefCell::new(HistoryModel::new()),
+            pending_removes: Rc::default(),
             handlers,
             opening: Cell::new(false),
             open_gen: Cell::new(0),
@@ -1216,49 +1222,83 @@ impl HistoryPage {
         });
     }
 
-    fn start_remove(self: &Rc<Self>, object: &HistoryObject, kid: &str) {
-        if kid.is_empty() {
+    fn start_remove(self: &Rc<Self>, _object: &HistoryObject, kid: &str) {
+        if kid.is_empty() || self.pending_removes.borrow().contains(&kid.to_owned()) {
             return;
         }
-        let Some(obj) = self.find_object(kid) else {
+        let Some((orig_idx, snapshot)) = (0..self.items.n_items()).find_map(|i| {
+            let obj = self.items.item(i).and_downcast::<HistoryObject>()?;
+            (obj.item().delete_kid().as_deref() == Some(kid)).then_some((i, obj))
+        }) else {
             return;
         };
-        if obj.busy() {
+        if snapshot.busy() {
             return;
         }
-        obj.set_busy(true);
-        let client = self.client.clone();
-        let kid = kid.to_owned();
-        let busy_object = object.clone();
-        let this = Rc::downgrade(self);
-        crate::runtime::spawn_for_identity(async move {
-            let del_kid = kid.clone();
-            let result = runtime::spawn(async move { client.history_del(&del_kid).await }).await;
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            match result {
-                Ok(Ok(())) => {
-                    this.remove_kid(&kid);
-                    if this.items.n_items() == 0 {
-                        if this.model.borrow().end() {
-                            this.show_status_empty();
-                        } else {
-                            this.load_page();
-                        }
-                    }
-                }
-                Ok(Err(e)) => {
-                    this.clear_busy(&kid, &busy_object);
-                    this.toast(&history_error_message(&e));
-                }
-                Err(e) => {
-                    this.clear_busy(&kid, &busy_object);
-                    this.toast("后台任务失败");
-                    tracing::warn!(error = %e, "history del join failed");
+        let generation = self.model.borrow().generation();
+        if self.items.n_items() == 1 {
+            self.park_focus();
+        }
+        self.items.remove_at(orig_idx);
+        self.pending_removes.borrow_mut().insert(kid.to_owned());
+        let pending = crate::toasts::PendingRemoval::new(&self.pending_removes, kid.to_owned());
+        if self.items.n_items() == 0 {
+            if self.model.borrow().end() {
+                self.show_status_empty();
+            } else {
+                self.load_page();
+            }
+        }
+        let page = Rc::downgrade(self);
+        let on_undo = {
+            let page = page.clone();
+            let snapshot = snapshot.clone();
+            let pending = Rc::clone(&pending);
+            move || {
+                pending.finish();
+                if let Some(page) = page.upgrade() {
+                    page.restore_removed(orig_idx, &snapshot, generation);
                 }
             }
-        });
+        };
+        let client = self.client.clone();
+        let overlay = self.toasts.downgrade();
+        let del_kid = kid.to_owned();
+        let on_commit = move || {
+            let task = runtime::spawn(async move { client.history_del(&del_kid).await });
+            runtime::spawn_for_identity(async move {
+                let message = match task.await {
+                    Ok(Ok(())) => {
+                        pending.finish();
+                        return;
+                    }
+                    Ok(Err(e)) => history_error_message(&e),
+                    Err(_) => "后台任务失败".to_owned(),
+                };
+                pending.finish();
+                if let Some(page) = page.upgrade() {
+                    page.restore_removed(orig_idx, &snapshot, generation);
+                    page.toast(&message);
+                } else if let Some(overlay) = overlay.upgrade() {
+                    crate::toasts::show(&overlay, &message);
+                }
+            });
+        };
+        crate::toasts::show_with_undo(&self.toasts, "已删除观看记录", "撤销", on_undo, on_commit);
+    }
+
+    fn restore_removed(&self, orig_idx: u32, obj: &HistoryObject, generation: u32) {
+        if self.model.borrow().generation() != generation
+            || self
+                .find_object(&obj.item().delete_kid().unwrap_or_default())
+                .is_some()
+        {
+            return;
+        }
+        self.items
+            .insert_at(orig_idx.min(self.items.n_items()), obj.clone());
+        self.status_spinner.stop();
+        self.stack.set_visible_child_name("list");
     }
 
     fn find_object(&self, kid: &str) -> Option<HistoryObject> {
@@ -1272,26 +1312,16 @@ impl HistoryPage {
         None
     }
 
+    #[cfg(test)]
     fn remove_kid(&self, kid: &str) {
-        let n = self.items.n_items();
-        if n == 1 {
-            self.park_focus();
+        if let Some(i) = (0..self.items.n_items()).find(|&i| {
+            self.items
+                .item(i)
+                .and_downcast::<HistoryObject>()
+                .is_some_and(|obj| obj.item().delete_kid().as_deref() == Some(kid))
+        }) {
+            self.items.remove_at(i);
         }
-        for i in 0..n {
-            if let Some(obj) = self.items.item(i).and_downcast::<HistoryObject>()
-                && obj.item().delete_kid().as_deref() == Some(kid)
-            {
-                self.items.remove_at(i);
-                break;
-            }
-        }
-    }
-
-    fn clear_busy(&self, kid: &str, object: &HistoryObject) {
-        if let Some(obj) = self.find_object(kid) {
-            obj.set_busy(false);
-        }
-        object.set_busy(false);
     }
 
     fn show_status_loading(&self) {
@@ -1987,6 +2017,16 @@ mod tests {
         spin(20);
         assert_eq!(page_ui.items.n_items(), 4);
         assert_eq!(page_ui.items.section(1), (1, 3));
+        let snapshot = page_ui.find_object("archive_2").unwrap();
+        page_ui.start_remove(&snapshot, "archive_2");
+        assert!(page_ui.find_object("archive_2").is_none());
+        let undo = crate::toasts::undo_toast_for_test(&toasts);
+        undo.emit_by_name::<()>("button-clicked", &[]);
+        undo.dismiss();
+        assert_eq!(page_ui.items.n_items(), 4);
+        assert_eq!(page_ui.items.section(1), (1, 3));
+        assert!(page_ui.pending_removes.borrow().is_empty());
+        spin(900);
         fn collect_section_headers(w: &gtk4::Widget, out: &mut Vec<(String, bool)>) {
             if let Some(lbl) = w.downcast_ref::<gtk4::Label>()
                 && lbl.has_css_class(crate::theme::LIBRARY_SECTION_HEADER)

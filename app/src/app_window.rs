@@ -676,6 +676,7 @@ impl AppWindow {
             self.coordinator.qr_ttl(),
             on_change,
             hooks,
+            self.coordinator.cached_nav(),
         );
         let root = page.nav_page().clone();
         *self.account.borrow_mut() = Some(page);
@@ -779,6 +780,7 @@ impl AppWindow {
 
     fn mount_settings(self: &Rc<Self>) -> adw::NavigationPage {
         settings::build_page(settings::SettingsCtx {
+            toasts: Some(self.toasts.clone()),
             layout: Rc::clone(self.coordinator.layout()),
             toast: {
                 let this = Rc::downgrade(self);

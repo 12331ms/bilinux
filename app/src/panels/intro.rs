@@ -817,7 +817,7 @@ impl IntroPanel {
             *self.request_url.borrow_mut() = None;
             return;
         }
-        let url = bili_api::cover_url(face, 80, 80);
+        let url = crate::cover_cache::avatar_url(face);
         *self.request_url.borrow_mut() = Some(url.clone());
         let avatar = self.avatar.downgrade();
         let request_url = Rc::clone(&self.request_url);
@@ -830,7 +830,7 @@ impl IntroPanel {
                 return;
             };
             if let Some(texture) = texture {
-                avatar.set_custom_image(Some(texture));
+                crate::cover_cache::set_avatar_image(&avatar, texture);
             }
         });
     }

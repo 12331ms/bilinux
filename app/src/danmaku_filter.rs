@@ -19,6 +19,7 @@ use std::rc::{Rc, Weak};
 use bili_api::{Client, DmFilterKind, DmFilterRule};
 use danmaku::{FilterRule, FilterRules, RuleKind};
 use gtk4::glib;
+use gtk4::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::danmaku_layer::DanmakuLayer;
@@ -392,6 +393,54 @@ impl BlockEditor {
         }
     }
 
+    pub fn remove_with_undo(self: &Rc<Self>, kind: BlockKind, filter: &str) {
+        let Some(overlay) = self.toast_overlay() else {
+            self.remove(kind, filter);
+            return;
+        };
+        let index = self
+            .rules()
+            .iter()
+            .position(|rule| rule.same_key(kind, filter))
+            .unwrap_or(0);
+        let Some(rule) = self.edit(|rules| remove(rules, kind, filter)).flatten() else {
+            return;
+        };
+        let editor = Rc::downgrade(self);
+        let saved = rule.clone();
+        let on_undo = move || {
+            if let Some(editor) = editor.upgrade() {
+                editor.edit(|rules| {
+                    if !rules.iter().any(|r| r.same_key(saved.kind, &saved.filter)) {
+                        rules.insert(index.min(rules.len()), saved);
+                    }
+                });
+            }
+        };
+        let client = self.client.clone().filter(|_| self.logged_in());
+        let overlay_weak = overlay.downgrade();
+        let on_commit = move || {
+            if rule.cloud_id <= 0 {
+                return;
+            }
+            let Some(client) = client else {
+                return;
+            };
+            let task = runtime::spawn(async move { client.dm_filter_del(rule.cloud_id).await });
+            runtime::spawn_for_identity(async move {
+                let message = match task.await {
+                    Ok(Ok(())) => return,
+                    Ok(Err(e)) => cloud_error_text(&e, "云端屏蔽词未能删除"),
+                    Err(_) => "云端屏蔽词未能删除",
+                };
+                if let Some(overlay) = overlay_weak.upgrade() {
+                    crate::toasts::show(&overlay, message);
+                }
+            });
+        };
+        crate::toasts::show_with_undo(&overlay, "已删除屏蔽规则", "撤销", on_undo, on_commit);
+    }
+
     /// Turns one rule on or off (local only, like the web player).
     pub fn set_enabled(&self, kind: BlockKind, filter: &str, enabled: bool) {
         self.edit(|rules| {
@@ -456,7 +505,9 @@ impl BlockEditor {
     /// [`Self::toast`] with a button (「撤销」).
     pub fn toast_with_button(&self, message: &str, label: &str, on_click: impl Fn() + 'static) {
         match self.toast_overlay() {
-            Some(overlay) => crate::toasts::show_with_button(&overlay, message, label, on_click),
+            Some(overlay) => {
+                crate::toasts::show_countdown_with_button(&overlay, message, label, on_click)
+            }
             None => tracing::debug!("danmaku block: no toast overlay"),
         }
     }

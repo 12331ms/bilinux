@@ -551,7 +551,8 @@ mod imp {
             self.cover.reset_motion();
         }
 
-        /// Request the cover at the card's own allocated width (bind and
+        /// Use the inner cover width on every path so the card padding
+        /// cannot push recycled cards into another CDN bucket (bind and
         /// map entry points, for recycled cards that already hold a real
         /// allocation). First-layout and resize requests come from the
         /// cover's snapshot callback instead; see `request_cover_at`.
@@ -567,7 +568,7 @@ mod imp {
             if obj.width() < FEED_CELL_WIDTH {
                 return;
             }
-            self.request_at(obj.width().min(1280));
+            self.request_cover_at(self.cover.width());
         }
 
         /// Snapshot-time request at the cover widget's own width — the
@@ -594,11 +595,7 @@ mod imp {
             let Some(cache) = self.cache.borrow().clone() else {
                 return;
             };
-            let scale = obj
-                .native()
-                .and_then(|native| native.surface())
-                .map(|surface| surface.scale())
-                .unwrap_or(1.0);
+            let scale = crate::cover_cache::widget_scale(&*obj);
             let (w, h) = cover_size(logical, scale);
             let url = bili_api::cover_url(&base, w, h);
             if self.request_url.borrow().as_deref() == Some(url.as_str()) {
@@ -881,6 +878,7 @@ impl FeedCard {
         }
         imp.duration.set_label(&format_duration(data.duration));
         imp.cover.set_texture(None);
+        imp.cover.forget_reported_width();
         *imp.base_url.borrow_mut() = Some(data.cover.clone());
         *imp.request_url.borrow_mut() = None;
         *imp.cache.borrow_mut() = Some(Rc::clone(cache));

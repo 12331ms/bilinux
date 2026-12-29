@@ -431,17 +431,10 @@ impl RelatedRow {
             *imp.request_url.borrow_mut() = None;
             return;
         }
-        let scale = self
-            .native()
-            .and_then(|n| n.surface())
-            .map(|s| s.scale())
-            .unwrap_or(1.0);
+        let scale = crate::cover_cache::widget_scale(self);
         let (rw, rh) = match data {
             RelatedData::Archive(_) => cover_size(COVER_W, scale),
-            RelatedData::Pgc(_) => (
-                (f64::from(width) * scale).ceil() as u32,
-                (f64::from(height) * scale).ceil() as u32,
-            ),
+            RelatedData::Pgc(_) => crate::feed_model::poster_size(width, scale),
         };
         let url = bili_api::cover_url(pic, rw, rh);
         *imp.request_url.borrow_mut() = Some(url.clone());

@@ -28,12 +28,6 @@ const RATIO_MIN: f64 = 0.4;
 const RATIO_MAX: f64 = 2.5;
 /// Matches libadwaita's `card` radius (the tile's placeholder background).
 const RADIUS: f32 = 10.0;
-/// Single-picture request widths are rounded up to this step (fewer
-/// distinct CDN variants across scales).
-const SINGLE_STEP: u32 = 120;
-/// Grid-cell request sizes: step and cap (device pixels).
-const CELL_STEP: u32 = 60;
-const CELL_MAX: u32 = 480;
 
 /// Opens the viewer at a picture index.
 pub type OpenFn = Rc<dyn Fn(usize)>;
@@ -172,12 +166,10 @@ fn load_on_first_map(
     });
 }
 
-/// Surface scale of the window `widget` is in (1.0 before it is realized).
+/// Surface scale of the window `widget` is in (falls back to any open window
+/// surface before realization).
 pub fn surface_scale(widget: &impl IsA<gtk4::Widget>) -> f64 {
-    widget
-        .native()
-        .and_then(|n| n.surface())
-        .map_or(1.0, |s| s.scale())
+    crate::cover_cache::widget_scale(widget)
 }
 
 /// Request `url` through the cache and show it on `tile`, unless
@@ -247,25 +239,40 @@ fn single_ratio(w: u32, h: u32) -> f64 {
     (f64::from(w) / f64::from(h)).clamp(RATIO_MIN, RATIO_MAX)
 }
 
-/// Device-pixel width for a single picture: the column width at `scale`,
-/// rounded up to [`SINGLE_STEP`], never above the original width.
+/// Device-pixel width bucket for a single picture. Returns `0` (original)
+/// when the original image is already at or below the target bucket so hdslb
+/// skips lossy Q72 re-encoding.
 pub fn single_request_width(scale: f64, original_w: u32) -> u32 {
     let px = (f64::from(COLUMN_MAX_WIDTH) * scale.max(1.0)).ceil() as u32;
-    let rounded = px.div_ceil(SINGLE_STEP) * SINGLE_STEP;
-    if original_w > 0 {
-        rounded.min(original_w)
+    let w = if px <= 720 {
+        960
+    } else if px <= 1080 {
+        1440
     } else {
-        rounded
+        1920
+    };
+    if original_w > 0 && w >= original_w {
+        0
+    } else {
+        w
     }
 }
 
-/// Device-pixel side of a square grid crop for `columns` columns.
+/// Device-pixel side bucket of a square grid crop for `columns` columns.
 fn cell_request_px_for(scale: f64, columns: i32) -> u32 {
     let columns = columns.max(1);
     let cell = f64::from(COLUMN_MAX_WIDTH - SPACING * (columns - 1)) / f64::from(columns);
     let px = (cell * scale.max(1.0)).ceil() as u32;
-    let cap = (CELL_MAX * COLUMNS as u32) / columns as u32;
-    (px.div_ceil(CELL_STEP) * CELL_STEP).min(cap)
+    grid_request_px(px)
+}
+
+pub(super) fn grid_request_px(px: u32) -> u32 {
+    match px {
+        0..=239 => 320,
+        240..=359 => 480,
+        360..=540 => 720,
+        _ => 960,
+    }
 }
 
 #[cfg(test)]
@@ -497,28 +504,29 @@ mod tests {
     }
 
     #[test]
-    fn single_width_rounds_up_and_caps_at_original() {
-        assert_eq!(single_request_width(1.0, 0), 720);
-        assert_eq!(single_request_width(1.25, 0), 960);
-        assert_eq!(single_request_width(1.5, 0), 1080);
-        assert_eq!(single_request_width(2.0, 0), 1440);
-        assert_eq!(single_request_width(2.0, 1000), 1000);
+    fn single_width_buckets_and_preserves_small_original() {
+        assert_eq!(single_request_width(1.0, 0), 960);
+        assert_eq!(single_request_width(1.25, 0), 1440);
+        assert_eq!(single_request_width(1.5, 0), 1440);
+        assert_eq!(single_request_width(2.0, 0), 1920);
+        assert_eq!(single_request_width(2.0, 1000), 0);
+        assert_eq!(single_request_width(2.0, 2400), 1920);
         assert_eq!(
             single_request_width(0.5, 0),
-            720,
+            960,
             "scale below 1 is treated as 1"
         );
     }
 
     #[test]
-    fn cell_px_rounds_up_and_caps() {
-        assert_eq!(cell_request_px(1.0), 240);
-        assert_eq!(cell_request_px(1.5), 360);
-        assert_eq!(cell_request_px(2.0), 480);
-        assert_eq!(cell_request_px(3.0), CELL_MAX);
-        assert_eq!(cell_request_px_for(1.0, 2), 360);
-        assert_eq!(cell_request_px_for(1.5, 2), 540);
-        assert_eq!(cell_request_px_for(2.0, 2), 720);
-        assert_eq!(cell_request_px_for(3.0, 2), 720);
+    fn cell_px_buckets_by_scale_and_columns() {
+        assert_eq!(cell_request_px(1.0), 320);
+        assert_eq!(cell_request_px(1.5), 480);
+        assert_eq!(cell_request_px(2.0), 720);
+        assert_eq!(cell_request_px(3.0), 960);
+        assert_eq!(cell_request_px_for(1.0, 2), 480);
+        assert_eq!(cell_request_px_for(1.5, 2), 720);
+        assert_eq!(cell_request_px_for(2.0, 2), 960);
+        assert_eq!(cell_request_px_for(3.0, 2), 960);
     }
 }

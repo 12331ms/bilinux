@@ -543,6 +543,9 @@ pub struct SpacePage {
     own_mid: i64,
     owner_name: RefCell<String>,
     owner_face: RefCell<String>,
+    top_photo_settled: Cell<bool>,
+    top_photo_banner: RefCell<Option<String>>,
+    card_banner: RefCell<Option<String>>,
     model: RefCell<SpaceModel>,
     handlers: Rc<RefCell<Handlers>>,
     pgc_follow: Rc<PgcFollowStore>,
@@ -1023,6 +1026,9 @@ impl SpacePage {
             own_mid,
             owner_name: RefCell::new(owner_name.to_owned()),
             owner_face: RefCell::new(String::new()),
+            top_photo_settled: Cell::new(false),
+            top_photo_banner: RefCell::new(None),
+            card_banner: RefCell::new(None),
             model: RefCell::new(SpaceModel::new()),
             handlers,
             pgc_follow: Rc::clone(&pgc_follow),
@@ -1820,9 +1826,10 @@ impl SpacePage {
         }
     }
 
-    /// Fill the profile header once from `card` (anonymous usable; the
-    /// follow button calibrates `relation` itself, in parallel). Event-
-    /// driven, nothing here can retrigger a video redraw.
+    /// Fill the profile header once from `card` and `space_top_photo`
+    /// concurrently (the follow button calibrates `relation` itself, in
+    /// parallel). `card.banner` is used only if `space_top_photo` finishes
+    /// without a higher-resolution banner so the banner is never fetched twice.
     fn load_header(self: &Rc<Self>) {
         let client = self.client.clone();
         let mid = self.mid;
@@ -1839,6 +1846,26 @@ impl SpacePage {
                 Err(e) => tracing::debug!(error = %e, "space card join failed"),
             }
         });
+
+        let client = self.client.clone();
+        let this = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = runtime::spawn(async move { client.space_top_photo(mid).await }).await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            match result {
+                Ok(Ok(banner)) => this.on_top_photo_loaded(banner),
+                Ok(Err(e)) => {
+                    tracing::debug!(error = %e, "space top photo failed");
+                    this.on_top_photo_loaded(None);
+                }
+                Err(e) => {
+                    tracing::debug!(error = %e, "space top photo join failed");
+                    this.on_top_photo_loaded(None);
+                }
+            }
+        });
     }
 
     fn on_card_loaded(self: &Rc<Self>, card: bili_api::SpaceCard) {
@@ -1846,8 +1873,37 @@ impl SpacePage {
             *self.owner_name.borrow_mut() = card.name.clone();
         }
         *self.owner_face.borrow_mut() = card.face.clone();
-        self.header.set_card(&card, &self.cache);
+        if self.offline {
+            let mut offline_card = card.clone();
+            offline_card.face.clear();
+            offline_card.banner.clear();
+            self.header.set_card(&offline_card, &self.cache);
+        } else {
+            self.header.set_card_profile(&card, &self.cache);
+            let fallback = (!card.banner.is_empty()).then(|| card.banner.clone());
+            *self.card_banner.borrow_mut() = fallback.clone();
+            if self.top_photo_settled.get()
+                && self.top_photo_banner.borrow().is_none()
+                && let Some(url) = fallback
+            {
+                self.header.set_banner(&url, &self.cache);
+            }
+        }
         self.arc_count.update(CountSource::Card, card.archive_count);
+    }
+
+    fn on_top_photo_loaded(&self, banner: Option<String>) {
+        self.top_photo_settled.set(true);
+        if self.offline {
+            return;
+        }
+        let banner = banner.filter(|s| !s.is_empty());
+        if let Some(url) = banner {
+            *self.top_photo_banner.borrow_mut() = Some(url.clone());
+            self.header.set_banner(&url, &self.cache);
+        } else if let Some(fallback) = self.card_banner.borrow().clone() {
+            self.header.set_banner(&fallback, &self.cache);
+        }
     }
 
     /// Counts are independent of the tab loaders. Failure leaves each chip
@@ -3564,7 +3620,8 @@ mod tests {
         assert_eq!(stats_box.halign(), gtk4::Align::Start);
         assert_eq!(body_row.orientation(), gtk4::Orientation::Vertical);
         assert!(root.has_css_class(theme::SPACE_HEADER_NARROW));
-        assert_eq!(banner.measure(gtk4::Orientation::Vertical, -1).0, 96);
+        let (base_min_h, base_nat_h, _, _) = banner.measure(gtk4::Orientation::Vertical, -1);
+        assert_eq!((base_min_h, base_nat_h), (96, 360));
         assert_eq!(
             hdr.whisper_button().parent().as_ref(),
             Some(narrow_box.upcast_ref())
@@ -3583,7 +3640,8 @@ mod tests {
         assert!(wide_box.is_visible());
         assert!(!narrow_box.is_visible());
         assert!(!root.has_css_class(theme::SPACE_HEADER_NARROW));
-        assert_eq!(banner.measure(gtk4::Orientation::Vertical, -1).0, 112);
+        let (base_min_h, base_nat_h, _, _) = banner.measure(gtk4::Orientation::Vertical, -1);
+        assert_eq!((base_min_h, base_nat_h), (96, 360));
         assert_eq!(
             hdr.whisper_button().parent().as_ref(),
             Some(wide_box.upcast_ref())
@@ -3632,6 +3690,66 @@ mod tests {
         assert!(!vip.is_visible());
         assert!(!official_row.is_visible());
         assert!(!expand_btn.is_visible());
+
+        for (width, height) in [(400, 96), (896, 140), (1792, 280), (3000, 360)] {
+            let (min_h, nat_h, _, _) = banner.measure(gtk4::Orientation::Vertical, width);
+            assert_eq!((min_h, nat_h), (96, height));
+        }
+        assert_eq!(banner.request_mode(), gtk4::SizeRequestMode::HeightForWidth);
+        let header_win = gtk4::Window::builder()
+            .default_width(1400)
+            .default_height(500)
+            .child(root)
+            .build();
+        header_win.present();
+        crate::pages::settings::tests::settle(400);
+        assert!(
+            banner.height() >= 190,
+            "expected proportional banner height at 1400px width, got {}",
+            banner.height()
+        );
+        let check_avatar = || {
+            let avatar = hdr.test_avatar_ring().compute_bounds(root).unwrap();
+            let cover = banner.compute_bounds(root).unwrap();
+            assert!((avatar.y() - (cover.y() + cover.height() - 36.0)).abs() <= 1.0);
+            assert!((avatar.x() - cover.x() - 20.0).abs() <= 1.0);
+        };
+        check_avatar();
+        let fitting_sign = bili_api::SpaceCard {
+            sign: "这是用于检查简介真实换行的文本，不应根据字符数量显示展开按钮。".repeat(3),
+            ..full.clone()
+        };
+        hdr.set_card(&fitting_sign, &cache);
+        crate::pages::settings::tests::settle(300);
+        assert!(
+            !expand_btn.is_visible(),
+            "wide bio longer than 62 characters fits in two lines"
+        );
+        header_win.set_default_size(520, 500);
+        crate::pages::settings::tests::settle(400);
+        assert!(
+            banner.height() <= 105,
+            "expected compact banner height at 520px width, got {}",
+            banner.height()
+        );
+        assert!(expand_btn.is_visible(), "narrow bio overflows two lines");
+        hdr.toggle_sign_expand();
+        header_win.set_default_size(1400, 500);
+        crate::pages::settings::tests::settle(400);
+        assert!(!expand_btn.is_visible());
+        assert_eq!(sign_label.lines(), 2, "widening auto-collapses the bio");
+        check_avatar();
+        let header_paints = Rc::new(Cell::new(0));
+        let counter = Rc::clone(&header_paints);
+        let clock = header_win.frame_clock().unwrap();
+        let paint_id = clock.connect_after_paint(move |_| counter.set(counter.get() + 1));
+        crate::pages::settings::tests::settle(500);
+        clock.disconnect(paint_id);
+        assert_eq!(header_paints.get(), 0, "settled bio must emit zero paints");
+        header_win.set_child(None::<&gtk4::Widget>);
+        header_win.destroy();
+        drop(header_win);
+        crate::pages::settings::tests::settle(50);
 
         // 2. SpacePage: upload GridView is a direct child of ScrolledWindow,
         //    header revealer & stuck bar toggle cleanly.

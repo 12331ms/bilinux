@@ -21,6 +21,7 @@
 - 通用顶栏与芯片：`ICON_BTN`（32×32 flat）、`CHIP_BTN`（32 高选中 `--bilinux-fill-select`）、`CHIP_BADGE`；导航轨 `RAIL_*` 见 rail；外壳 `SHELL_*` / `PAGE_*` 见 page-chrome。
 - 空间 `SPACE_*` / `CHIP_COUNT`（space-page）；合集 `COLLECTION_TAG*`（space-seasons）；资料库 `LIBRARY_*` / `FAV_*`（fav-page、library-pages）；账户 `QR_*` / `ACCOUNT_*` / `ERROR_*` / `OVERVIEW_TILE`（mine-overview）。
 - 关注与合集（`follow_season_css()`）：`FOLLOW_CHIP_SCROLL`、`USER_ROW*`、`FOLLOW_DIALOG_*`、`CREATOR_BTN`（follow-manage、follow-dialogs）。
+- 关于页（`settings_css()`，零写死色）：`ABOUT_HERO`（`bilinux-about-hero`，居中标识区留白）、`ABOUT_ICON`（`bilinux-about-icon`，96px 全彩应用图标）、`ABOUT_NAME`（`bilinux-about-name`，应用名称）、`ABOUT_VERSION`（`bilinux-about-version`，可复制版本号的胶囊按钮）。颜色引用主题变量，圆角使用 `--bilinux-radius-pill`。
 - 设置页（`settings_css()`）：`SETTINGS_*`（settings-page）、`SHORTCUT_*`（shortcuts）；消息页（`messages_css()`）：`MSG_*`/`WHISPER_*`（messages-page）。
 - 次级浮层与对话框（`overlays_css()`，零写死色）：`NEUTRAL_PILL`、`COIN_OPTION*`、`DIALOG_ERROR_ROW`、`DIALOG_SINGLE_LIST`、`DIALOG_CHECK`、`CONFIRM_WARN`、`DESTRUCTIVE_TEXT`、`REPOST_INPUT`、`MENTION_GROUP`、`EMOTE_SEP` / `EMOTE_TABS*` 及原生 `popover.menu` 几何。
 - 例外：二维码 `--bilinux-qr-bg` / `--bilinux-qr-fg`（白底黑码）；动态视频块 `.bilinux-dyn-video-bar`（`--bilinux-scrim-bar` = `rgb(0 0 0 / 0.65)` 渐变遮罩 + 白字）与「长图」角标（`.bilinux-duration`）属封面叠层写死色；看图层 `.bilinux-image-viewer` 写死 `#000`；直播 SC `.bilinux-sc-card` / `.bilinux-sc-price` / `.bilinux-sc-tier-1…-6` 写死 B 站档色（见 live-sc-style）。均不可用于普通界面。

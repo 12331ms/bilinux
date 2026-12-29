@@ -51,12 +51,9 @@ pub struct LiveInfoPanel {
     badge_icon: gtk4::Image,
     badge_icon_name: Cell<&'static str>,
     badge_label: gtk4::Label,
-    retry_child: gtk4::FlowBoxChild,
     retry: gtk4::Button,
     room_id_label: gtk4::Label,
-    online_child: gtk4::FlowBoxChild,
     online_label: gtk4::Label,
-    elapsed_child: gtk4::FlowBoxChild,
     elapsed_label: gtk4::Label,
     avatar: adw::Avatar,
     streamer_name: gtk4::Label,
@@ -123,26 +120,21 @@ impl LiveInfoPanel {
         let online_label = meta_label();
         let elapsed_label = meta_label();
 
-        let badge_child = flow_child(&badge, true);
-        let retry_child = flow_child(&retry, false);
-        let room_id_child = flow_child(&room_id_label, true);
-        let online_child = flow_child(&online_label, false);
-        let elapsed_child = flow_child(&elapsed_label, false);
-
-        let meta_flow = gtk4::FlowBox::builder()
-            .selection_mode(gtk4::SelectionMode::None)
-            .homogeneous(false)
-            .min_children_per_line(1)
-            .max_children_per_line(16)
-            .row_spacing(4)
-            .column_spacing(8)
-            .valign(gtk4::Align::Center)
-            .build();
-        meta_flow.append(&badge_child);
-        meta_flow.append(&retry_child);
-        meta_flow.append(&room_id_child);
-        meta_flow.append(&online_child);
-        meta_flow.append(&elapsed_child);
+        let meta_wrap = crate::widgets::wrap_box::WrapBox::new(4, 8);
+        for child in [
+            badge.upcast_ref::<gtk4::Widget>(),
+            retry.upcast_ref(),
+            room_id_label.upcast_ref(),
+            online_label.upcast_ref(),
+            elapsed_label.upcast_ref(),
+        ] {
+            child.set_halign(gtk4::Align::Start);
+            child.set_valign(gtk4::Align::Center);
+            meta_wrap.append(child);
+        }
+        retry.set_visible(false);
+        online_label.set_visible(false);
+        elapsed_label.set_visible(false);
 
         let left_col = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -151,7 +143,7 @@ impl LiveInfoPanel {
             .valign(gtk4::Align::Center)
             .build();
         left_col.append(&title);
-        left_col.append(&meta_flow);
+        left_col.append(&meta_wrap);
 
         let avatar = adw::Avatar::new(AVATAR_SIZE, uname.as_deref(), true);
         let avatar_ring = gtk4::Box::builder()
@@ -251,12 +243,9 @@ impl LiveInfoPanel {
             badge_icon,
             badge_icon_name: Cell::new(initial_icon),
             badge_label,
-            retry_child,
             retry,
             room_id_label,
-            online_child,
             online_label,
-            elapsed_child,
             elapsed_label,
             avatar,
             streamer_name,
@@ -321,16 +310,8 @@ impl LiveInfoPanel {
     fn apply_info_parts(&self, room: &LiveRoom, now_unix: i64) {
         let parts = live::header_info_parts(room, now_unix);
         set_if_changed(&self.room_id_label, &parts.room_id);
-        set_optional_item(
-            &self.online_child,
-            &self.online_label,
-            parts.online.as_deref(),
-        );
-        set_optional_item(
-            &self.elapsed_child,
-            &self.elapsed_label,
-            parts.elapsed.as_deref(),
-        );
+        set_optional_item(&self.online_label, parts.online.as_deref());
+        set_optional_item(&self.elapsed_label, parts.elapsed.as_deref());
     }
 
     pub fn set_state(&self, state: LiveState, opened_offline: bool) {
@@ -350,8 +331,8 @@ impl LiveInfoPanel {
             }
         }
         let failed = state == LiveState::Failed;
-        if self.retry_child.is_visible() != failed {
-            self.retry_child.set_visible(failed);
+        if self.retry.is_visible() != failed {
+            self.retry.set_visible(failed);
         }
     }
 
@@ -412,14 +393,14 @@ impl LiveInfoPanel {
         if card.face.is_empty() {
             return;
         }
-        let url = bili_api::cover_url(&card.face, 96, 96);
+        let url = crate::cover_cache::avatar_url(&card.face);
         let weak = Rc::downgrade(self);
         self.cache.request_once(&url, move |texture| {
             if let Some(panel) = weak.upgrade()
                 && !panel.torn_down.get()
                 && let Some(texture) = texture
             {
-                panel.avatar.set_custom_image(Some(texture));
+                crate::cover_cache::set_avatar_image(&panel.avatar, texture);
             }
         });
     }
@@ -436,14 +417,6 @@ fn meta_label() -> gtk4::Label {
         .xalign(0.0)
         .valign(gtk4::Align::Center)
         .css_classes(["dim-label", theme::LIVE_META])
-        .build()
-}
-
-fn flow_child(widget: &impl IsA<gtk4::Widget>, visible: bool) -> gtk4::FlowBoxChild {
-    gtk4::FlowBoxChild::builder()
-        .child(widget)
-        .focusable(false)
-        .visible(visible)
         .build()
 }
 
@@ -466,17 +439,17 @@ fn set_if_changed(label: &gtk4::Label, text: &str) {
     }
 }
 
-fn set_optional_item(child: &gtk4::FlowBoxChild, label: &gtk4::Label, text: Option<&str>) {
+fn set_optional_item(label: &gtk4::Label, text: Option<&str>) {
     match text {
         Some(text) => {
             set_if_changed(label, text);
-            if !child.is_visible() {
-                child.set_visible(true);
+            if !label.is_visible() {
+                label.set_visible(true);
             }
         }
         None => {
-            if child.is_visible() {
-                child.set_visible(false);
+            if label.is_visible() {
+                label.set_visible(false);
             }
         }
     }
@@ -551,7 +524,39 @@ mod tests {
             "width >= 900 must be horizontal"
         );
         assert!(panel.badge.has_css_class(theme::LIVE_BADGE_LIVE));
-        assert!(!panel.retry_child.is_visible());
+        let meta_wrap = panel.badge.parent().expect("meta wrap parent");
+        let badge_bounds = panel
+            .badge
+            .compute_bounds(&meta_wrap)
+            .expect("badge bounds");
+        let room_bounds = panel
+            .room_id_label
+            .compute_bounds(&meta_wrap)
+            .expect("room id bounds");
+        let online_bounds = panel
+            .online_label
+            .compute_bounds(&meta_wrap)
+            .expect("online bounds");
+        assert_eq!(
+            badge_bounds.width().round() as i32,
+            panel.badge.measure(gtk4::Orientation::Horizontal, -1).1,
+            "badge outer width must tightly fit its content"
+        );
+        assert!(badge_bounds.width() < room_bounds.width());
+        assert_eq!(
+            (room_bounds.x() - (badge_bounds.x() + badge_bounds.width())).round() as i32,
+            8,
+            "no trailing gap between badge and room id beyond WrapBox spacing"
+        );
+        assert_eq!(
+            online_bounds.width().round() as i32,
+            panel
+                .online_label
+                .measure(gtk4::Orientation::Horizontal, -1)
+                .1,
+            "online label width must tightly fit its content"
+        );
+        assert!(!panel.retry.is_visible());
 
         // Idle + unchanged 30 s room refresh: strictly 0 drawn frames.
         let clock = window.frame_clock().expect("realized window");
@@ -568,10 +573,10 @@ mod tests {
 
         // Failed state shows retry and removes live accent; Playing restores.
         panel.set_state(LiveState::Failed, false);
-        assert!(panel.retry_child.is_visible());
+        assert!(panel.retry.is_visible());
         assert!(!panel.badge.has_css_class(theme::LIVE_BADGE_LIVE));
         panel.set_state(LiveState::Playing, false);
-        assert!(!panel.retry_child.is_visible());
+        assert!(!panel.retry.is_visible());
         assert!(panel.badge.has_css_class(theme::LIVE_BADGE_LIVE));
 
         // Narrow (< 900 px): three-tier vertical layout.

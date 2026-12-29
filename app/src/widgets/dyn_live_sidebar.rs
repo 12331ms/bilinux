@@ -507,11 +507,11 @@ impl DynLiveSidebar {
         }
 
         if !user.face.is_empty() {
-            let url = bili_api::cover_url(&user.face, 96, 96);
+            let url = crate::cover_cache::avatar_url(&user.face);
             let weak = avatar.downgrade();
             cache.request_once(&url, move |texture| {
                 if let (Some(avatar), Some(texture)) = (weak.upgrade(), texture) {
-                    avatar.set_custom_image(Some(texture));
+                    crate::cover_cache::set_avatar_image(&avatar, texture);
                 }
             });
         }

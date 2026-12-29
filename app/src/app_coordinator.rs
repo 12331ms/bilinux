@@ -74,6 +74,7 @@ pub struct AppCoordinator {
     dyn_store: Rc<DynStateStore>,
     pgc_follow: Rc<PgcFollowStore>,
     login: RefCell<LoginState>,
+    boot_nav: RefCell<Option<bili_api::NavInfo>>,
     session_booted: Cell<bool>,
     session_settled: Cell<bool>,
     main_window: RefCell<Weak<AppWindow>>,
@@ -141,6 +142,7 @@ impl AppCoordinator {
             dyn_store,
             pgc_follow,
             login: RefCell::new(LoginState::LoggedOut),
+            boot_nav: RefCell::new(None),
             session_booted: Cell::new(false),
             session_settled: Cell::new(false),
             main_window: RefCell::new(Weak::new()),
@@ -275,6 +277,19 @@ impl AppCoordinator {
         }
     }
 
+    /// Cached `NavInfo` from startup bootstrap when still logged in as that user.
+    pub fn cached_nav(&self) -> Option<bili_api::NavInfo> {
+        let mid = self.own_mid();
+        if mid <= 0 {
+            return None;
+        }
+        self.boot_nav
+            .borrow()
+            .as_ref()
+            .filter(|nav| nav.is_login && nav.mid == mid)
+            .cloned()
+    }
+
     /// Whether startup session bootstrap has settled (or the account page has
     /// already reported a state), so a recreated main window should load the
     /// home feed immediately instead of waiting for `on_boot_login`.
@@ -307,13 +322,20 @@ impl AppCoordinator {
                 return;
             }
             let state = match result {
-                Ok(Ok(account::Boot::LoggedIn(nav))) => LoginState::LoggedIn {
-                    uname: nav.uname,
-                    mid: nav.mid,
-                    face: nav.face,
-                },
-                Ok(Ok(account::Boot::Guest | account::Boot::NeedQr)) => LoginState::LoggedOut,
+                Ok(Ok(account::Boot::LoggedIn(nav))) => {
+                    *coord.boot_nav.borrow_mut() = Some(nav.clone());
+                    LoginState::LoggedIn {
+                        uname: nav.uname,
+                        mid: nav.mid,
+                        face: nav.face,
+                    }
+                }
+                Ok(Ok(account::Boot::Guest | account::Boot::NeedQr)) => {
+                    *coord.boot_nav.borrow_mut() = None;
+                    LoginState::LoggedOut
+                }
                 Ok(Err(err)) => {
+                    *coord.boot_nav.borrow_mut() = None;
                     tracing::warn!(kind = ?err.kind, detail = %err.detail, "startup session restore failed");
                     let msg = match err.kind {
                         account::AccountErrorKind::Keyring => {
@@ -328,6 +350,7 @@ impl AppCoordinator {
                     LoginState::LoggedOut
                 }
                 Err(_) => {
+                    *coord.boot_nav.borrow_mut() = None;
                     tracing::warn!("startup session restore task failed");
                     coord
                         .boot_toast
@@ -358,6 +381,9 @@ impl AppCoordinator {
             return;
         }
         let logout = matches!(state, LoginState::LoggedOut);
+        if logout {
+            *self.boot_nav.borrow_mut() = None;
+        }
         *self.login.borrow_mut() = state.clone();
         self.apply_shared_login(&state);
         let main = self.main_window.borrow().upgrade();
@@ -383,6 +409,7 @@ impl AppCoordinator {
     /// cannot linger, and reset the browsing window's stacks.
     pub fn on_identity_switch(&self, kind: IdentitySwitchKind) {
         crate::toasts::discard_undo_toasts();
+        *self.boot_nav.borrow_mut() = None;
         self.dyn_store.reset_for_identity();
         self.pgc_follow.reset_identity(false, 0);
         self.pending_background_tabs.borrow_mut().clear();

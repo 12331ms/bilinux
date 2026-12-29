@@ -8,8 +8,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use bili_api::SpaceCard;
-use gtk4::glib;
+use gtk4::glib::subclass::types::ObjectSubclassIsExt;
 use gtk4::prelude::*;
+use gtk4::subclass::prelude::*;
+use gtk4::{gdk, glib};
 use libadwaita as adw;
 
 use crate::cover_cache::CoverCache;
@@ -21,17 +23,17 @@ use crate::widgets::cover_picture::CoverPicture;
 /// Avatar size in logical pixels.
 pub const SPACE_AVATAR_SIZE: i32 = 72;
 
-const BANNER_HEIGHT_WIDE: i32 = 112;
-const BANNER_HEIGHT_NARROW: i32 = 96;
+const BANNER_ASPECT_RATIO: f64 = 6.4;
+const BANNER_MIN_HEIGHT: i32 = 96;
+const BANNER_MAX_HEIGHT: i32 = 360;
 const BANNER_RADIUS: f32 = 14.0;
 const SIGN_MAX_LINES: i32 = 2;
-const SIGN_MAX_WIDTH_CHARS: i32 = 62;
 const STAT_PLACEHOLDER: &str = "…";
 
 pub struct SpaceHeader {
     root: gtk4::Box,
     banner: CoverPicture,
-    banner_base: Rc<RefCell<String>>,
+    overlay: gtk4::Overlay,
     banner_slot: Rc<RefCell<Option<String>>>,
     avatar_ring: gtk4::Box,
     avatar: adw::Avatar,
@@ -51,6 +53,9 @@ pub struct SpaceHeader {
     official_label: gtk4::Label,
     sign_box: gtk4::Box,
     sign_label: gtk4::Label,
+    sign_layout: SignLayout,
+    sign_dirty: Cell<bool>,
+    sign_check_pending: Cell<bool>,
     expand_btn: gtk4::Button,
     sign_expanded: Cell<bool>,
     followers: gtk4::Label,
@@ -74,7 +79,8 @@ impl SpaceHeader {
         let banner = CoverPicture::new();
         banner.set_hexpand(true);
         banner.set_radius(BANNER_RADIUS);
-        banner.set_fixed_height(BANNER_HEIGHT_WIDE);
+        banner.set_aspect_ratio(BANNER_ASPECT_RATIO);
+        banner.set_height_bounds(BANNER_MIN_HEIGHT, BANNER_MAX_HEIGHT);
         banner.set_css_classes(&["bilinux-cover", theme::SPACE_BANNER]);
 
         let narrow_action_row = gtk4::Box::builder()
@@ -90,8 +96,6 @@ impl SpaceHeader {
         let avatar_ring = gtk4::Box::builder()
             .halign(gtk4::Align::Start)
             .valign(gtk4::Align::Start)
-            .margin_start(20)
-            .margin_top(76)
             .css_classes([theme::SPACE_AVATAR_RING])
             .build();
         let avatar_badge = OfficialBadge::avatar(22);
@@ -147,7 +151,6 @@ impl SpaceHeader {
             .xalign(0.0)
             .wrap(true)
             .wrap_mode(gtk4::pango::WrapMode::WordChar)
-            .max_width_chars(SIGN_MAX_WIDTH_CHARS)
             .lines(SIGN_MAX_LINES)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .css_classes(["bilinux-feed-caption"])
@@ -164,7 +167,11 @@ impl SpaceHeader {
             .margin_top(2)
             .visible(false)
             .build();
-        sign_box.append(&sign_label);
+        let sign_layout: SignLayout = glib::Object::new();
+        let sign_bin = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        sign_bin.set_layout_manager(Some(sign_layout.clone()));
+        sign_bin.append(&sign_label);
+        sign_box.append(&sign_bin);
         sign_box.append(&expand_btn);
 
         let uid_label = gtk4::Label::builder()
@@ -277,7 +284,7 @@ impl SpaceHeader {
         let this = Rc::new(Self {
             root,
             banner,
-            banner_base: Rc::new(RefCell::new(String::new())),
+            overlay,
             banner_slot: Rc::new(RefCell::new(None)),
             avatar_ring,
             avatar,
@@ -297,6 +304,9 @@ impl SpaceHeader {
             official_label,
             sign_box,
             sign_label,
+            sign_layout,
+            sign_dirty: Cell::new(true),
+            sign_check_pending: Cell::new(false),
             expand_btn,
             sign_expanded: Cell::new(false),
             followers,
@@ -309,6 +319,39 @@ impl SpaceHeader {
             narrow: Cell::new(false),
         });
 
+        {
+            let weak = Rc::downgrade(&this);
+            this.overlay
+                .connect_get_child_position(move |overlay, child| {
+                    let this = weak.upgrade()?;
+                    if child != this.avatar_ring.upcast_ref::<gtk4::Widget>() {
+                        return None;
+                    }
+                    let x = if this.narrow.get() { 12 } else { 20 };
+                    let banner_h = if this.banner.height() > 0 {
+                        this.banner.height()
+                    } else {
+                        this.banner
+                            .measure(gtk4::Orientation::Vertical, overlay.width())
+                            .1
+                    };
+                    let (_, nat) = child.preferred_size();
+                    Some(gdk::Rectangle::new(
+                        x,
+                        (banner_h - 36).max(0),
+                        nat.width(),
+                        nat.height(),
+                    ))
+                });
+        }
+        {
+            let weak = Rc::downgrade(&this);
+            *this.sign_layout.imp().on_width.borrow_mut() = Some(Box::new(move || {
+                if let Some(this) = weak.upgrade() {
+                    this.schedule_sign_overflow_check();
+                }
+            }));
+        }
         {
             let weak = Rc::downgrade(&this);
             this.expand_btn.connect_clicked(move |_| {
@@ -356,9 +399,6 @@ impl SpaceHeader {
         }
         if narrow {
             self.root.add_css_class(theme::SPACE_HEADER_NARROW);
-            self.banner.set_fixed_height(BANNER_HEIGHT_NARROW);
-            self.avatar_ring.set_margin_start(12);
-            self.avatar_ring.set_margin_top(60);
             move_child(&self.whisper_btn, &self.narrow_action_row);
             move_child(&self.follow_btn, &self.narrow_action_row);
             self.narrow_action_row.set_visible(true);
@@ -373,9 +413,6 @@ impl SpaceHeader {
             self.info_box.set_margin_start(0);
         } else {
             self.root.remove_css_class(theme::SPACE_HEADER_NARROW);
-            self.banner.set_fixed_height(BANNER_HEIGHT_WIDE);
-            self.avatar_ring.set_margin_start(20);
-            self.avatar_ring.set_margin_top(76);
             move_child(&self.whisper_btn, &self.wide_action_box);
             move_child(&self.follow_btn, &self.wide_action_box);
             self.narrow_action_row.set_visible(false);
@@ -389,12 +426,15 @@ impl SpaceHeader {
             self.name_row.set_halign(gtk4::Align::Fill);
             self.info_box.set_margin_start(112);
         }
-        if !self.sign_expanded.get() && self.sign_box.is_visible() {
-            self.schedule_sign_overflow_check();
-        }
+        self.overlay.queue_allocate();
     }
 
     pub fn set_card(self: &Rc<Self>, card: &SpaceCard, cache: &Rc<CoverCache>) {
+        self.set_card_profile(card, cache);
+        self.set_banner(&card.banner, cache);
+    }
+
+    pub fn set_card_profile(self: &Rc<Self>, card: &SpaceCard, cache: &Rc<CoverCache>) {
         self.name.set_label(&card.name);
         self.avatar.set_text(Some(&card.name));
         self.followers.set_label(&format_views(card.follower));
@@ -405,7 +445,10 @@ impl SpaceHeader {
         self.apply_official(card);
         self.apply_sign(&card.sign);
         self.load_avatar(&card.face, cache);
-        self.load_banner(&card.banner, cache);
+    }
+
+    pub fn set_banner(&self, banner_url: &str, cache: &Rc<CoverCache>) {
+        self.load_banner(banner_url, cache);
     }
 
     fn apply_badges(&self, card: &SpaceCard) {
@@ -449,25 +492,41 @@ impl SpaceHeader {
         }
         self.sign_label.set_label(sign);
         self.sign_box.set_visible(true);
-        let approx_overflow =
-            sign.lines().count() > 2 || sign.chars().count() > SIGN_MAX_WIDTH_CHARS as usize;
-        self.expand_btn.set_visible(approx_overflow);
-
-        // Refine button visibility against the actual laid-out Pango wrap.
-        self.schedule_sign_overflow_check();
+        self.sign_dirty.set(true);
+        self.sign_layout.imp().dirty.set(true);
+        if self.sign_label.width() > 0 {
+            self.sync_sign_overflow();
+        } else {
+            self.expand_btn
+                .set_visible(sign.lines().count() > SIGN_MAX_LINES as usize);
+        }
+        self.sign_label.queue_allocate();
     }
 
     fn schedule_sign_overflow_check(self: &Rc<Self>) {
+        if self.sign_check_pending.replace(true) {
+            return;
+        }
         let weak = Rc::downgrade(self);
         glib::idle_add_local_once(move || {
-            let Some(this) = weak.upgrade() else {
-                return;
-            };
-            if !this.sign_expanded.get() && this.sign_box.is_visible() {
-                this.expand_btn
-                    .set_visible(this.sign_label.layout().is_ellipsized());
+            if let Some(this) = weak.upgrade() {
+                this.sign_check_pending.set(false);
+                this.sync_sign_overflow();
             }
         });
+    }
+
+    fn sync_sign_overflow(&self) {
+        let width = self.sign_label.width();
+        if width <= 0 || !self.sign_box.is_visible() {
+            return;
+        }
+        self.sign_dirty.set(false);
+        let overflows = text_overflows_lines(&self.sign_label, width, SIGN_MAX_LINES);
+        if !overflows && self.sign_expanded.get() {
+            self.toggle_sign_expand();
+        }
+        self.expand_btn.set_visible(overflows);
     }
 
     pub(crate) fn toggle_sign_expand(&self) {
@@ -490,40 +549,27 @@ impl SpaceHeader {
         if face.is_empty() {
             return;
         }
-        let px = SPACE_AVATAR_SIZE.unsigned_abs() * 2;
-        let url = bili_api::cover_url(face, px, px);
+        let url = bili_api::cover_url(face, 160, 160);
         let avatar = self.avatar.downgrade();
         cache.request_once(&url, move |texture| {
             if let (Some(avatar), Some(texture)) = (avatar.upgrade(), texture) {
-                avatar.set_custom_image(Some(texture));
+                crate::cover_cache::set_avatar_image(&avatar, texture);
             }
         });
     }
 
     fn load_banner(&self, banner_url: &str, cache: &Rc<CoverCache>) {
-        *self.banner_base.borrow_mut() = banner_url.to_owned();
         if banner_url.is_empty() {
             *self.banner_slot.borrow_mut() = None;
             self.banner.set_texture(None);
             return;
         }
-        let banner = self.banner.downgrade();
-        let base = Rc::clone(&self.banner_base);
-        let slot = Rc::clone(&self.banner_slot);
-        let cache_weak = Rc::downgrade(cache);
-        self.banner.set_width_callback(move |w| {
-            let (Some(banner), Some(cache)) = (banner.upgrade(), cache_weak.upgrade()) else {
-                return;
-            };
-            let url = base.borrow();
-            if !url.is_empty() {
-                cache.request_image_width(&banner, &slot, &url, w);
-            }
-        });
-        let w = self.banner.width();
-        if w > 0 {
-            cache.request_image_width(&self.banner, &self.banner_slot, banner_url, w);
-        }
+        cache.request_original_image(&self.banner, &self.banner_slot, banner_url);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_avatar_ring(&self) -> &gtk4::Box {
+        &self.avatar_ring
     }
 
     #[cfg(test)]
@@ -578,4 +624,67 @@ fn move_child(child: &impl IsA<gtk4::Widget>, target: &gtk4::Box) {
         parent.remove(child);
     }
     target.append(child);
+}
+
+fn text_overflows_lines(label: &gtk4::Label, width_px: i32, max_lines: i32) -> bool {
+    let layout = label.create_pango_layout(Some(&label.label()));
+    layout.set_wrap(gtk4::pango::WrapMode::WordChar);
+    layout.set_width(width_px.saturating_mul(gtk4::pango::SCALE));
+    layout.line_count() > max_lines
+}
+
+type WidthObserver = Box<dyn Fn()>;
+
+mod sign_layout_imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct SignLayout {
+        pub(super) width: Cell<i32>,
+        pub(super) dirty: Cell<bool>,
+        pub(super) on_width: RefCell<Option<WidthObserver>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for SignLayout {
+        const NAME: &'static str = "BilinuxSpaceSignLayout";
+        type Type = super::SignLayout;
+        type ParentType = gtk4::LayoutManager;
+    }
+
+    impl ObjectImpl for SignLayout {}
+
+    impl LayoutManagerImpl for SignLayout {
+        fn request_mode(&self, _widget: &gtk4::Widget) -> gtk4::SizeRequestMode {
+            gtk4::SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(
+            &self,
+            widget: &gtk4::Widget,
+            orientation: gtk4::Orientation,
+            for_size: i32,
+        ) -> (i32, i32, i32, i32) {
+            widget
+                .first_child()
+                .filter(|child| child.should_layout())
+                .map_or((0, 0, -1, -1), |child| child.measure(orientation, for_size))
+        }
+
+        fn allocate(&self, widget: &gtk4::Widget, width: i32, height: i32, baseline: i32) {
+            if let Some(child) = widget.first_child().filter(|child| child.should_layout()) {
+                child.allocate(width, height, baseline, None);
+            }
+            if width > 0
+                && (self.width.replace(width) != width || self.dirty.replace(false))
+                && let Some(on_width) = self.on_width.borrow().as_ref()
+            {
+                on_width();
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct SignLayout(ObjectSubclass<sign_layout_imp::SignLayout>) @extends gtk4::LayoutManager;
 }

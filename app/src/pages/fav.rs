@@ -352,6 +352,7 @@ pub struct FavContentView {
     own_mid: i64,
     writable: Rc<Cell<bool>>,
     model: RefCell<FavModel>,
+    pending_removes: Rc<RefCell<HashSet<i64>>>,
     selection: RefCell<FavSelection>,
     selecting_flag: Rc<Cell<bool>>,
     handlers: Rc<RefCell<Handlers>>,
@@ -589,6 +590,7 @@ impl FavContentView {
             own_mid,
             writable,
             model: RefCell::new(FavModel::new()),
+            pending_removes: Rc::default(),
             selection: RefCell::new(FavSelection::default()),
             selecting_flag: Rc::clone(&selecting_flag),
             handlers,
@@ -1453,6 +1455,20 @@ impl FavContentView {
         }
     }
 
+    fn increment_header_count(&self, delta: u64) {
+        let updated = {
+            let mut info = self.header_info.borrow_mut();
+            let Some(info) = info.as_mut() else {
+                return;
+            };
+            info.media_count = info
+                .media_count
+                .saturating_add(i64::try_from(delta).unwrap_or(i64::MAX));
+            info.clone()
+        };
+        self.update_header_text(&updated);
+    }
+
     fn decrement_header_count(&self, delta: i64) {
         if delta <= 0 {
             return;
@@ -1794,69 +1810,109 @@ impl FavContentView {
             || !self.writable.get()
             || self.selection.borrow().is_active()
             || self.writing.get()
+            || obj.busy()
+            || self.pending_removes.borrow().contains(&aid)
         {
             return;
         }
-        if obj.busy() {
+        let Some(orig_idx) = (0..self.items.n_items()).find(|&i| {
+            self.items
+                .item(i)
+                .and_downcast::<FavObject>()
+                .is_some_and(|x| x.item().aid == aid)
+        }) else {
             return;
+        };
+        let snapshot = obj.clone_with_state();
+        snapshot.set_busy(false);
+        let generation = self.model.borrow().generation();
+        self.park_focus_before_reload();
+        self.items.remove(orig_idx);
+        self.decrement_header_count(1);
+        self.sync_controls();
+        self.pending_removes.borrow_mut().insert(aid);
+        let pending = crate::toasts::PendingRemoval::new(&self.pending_removes, aid);
+        if self.items.n_items() == 0 {
+            if self.model.borrow().end() {
+                self.show_status_empty();
+            } else {
+                self.load_page();
+            }
         }
-        self.set_item_busy_by_aid(aid, true);
+        let page = Rc::downgrade(self);
+        let on_undo = {
+            let page = page.clone();
+            let snapshot = snapshot.clone();
+            let pending = Rc::clone(&pending);
+            move || {
+                pending.finish();
+                if let Some(page) = page.upgrade() {
+                    page.restore_removed(orig_idx, &snapshot, generation);
+                }
+            }
+        };
         let client = self.client.clone();
         let media_id = self.media_id;
-        let this = Rc::downgrade(self);
-        crate::runtime::spawn_for_identity(async move {
-            let result = runtime::spawn(async move {
+        let overlay = self.toasts.downgrade();
+        let on_commit = move || {
+            let task = runtime::spawn(async move {
                 client.fav_resources_del(media_id, aid, resource_type).await
-            })
-            .await;
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            match result {
-                Ok(Ok(())) => {
-                    this.remove_aid(aid);
-                    this.decrement_header_count(1);
-                    this.sync_controls();
-                    if this.items.n_items() == 0 {
-                        if this.model.borrow().end() {
-                            this.show_status_empty();
-                        } else {
-                            this.load_page();
-                        }
+            });
+            runtime::spawn_for_identity(async move {
+                let message = match task.await {
+                    Ok(Ok(())) => {
+                        pending.finish();
+                        return;
                     }
+                    Ok(Err(e)) => fav_error_message(&e),
+                    Err(_) => "后台任务失败".to_owned(),
+                };
+                pending.finish();
+                if let Some(page) = page.upgrade() {
+                    page.restore_removed(orig_idx, &snapshot, generation);
+                    page.toast(&message);
+                } else if let Some(overlay) = overlay.upgrade() {
+                    crate::toasts::show(&overlay, &message);
                 }
-                Ok(Err(e)) => {
-                    this.set_item_busy_by_aid(aid, false);
-                    this.toast(&fav_error_message(&e));
-                }
-                Err(e) => {
-                    this.set_item_busy_by_aid(aid, false);
-                    this.toast("后台任务失败");
-                    tracing::warn!(error = %e, "fav del join failed");
-                }
-            }
-        });
+            });
+        };
+        crate::toasts::show_with_undo(&self.toasts, "已移出收藏夹", "撤销", on_undo, on_commit);
     }
 
-    fn set_item_busy_by_aid(&self, aid: i64, busy: bool) {
-        for i in 0..self.items.n_items() {
-            if let Some(obj) = self.items.item(i).and_downcast::<FavObject>()
-                && obj.item().aid == aid
-            {
-                self.rebind_row(i, |fresh| fresh.set_busy(busy));
-                break;
-            }
+    fn restore_removed(&self, orig_idx: u32, obj: &FavObject, generation: u32) {
+        if self.model.borrow().generation() != generation
+            || (0..self.items.n_items()).any(|i| {
+                self.items
+                    .item(i)
+                    .and_downcast::<FavObject>()
+                    .is_some_and(|x| x.item().aid == obj.item().aid)
+            })
+        {
+            return;
         }
+        let fresh = obj.clone_with_state();
+        let selection = self.selection.borrow();
+        fresh.set_selected(
+            selection.is_active() && selection.contains(obj.item().aid, obj.item().resource_type),
+        );
+        drop(selection);
+        self.items
+            .insert(orig_idx.min(self.items.n_items()), &fresh);
+        self.increment_header_count(1);
+        self.sync_controls();
+        self.status_spinner.stop();
+        self.stack.set_visible_child_name("list");
     }
 
-    fn remove_aid(&self, aid: i64) {
-        for i in 0..self.items.n_items() {
-            if let Some(obj) = self.items.item(i).and_downcast::<FavObject>()
-                && obj.item().aid == aid
-            {
-                self.items.remove(i);
-                break;
-            }
+    #[cfg(test)]
+    fn set_item_busy_by_aid(&self, aid: i64, busy: bool) {
+        if let Some(i) = (0..self.items.n_items()).find(|&i| {
+            self.items
+                .item(i)
+                .and_downcast::<FavObject>()
+                .is_some_and(|obj| obj.item().aid == aid)
+        }) {
+            self.rebind_row(i, |fresh| fresh.set_busy(busy));
         }
     }
 
@@ -1933,12 +1989,7 @@ impl FavContentView {
             *self.header_cover_url.borrow_mut() = None;
             return;
         }
-        let scale = self
-            .header_cover
-            .native()
-            .and_then(|n| n.surface())
-            .map(|s| s.scale())
-            .unwrap_or(1.0);
+        let scale = crate::cover_cache::widget_scale(&self.header_cover);
         let (rw, rh) = cover_size(HEADER_COVER_W, scale);
         let url = bili_api::cover_url(cover, rw, rh);
         *self.header_cover_url.borrow_mut() = Some(url.clone());
@@ -3259,6 +3310,22 @@ mod tests {
                 info: Some(own_info.clone()),
                 has_more: false,
             },
+        );
+        let before = page.header_info.borrow().as_ref().unwrap().media_count;
+        page.start_remove(&page.items.item(0).and_downcast::<FavObject>().unwrap());
+        assert_eq!(page.items.n_items(), 0);
+        assert_eq!(
+            page.header_info.borrow().as_ref().unwrap().media_count,
+            before - 1
+        );
+        let undo = crate::toasts::undo_toast_for_test(&page.toasts);
+        undo.emit_by_name::<()>("button-clicked", &[]);
+        undo.dismiss();
+        assert_eq!(page.items.n_items(), 1);
+        assert!(page.pending_removes.borrow().is_empty());
+        assert_eq!(
+            page.header_info.borrow().as_ref().unwrap().media_count,
+            before
         );
         let removed_count = Rc::new(Cell::new(0u32));
         let activated_count = Rc::new(Cell::new(0u32));

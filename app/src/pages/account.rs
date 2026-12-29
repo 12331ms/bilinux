@@ -250,10 +250,11 @@ struct AccountInner {
     hooks: MineHooks,
     on_change: OnLoginState,
     poll_task: RefCell<Option<tokio::task::JoinHandle<()>>>,
-    preview_task: RefCell<Option<tokio::task::JoinHandle<()>>>,
-    fav_retry_task: RefCell<Option<tokio::task::JoinHandle<()>>>,
-    toview_retry_task: RefCell<Option<tokio::task::JoinHandle<()>>>,
-    history_retry_task: RefCell<Option<tokio::task::JoinHandle<()>>>,
+    stat_task: RefCell<Option<tokio::task::AbortHandle>>,
+    fav_task: RefCell<Option<tokio::task::AbortHandle>>,
+    toview_task: RefCell<Option<tokio::task::AbortHandle>>,
+    history_task: RefCell<Option<tokio::task::AbortHandle>>,
+    nav_refresh_task: RefCell<Option<tokio::task::AbortHandle>>,
     pending_session: RefCell<Option<LoginAttempt>>,
     poll_serial: Cell<u64>,
     pending_logout: Cell<Option<i64>>,
@@ -264,6 +265,7 @@ struct AccountInner {
     has_saved_accounts: Cell<bool>,
     mid: Cell<i64>,
     uname: RefCell<String>,
+    avatar_url: RefCell<Option<String>>,
     following: Cell<i64>,
 }
 
@@ -294,16 +296,20 @@ impl AccountPage {
     }
 }
 
-/// Build the account page and start its boot sequence. `on_change` fires on
-/// every login and logout (callers dedupe no-op transitions).
+/// Build the account page and start its boot sequence. When `initial_nav`
+/// matches the live session cookies, renders the profile and kicks off the
+/// overview shelves immediately while refreshing `nav` in the background.
+/// `on_change` fires on every login and logout (callers dedupe no-op
+/// transitions).
 pub fn build_page(
     client: Client,
     qr_ttl: Duration,
     on_change: OnLoginState,
     hooks: MineHooks,
+    initial_nav: Option<NavInfo>,
 ) -> Rc<AccountPage> {
     let page = build_page_shell(client, qr_ttl, on_change, hooks);
-    page._inner.start_boot();
+    page._inner.start_initial(initial_nav);
     page
 }
 
@@ -334,10 +340,11 @@ fn build_page_shell(
         hooks,
         on_change,
         poll_task: RefCell::new(None),
-        preview_task: RefCell::new(None),
-        fav_retry_task: RefCell::new(None),
-        toview_retry_task: RefCell::new(None),
-        history_retry_task: RefCell::new(None),
+        stat_task: RefCell::new(None),
+        fav_task: RefCell::new(None),
+        toview_task: RefCell::new(None),
+        history_task: RefCell::new(None),
+        nav_refresh_task: RefCell::new(None),
         pending_session: RefCell::new(None),
         poll_serial: Cell::new(0),
         pending_logout: Cell::new(None),
@@ -348,6 +355,7 @@ fn build_page_shell(
         has_saved_accounts: Cell::new(false),
         mid: Cell::new(0),
         uname: RefCell::new(String::new()),
+        avatar_url: RefCell::new(None),
         following: Cell::new(0),
     });
 
@@ -1144,10 +1152,17 @@ impl AccountInner {
     }
 
     fn abort_previews(&self) {
-        abort(&self.preview_task);
-        abort(&self.fav_retry_task);
-        abort(&self.toview_retry_task);
-        abort(&self.history_retry_task);
+        for slot in [
+            &self.stat_task,
+            &self.fav_task,
+            &self.toview_task,
+            &self.history_task,
+            &self.nav_refresh_task,
+        ] {
+            if let Some(task) = slot.take() {
+                task.abort();
+            }
+        }
     }
 
     fn sync_spinners(&self) {
@@ -1266,6 +1281,59 @@ impl AccountInner {
         self.widgets
             .following_num_label
             .set_text(&format_views(n as u64));
+    }
+
+    fn start_initial(self: &Rc<Self>, initial_nav: Option<NavInfo>) {
+        let fast = !guest_mode::current().enabled
+            && initial_nav.as_ref().is_some_and(|nav| {
+                nav.is_login
+                    && nav.mid > 0
+                    && self.client.self_uid() == Some(nav.mid as u64)
+                    && self.client.has_cookie("SESSDATA")
+            });
+        if fast && let Some(nav) = initial_nav {
+            self.show_profile(nav);
+            self.refresh_nav_header_bg();
+        } else {
+            self.start_boot();
+        }
+    }
+
+    fn refresh_nav_header_bg(self: &Rc<Self>) {
+        let ticket = self.generation.get();
+        let expected_mid = self.mid.get();
+        let switches = guest_mode::switches();
+        let client = self.client.clone();
+        let handle = runtime::spawn(async move { client.nav().await });
+        if let Some(old) = self.nav_refresh_task.replace(Some(handle.abort_handle())) {
+            old.abort();
+        }
+        let this = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Ok(result) = handle.await else {
+                return;
+            };
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            if this.generation.get() != ticket
+                || guest_mode::switches() != switches
+                || this.mid.get() != expected_mid
+            {
+                return;
+            }
+            match result {
+                Ok(fresh) if fresh.is_login && fresh.mid == expected_mid => {
+                    this.apply_nav_header(&fresh);
+                }
+                Ok(_) | Err(bili_api::Error::NotLoggedIn) => {
+                    this.start_boot();
+                }
+                Err(e) => {
+                    tracing::debug!(error = %e, "background nav refresh failed");
+                }
+            }
+        });
     }
 
     fn start_boot(self: &Rc<Self>) {
@@ -1438,6 +1506,7 @@ impl AccountInner {
     fn show_guest(&self) {
         self.mid.set(0);
         self.uname.borrow_mut().clear();
+        *self.avatar_url.borrow_mut() = None;
         self.widgets.stack.set_visible_child_name("guest");
         self.sync_spinners();
     }
@@ -1562,15 +1631,12 @@ impl AccountInner {
             face: nav.face.clone(),
         });
         tracing::info!("account page: logged in");
-        self.start_overview(nav);
+        self.start_overview();
         self.update_switchers();
     }
 
     fn apply_nav_header(self: &Rc<Self>, nav: &NavInfo) {
         self.widgets.avatar.set_text(Some(&nav.uname));
-        self.widgets
-            .avatar
-            .set_custom_image(None::<&gdk::Paintable>);
         self.widgets.name_label.set_text(&nav.uname);
         self.widgets
             .level_badge
@@ -1586,18 +1652,26 @@ impl AccountInner {
             nav.level.current_exp,
             nav.level.next_exp,
         ));
-        if !nav.face.is_empty() {
-            let url = bili_api::cover_url(&nav.face, 144, 144);
-            let this = Rc::downgrade(self);
-            let mid = nav.mid;
-            self.hooks.cache.request_once(&url, move |texture| {
-                if let Some(this) = this.upgrade()
-                    && this.mid.get() == mid
-                    && let Some(texture) = texture
-                {
-                    this.widgets.avatar.set_custom_image(Some(texture));
-                }
-            });
+        let url = (!nav.face.is_empty()).then(|| bili_api::cover_url(&nav.face, 160, 160));
+        if *self.avatar_url.borrow() != url {
+            *self.avatar_url.borrow_mut() = url.clone();
+            self.widgets
+                .avatar
+                .set_custom_image(None::<&gdk::Paintable>);
+            if let Some(url) = url {
+                let this = Rc::downgrade(self);
+                let mid = nav.mid;
+                let expected = url.clone();
+                self.hooks.cache.request_once(&url, move |texture| {
+                    if let Some(this) = this.upgrade()
+                        && this.mid.get() == mid
+                        && this.avatar_url.borrow().as_deref() == Some(expected.as_str())
+                        && let Some(texture) = texture
+                    {
+                        crate::cover_cache::set_avatar_image(&this.widgets.avatar, texture);
+                    }
+                });
+            }
         }
     }
 
@@ -1611,62 +1685,46 @@ impl AccountInner {
         clear_slot(&self.widgets.history_slot);
     }
 
-    fn start_overview(self: &Rc<Self>, nav: NavInfo) {
+    fn start_overview(self: &Rc<Self>) {
         self.bump();
         self.abort_previews();
-        let ticket = self.generation.get();
-        let (tx, rx) = async_channel::bounded(1);
-        let client = self.client.clone();
-        let mid = nav.mid;
-        let handle = runtime::spawn(async move {
-            let out = tokio::join!(
-                {
-                    let c = client.clone();
-                    async move { c.nav_stat().await }
-                },
-                {
-                    let c = client.clone();
-                    async move { c.fav_folders(mid, 1).await }
-                },
-                {
-                    let c = client.clone();
-                    async move { c.history_preview().await }
-                },
-                {
-                    let c = client.clone();
-                    async move { c.toview_preview().await }
-                }
-            );
-            // The receiver is gone when the page was dropped or the task aborted.
-            let _ = tx.send(out).await;
-        });
-        self.preview_task.replace(Some(handle));
+        // Start each shelf independently so its covers can load as soon as
+        // its own response arrives, even if another request is retrying.
+        self.load_fav_rail();
+        self.load_history_rail();
+        self.load_toview_rail();
 
+        let client = self.client.clone();
+        self.load_preview(
+            &self.stat_task,
+            async move { client.nav_stat().await },
+            Self::apply_stat,
+        );
+    }
+
+    fn load_preview<T: Send + 'static>(
+        self: &Rc<Self>,
+        slot: &RefCell<Option<tokio::task::AbortHandle>>,
+        request: impl Future<Output = bili_api::Result<T>> + Send + 'static,
+        apply: fn(&Rc<Self>, bili_api::Result<T>),
+    ) {
+        let ticket = self.generation.get();
+        let handle = runtime::spawn(request);
+        if let Some(old) = slot.replace(Some(handle.abort_handle())) {
+            old.abort();
+        }
         let this = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let Ok(out) = rx.recv().await else {
-                return;
-            };
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            if this.generation.get() != ticket {
-                return;
+            if let Ok(result) = handle.await
+                && let Some(this) = this.upgrade()
+                && this.generation.get() == ticket
+            {
+                apply(&this, result);
             }
-            this.apply_overview(out);
         });
     }
 
-    fn apply_overview(
-        self: &Rc<Self>,
-        out: (
-            bili_api::Result<NavStat>,
-            bili_api::Result<FavFolderPage>,
-            bili_api::Result<HistoryPreview>,
-            bili_api::Result<ToviewPreview>,
-        ),
-    ) {
-        let (stat, fav, history, toview) = out;
+    fn apply_stat(self: &Rc<Self>, stat: bili_api::Result<NavStat>) {
         match stat {
             Ok(stat) => {
                 self.widgets
@@ -1689,10 +1747,6 @@ impl AccountInner {
                 self.widgets.follower_num_label.set_text("—");
             }
         }
-
-        self.apply_fav_result(fav);
-        self.apply_toview_result(toview);
-        self.apply_history_result(history);
     }
 
     fn apply_fav_result(self: &Rc<Self>, res: bili_api::Result<FavFolderPage>) {
@@ -1708,7 +1762,7 @@ impl AccountInner {
                     &short_err(&e),
                     move || {
                         if let Some(this) = this.upgrade() {
-                            this.retry_fav_rail();
+                            this.load_fav_rail();
                         }
                     },
                 );
@@ -1729,7 +1783,7 @@ impl AccountInner {
                     &short_err(&e),
                     move || {
                         if let Some(this) = this.upgrade() {
-                            this.retry_toview_rail();
+                            this.load_toview_rail();
                         }
                     },
                 );
@@ -1750,7 +1804,7 @@ impl AccountInner {
                     &short_err(&e),
                     move || {
                         if let Some(this) = this.upgrade() {
-                            this.retry_history_rail();
+                            this.load_history_rail();
                         }
                     },
                 );
@@ -1758,98 +1812,49 @@ impl AccountInner {
         }
     }
 
-    fn retry_fav_rail(self: &Rc<Self>) {
+    fn load_fav_rail(self: &Rc<Self>) {
         let mid = self.mid.get();
         if mid == 0 {
             return;
         }
-        abort(&self.fav_retry_task);
-        let ticket = self.generation.get();
-        let (tx, rx) = async_channel::bounded(1);
         let client = self.client.clone();
-        let handle = runtime::spawn(async move {
-            // The receiver is gone when the page was dropped or the task aborted.
-            let _ = tx.send(client.fav_folders(mid, 1).await).await;
-        });
-        self.fav_retry_task.replace(Some(handle));
-        let this = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let Ok(res) = rx.recv().await else {
-                return;
-            };
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            if this.generation.get() != ticket {
-                return;
-            }
-            this.apply_fav_result(res);
-        });
+        self.load_preview(
+            &self.fav_task,
+            async move { client.fav_folders(mid, 1).await },
+            Self::apply_fav_result,
+        );
     }
 
-    fn retry_toview_rail(self: &Rc<Self>) {
+    fn load_toview_rail(self: &Rc<Self>) {
         if self.mid.get() == 0 {
             return;
         }
-        abort(&self.toview_retry_task);
-        let ticket = self.generation.get();
-        let (tx, rx) = async_channel::bounded(1);
         let client = self.client.clone();
-        let handle = runtime::spawn(async move {
-            // The receiver is gone when the page was dropped or the task aborted.
-            let _ = tx.send(client.toview_preview().await).await;
-        });
-        self.toview_retry_task.replace(Some(handle));
-        let this = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let Ok(res) = rx.recv().await else {
-                return;
-            };
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            if this.generation.get() != ticket {
-                return;
-            }
-            this.apply_toview_result(res);
-        });
+        self.load_preview(
+            &self.toview_task,
+            async move { client.toview_preview().await },
+            Self::apply_toview_result,
+        );
     }
 
-    fn retry_history_rail(self: &Rc<Self>) {
+    fn load_history_rail(self: &Rc<Self>) {
         if self.mid.get() == 0 {
             return;
         }
-        abort(&self.history_retry_task);
-        let ticket = self.generation.get();
-        let (tx, rx) = async_channel::bounded(1);
         let client = self.client.clone();
-        let handle = runtime::spawn(async move {
-            // The receiver is gone when the page was dropped or the task aborted.
-            let _ = tx.send(client.history_preview().await).await;
-        });
-        self.history_retry_task.replace(Some(handle));
-        let this = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let Ok(res) = rx.recv().await else {
-                return;
-            };
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            if this.generation.get() != ticket {
-                return;
-            }
-            this.apply_history_result(res);
-        });
+        self.load_preview(
+            &self.history_task,
+            async move { client.history_preview().await },
+            Self::apply_history_result,
+        );
     }
 
     fn fill_fav_rail(self: &Rc<Self>, page: &FavFolderPage) {
-        let tiles: Vec<OverviewTile> = page
+        let tiles = page
             .folders
             .iter()
             .map(|folder| {
                 let tile = OverviewTile::new();
-                tile.set_cover(&folder.cover, &self.hooks.cache);
                 tile.set_title(&folder.title, true);
                 let vis = if folder.is_public() {
                     "公开"
@@ -1872,7 +1877,7 @@ impl AccountInner {
                 } else {
                     tile.set_activatable(false);
                 }
-                tile
+                (tile, folder.cover.as_str())
             })
             .collect();
         fill_shelf(
@@ -1880,16 +1885,16 @@ impl AccountInner {
             &self.fav_heading(),
             (page.count > 0).then_some(page.count),
             tiles,
+            &self.hooks.cache,
         );
     }
 
     fn fill_toview_rail(self: &Rc<Self>, page: &ToviewPreview) {
-        let tiles: Vec<OverviewTile> = page
+        let tiles = page
             .items
             .iter()
             .map(|item| {
                 let tile = OverviewTile::new();
-                tile.set_cover(&item.cover, &self.hooks.cache);
                 tile.set_title(&item.title, false);
                 tile.set_duration(item.duration);
                 tile.set_progress(overview_progress(item));
@@ -1915,7 +1920,7 @@ impl AccountInner {
                     }
                     tile.set_tab_open(hooks.clone(), spec);
                 }
-                tile
+                (tile, item.cover.as_str())
             })
             .collect();
         fill_shelf(
@@ -1923,17 +1928,17 @@ impl AccountInner {
             &self.toview_heading(),
             (page.count > 0).then_some(page.count),
             tiles,
+            &self.hooks.cache,
         );
     }
 
     fn fill_history_rail(self: &Rc<Self>, page: &HistoryPreview) {
         let date_snap = DateSnapshot::local_now();
-        let tiles: Vec<OverviewTile> = page
+        let tiles = page
             .items
             .iter()
             .map(|item| {
                 let tile = OverviewTile::new();
-                tile.set_cover(&item.cover, &self.hooks.cache);
                 tile.set_title(&item.title, false);
                 match item.business.as_str() {
                     "live" => {
@@ -1969,7 +1974,7 @@ impl AccountInner {
                     }
                     tile.set_tab_open(hooks.clone(), spec);
                 }
-                tile
+                (tile, item.cover.as_str())
             })
             .collect();
         fill_shelf(
@@ -1977,6 +1982,7 @@ impl AccountInner {
             &self.history_heading(),
             None,
             tiles,
+            &self.hooks.cache,
         );
     }
 
@@ -2153,7 +2159,8 @@ fn fill_shelf(
     slot: &gtk4::Box,
     heading: &gtk4::Button,
     count: Option<i64>,
-    tiles: Vec<OverviewTile>,
+    tiles: Vec<(OverviewTile, &str)>,
+    cache: &Rc<CoverCache>,
 ) {
     clear_children(slot);
     let head = gtk4::Box::builder()
@@ -2192,8 +2199,8 @@ fn fill_shelf(
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(0)
         .build();
-    for tile in tiles {
-        row.append(&tile);
+    for (tile, _) in &tiles {
+        row.append(tile);
     }
     let scroll = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Automatic)
@@ -2205,6 +2212,7 @@ fn fill_shelf(
         .child(&row)
         .build();
 
+    OverviewTile::bind_shelf_covers(&scroll, tiles, cache);
     bind_shelf_scroll_buttons(&scroll, &prev_btn, &next_btn);
     slot.append(&scroll);
     slot.set_visible(true);
@@ -2796,6 +2804,11 @@ mod tests {
         inner.reset_overview_slots();
         w.stack.set_visible_child_name("profile");
         inner.sync_spinners();
+        let mut refreshed_nav = nav_info.clone();
+        refreshed_nav.money = 20.0;
+        inner.apply_nav_header(&refreshed_nav);
+        assert_eq!(w.stack.visible_child_name().as_deref(), Some("profile"));
+        assert!(w.exp_meta_label.label().contains("硬币 20"));
         let fav_items: Vec<FavFolder> = (1..=8)
             .map(|i| FavFolder {
                 id: i,
@@ -2807,35 +2820,49 @@ mod tests {
                 mtime: 0,
             })
             .collect();
-        inner.apply_overview((
-            Ok(NavStat {
-                dynamic_count: 10,
-                following: 25,
-                follower: 100,
-            }),
-            Ok(FavFolderPage {
-                folders: fav_items,
-                count: 8,
-            }),
-            Err(bili_api::Error::Http {
-                op: "history_preview",
-                status: 503,
-            }),
-            Ok(ToviewPreview {
-                items: vec![PreviewItem {
-                    title: "稍后再看视频".into(),
-                    cover: String::new(),
-                    input: "BV1xx411c7mD".into(),
-                    pgc: None,
-                    author_name: "作者".into(),
-                    duration: 120,
-                    progress: 60,
-                    view_at: 0,
-                    business: String::new(),
-                }],
-                count: 1,
-            }),
-        ));
+        // An outstanding shelf must not hold up the other results.
+        inner.load_preview(
+            &inner.fav_task,
+            std::future::pending(),
+            AccountInner::apply_fav_result,
+        );
+        inner.load_preview(
+            &inner.stat_task,
+            async {
+                Ok(NavStat {
+                    dynamic_count: 10,
+                    following: 25,
+                    follower: 100,
+                })
+            },
+            AccountInner::apply_stat,
+        );
+        run_ms(100);
+        assert_eq!(w.following_num_label.label().as_str(), "25");
+        assert!(!inner.fav_task.borrow().as_ref().unwrap().is_finished());
+        inner.abort_previews();
+        inner.apply_fav_result(Ok(FavFolderPage {
+            folders: fav_items,
+            count: 8,
+        }));
+        inner.apply_history_result(Err(bili_api::Error::Http {
+            op: "history_preview",
+            status: 503,
+        }));
+        inner.apply_toview_result(Ok(ToviewPreview {
+            items: vec![PreviewItem {
+                title: "稍后再看视频".into(),
+                cover: String::new(),
+                input: "BV1xx411c7mD".into(),
+                pgc: None,
+                author_name: "作者".into(),
+                duration: 120,
+                progress: 60,
+                view_at: 0,
+                business: String::new(),
+            }],
+            count: 1,
+        }));
         run_ms(50);
         assert_eq!(w.following_num_label.label().as_str(), "25");
         page.adjust_following(-1);

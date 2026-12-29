@@ -71,7 +71,7 @@ use bili_api::ReplySpan;
 use gtk4::glib::subclass::types::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
-use gtk4::{gdk, glib, graphene, gsk, pango};
+use gtk4::{gdk, glib, graphene, pango};
 
 use crate::cover_cache::CoverCache;
 use crate::gif_decode::{AnimatedImage, DecodedImage};
@@ -1090,7 +1090,7 @@ mod imp {
                         bh as f32,
                         scale,
                     );
-                    snapshot.append_scaled_texture(texture, gsk::ScalingFilter::Trilinear, &rect);
+                    snapshot.append_texture(texture, &rect);
                 }
             }
             drop(animations);

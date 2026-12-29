@@ -21,7 +21,6 @@ use crate::whisper_model::{SessionProfile, format_session_time};
 use crate::widgets::bili_badge::OfficialBadge;
 
 const AVATAR_SIZE: i32 = 40;
-const AVATAR_PX: u32 = 96;
 
 /// Sidebar session management action triggered from the row context/trailing menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -342,7 +341,7 @@ impl WhisperSessionRow {
 
         imp.avatar.set_text(Some(profile.name.as_str()));
         if !profile.avatar_url.is_empty() {
-            let url = bili_api::cover_url(&profile.avatar_url, AVATAR_PX, AVATAR_PX);
+            let url = crate::cover_cache::avatar_url(&profile.avatar_url);
             *imp.avatar_url.borrow_mut() = Some(url.clone());
             let alive_weak = self.downgrade();
             let alive_guard = url.clone();
@@ -360,7 +359,7 @@ impl WhisperSessionRow {
                         && row.imp().avatar_url.borrow().as_deref() == Some(guard.as_str())
                         && let Some(texture) = texture
                     {
-                        row.imp().avatar.set_custom_image(Some(texture));
+                        crate::cover_cache::set_avatar_image(&row.imp().avatar, texture);
                     }
                 },
             );

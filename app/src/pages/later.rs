@@ -261,6 +261,12 @@ impl LaterModel {
         self.total
     }
 
+    pub fn note_restored(&mut self) {
+        if let Some(total) = &mut self.total {
+            *total = total.saturating_add(1);
+        }
+    }
+
     pub fn note_removed(&mut self) {
         if let Some(total) = &mut self.total {
             *total = (*total - 1).max(0);
@@ -284,6 +290,7 @@ pub struct LaterPage {
     toasts: adw::ToastOverlay,
     client: Client,
     model: RefCell<LaterModel>,
+    pending_removes: Rc<RefCell<HashSet<i64>>>,
     handlers: Rc<RefCell<Handlers>>,
     opening: Cell<bool>,
     writing: Cell<bool>,
@@ -472,6 +479,7 @@ impl LaterPage {
             toasts,
             client,
             model: RefCell::new(LaterModel::new()),
+            pending_removes: Rc::default(),
             handlers,
             opening: Cell::new(false),
             writing: Cell::new(false),
@@ -955,47 +963,81 @@ impl LaterPage {
         self.play_all_btn.set_sensitive(!self.writing.get());
     }
 
-    fn start_remove(self: &Rc<Self>, object: &LaterObject, aid: i64) {
-        if aid <= 0 {
+    fn start_remove(self: &Rc<Self>, _object: &LaterObject, aid: i64) {
+        if aid <= 0 || self.pending_removes.borrow().contains(&aid) {
             return;
         }
-        let Some(obj) = self.find_object(aid) else {
+        let Some((orig_idx, snapshot)) = (0..self.items.n_items()).find_map(|i| {
+            let obj = self.items.item(i).and_downcast::<LaterObject>()?;
+            (obj.item().aid == aid).then_some((i, obj))
+        }) else {
             return;
         };
-        if obj.busy() {
+        if snapshot.busy() {
             return;
         }
-        obj.set_busy(true);
-        let client = self.client.clone();
-        let busy_object = object.clone();
-        let this = Rc::downgrade(self);
-        crate::runtime::spawn_for_identity(async move {
-            let result = runtime::spawn(async move { client.toview_del(aid).await }).await;
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            match result {
-                Ok(Ok(())) => {
-                    this.remove_aid(aid);
-                    if this.items.n_items() == 0 {
-                        if this.model.borrow().end() {
-                            this.show_status_empty();
-                        } else {
-                            this.load_page();
-                        }
-                    }
-                }
-                Ok(Err(e)) => {
-                    this.clear_busy(aid, &busy_object);
-                    this.toast(&later_error_message(&e));
-                }
-                Err(e) => {
-                    this.clear_busy(aid, &busy_object);
-                    this.toast("后台任务失败");
-                    tracing::warn!(error = %e, "toview del join failed");
+        let generation = self.model.borrow().generation();
+        if self.items.n_items() == 1 {
+            self.park_focus();
+        }
+        self.remove_aid(aid);
+        self.pending_removes.borrow_mut().insert(aid);
+        let pending = crate::toasts::PendingRemoval::new(&self.pending_removes, aid);
+        if self.items.n_items() == 0 {
+            if self.model.borrow().end() {
+                self.show_status_empty();
+            } else {
+                self.load_page();
+            }
+        }
+        let page = Rc::downgrade(self);
+        let on_undo = {
+            let page = page.clone();
+            let snapshot = snapshot.clone();
+            let pending = Rc::clone(&pending);
+            move || {
+                pending.finish();
+                if let Some(page) = page.upgrade() {
+                    page.restore_removed(orig_idx, &snapshot, generation);
                 }
             }
-        });
+        };
+        let client = self.client.clone();
+        let overlay = self.toasts.downgrade();
+        let on_commit = move || {
+            let task = runtime::spawn(async move { client.toview_del(aid).await });
+            runtime::spawn_for_identity(async move {
+                let message = match task.await {
+                    Ok(Ok(())) => {
+                        pending.finish();
+                        return;
+                    }
+                    Ok(Err(e)) => later_error_message(&e),
+                    Err(_) => "后台任务失败".to_owned(),
+                };
+                pending.finish();
+                if let Some(page) = page.upgrade() {
+                    page.restore_removed(orig_idx, &snapshot, generation);
+                    page.toast(&message);
+                } else if let Some(overlay) = overlay.upgrade() {
+                    crate::toasts::show(&overlay, &message);
+                }
+            });
+        };
+        crate::toasts::show_with_undo(&self.toasts, "已从稍后再看移除", "撤销", on_undo, on_commit);
+    }
+
+    fn restore_removed(&self, orig_idx: u32, obj: &LaterObject, generation: u32) {
+        if self.model.borrow().generation() != generation
+            || self.find_object(obj.item().aid).is_some()
+        {
+            return;
+        }
+        self.items.insert(orig_idx.min(self.items.n_items()), obj);
+        self.model.borrow_mut().note_restored();
+        self.sync_count();
+        self.status_spinner.stop();
+        self.stack.set_visible_child_name("list");
     }
 
     fn find_object(&self, aid: i64) -> Option<LaterObject> {
@@ -1009,14 +1051,17 @@ impl LaterPage {
         None
     }
 
+    fn window(&self) -> Option<gtk4::Window> {
+        self.nav_page.root().and_downcast::<gtk4::Window>()
+    }
+
     fn remove_aid(&self, aid: i64) {
-        let n = self.items.n_items();
-        if n == 1 {
-            self.park_focus();
-        }
-        for i in 0..n {
-            if let Some(obj) = self.items.item(i).and_downcast::<LaterObject>()
-                && obj.item().aid == aid
+        for i in 0..self.items.n_items() {
+            if self
+                .items
+                .item(i)
+                .and_downcast::<LaterObject>()
+                .is_some_and(|obj| obj.item().aid == aid)
             {
                 self.items.remove(i);
                 self.model.borrow_mut().note_removed();
@@ -1024,17 +1069,6 @@ impl LaterPage {
                 break;
             }
         }
-    }
-
-    fn clear_busy(&self, aid: i64, object: &LaterObject) {
-        if let Some(obj) = self.find_object(aid) {
-            obj.set_busy(false);
-        }
-        object.set_busy(false);
-    }
-
-    fn window(&self) -> Option<gtk4::Window> {
-        self.nav_page.root().and_downcast::<gtk4::Window>()
     }
 
     fn park_focus(&self) {
@@ -1561,6 +1595,28 @@ mod tests {
         assert_eq!(page.stack.visible_child_name().as_deref(), Some("list"));
         assert!(!page.status_spinner.is_spinning());
         assert_eq!(page.count_label.label(), "2 条");
+
+        let snapshot = page.find_object(11).unwrap();
+        page.start_remove(&snapshot, 11);
+        assert!(page.find_object(11).is_none());
+        assert_eq!(page.count_label.label(), "1 条");
+        assert!(page.pending_removes.borrow().contains(&11));
+        let undo = crate::toasts::undo_toast_for_test(&page.toasts);
+        assert!(undo.custom_title().is_some());
+        undo.emit_by_name::<()>("button-clicked", &[]);
+        undo.dismiss();
+        assert!(page.pending_removes.borrow().is_empty());
+        assert_eq!(
+            page.items
+                .item(0)
+                .and_downcast::<LaterObject>()
+                .unwrap()
+                .item()
+                .aid,
+            11
+        );
+        assert_eq!(page.count_label.label(), "2 条");
+        run_ms(100);
 
         let removed = Rc::new(Cell::new(0u32));
         let activated = Rc::new(Cell::new(0u32));

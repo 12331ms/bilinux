@@ -164,11 +164,7 @@ mod imp {
             let Some(cache) = self.cache.borrow().clone() else {
                 return;
             };
-            let scale = self
-                .obj()
-                .native()
-                .and_then(|n| n.surface())
-                .map_or(1.0, |s| s.scale());
+            let scale = crate::cover_cache::widget_scale(&*self.obj());
             let (w, h) = cover_size(cover_w.min(MAX_COVER_WIDTH), scale);
             let url = bili_api::cover_url(&base, w, h);
             if self.request_url.borrow().as_deref() == Some(url.as_str()) {
