@@ -171,18 +171,65 @@ impl Player {
         // error is recorded, the remaining options are skipped, and the
         // initialized handle is dropped (destroyed) below.
         let init = libmpv2::Mpv::with_initializer(|init| {
-            let all = fixed
-                .iter()
-                .copied()
-                .chain(SUBTITLE_STYLE.iter().copied())
-                .chain(opts.extra.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-            for (name, value) in all {
+            for (name, value) in fixed {
                 if let Err(e) = init.set_option(name, value) {
                     option_error = Some(Error::Option {
                         name: name.to_owned(),
                         reason: Reason::from_libmpv(e),
                     });
                     break;
+                }
+            }
+            if option_error.is_none() {
+                // `sub-border-style` / `sub-outline-size` (mpv 0.39) and
+                // `secondary-sub-pos` (mpv 0.38) are absent on Ubuntu 24.04's
+                // libmpv 0.37. Fall back `sub-outline-size` to its old name
+                // `sub-border-size` and skip other unknown subtitle options.
+                for &(name, value) in SUBTITLE_STYLE {
+                    match init.set_option(name, value) {
+                        Ok(()) => {}
+                        Err(libmpv2::Error::Raw(sys::mpv_error_MPV_ERROR_OPTION_NOT_FOUND)) => {
+                            if name == "sub-outline-size" {
+                                match init.set_option("sub-border-size", value) {
+                                    Ok(()) => {
+                                        tracing::debug!(
+                                            "libmpv lacks sub-outline-size; applied sub-border-size"
+                                        );
+                                    }
+                                    Err(e) => {
+                                        option_error = Some(Error::Option {
+                                            name: "sub-border-size".to_owned(),
+                                            reason: Reason::from_libmpv(e),
+                                        });
+                                        break;
+                                    }
+                                }
+                            } else {
+                                tracing::debug!(
+                                    option = %name,
+                                    "skipping unsupported libmpv subtitle option"
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            option_error = Some(Error::Option {
+                                name: name.to_owned(),
+                                reason: Reason::from_libmpv(e),
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+            if option_error.is_none() {
+                for (name, value) in &opts.extra {
+                    if let Err(e) = init.set_option(name, value.as_str()) {
+                        option_error = Some(Error::Option {
+                            name: name.clone(),
+                            reason: Reason::from_libmpv(e),
+                        });
+                        break;
+                    }
                 }
             }
             if option_error.is_none() {
@@ -500,14 +547,41 @@ mod tests {
         assert_eq!(ytdl, "no");
         let timeout: i64 = player.get("network-timeout").expect("read network-timeout");
         assert_eq!(timeout, 15);
-        let border: String = player
-            .get("sub-border-style")
-            .expect("read sub-border-style");
-        assert_eq!(border, "background-box");
-        let pos: f64 = player
-            .get("secondary-sub-pos")
-            .expect("read secondary-sub-pos");
-        assert_eq!(pos, 100.0);
+        let font_size: f64 = player.get("sub-font-size").expect("read sub-font-size");
+        assert_eq!(font_size, 34.0);
+        let margin_y: i64 = player.get("sub-margin-y").expect("read sub-margin-y");
+        assert_eq!(margin_y, 28);
+        let shadow_offset: f64 = player
+            .get("sub-shadow-offset")
+            .expect("read sub-shadow-offset");
+        assert_eq!(shadow_offset, 4.0);
+        let outline: f64 = match player.get::<f64>("sub-outline-size") {
+            Ok(v) => v,
+            Err(Error::Property {
+                reason: Reason::Mpv(MpvCode(code)),
+                ..
+            }) if code == sys::mpv_error_MPV_ERROR_PROPERTY_NOT_FOUND => player
+                .get("sub-border-size")
+                .expect("read fallback sub-border-size"),
+            Err(e) => panic!("unexpected error reading sub-outline-size: {e}"),
+        };
+        assert_eq!(outline, 0.0);
+        match player.get::<String>("sub-border-style") {
+            Ok(border) => assert_eq!(border, "background-box"),
+            Err(Error::Property {
+                reason: Reason::Mpv(MpvCode(code)),
+                ..
+            }) if code == sys::mpv_error_MPV_ERROR_PROPERTY_NOT_FOUND => {}
+            Err(e) => panic!("unexpected error reading sub-border-style: {e}"),
+        }
+        match player.get::<f64>("secondary-sub-pos") {
+            Ok(pos) => assert_eq!(pos, 100.0),
+            Err(Error::Property {
+                reason: Reason::Mpv(MpvCode(code)),
+                ..
+            }) if code == sys::mpv_error_MPV_ERROR_PROPERTY_NOT_FOUND => {}
+            Err(e) => panic!("unexpected error reading secondary-sub-pos: {e}"),
+        }
     }
 
     #[test]

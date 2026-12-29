@@ -29,7 +29,8 @@ jobs:
             libglib2.0-dev-bin \
             libgtk-4-dev \
             libadwaita-1-dev \
-            libmpv-dev
+            libmpv-dev \
+            fonts-wqy-microhei
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

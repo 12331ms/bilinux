@@ -97,6 +97,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -110,6 +112,7 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
@@ -143,6 +146,7 @@ jobs:
             gh release edit "$tag" --title "bilinux ${tag}" --notes "$notes"
           else
             gh release create "$tag" dist/*.deb dist/*.rpm dist/SHA256SUMS \
+              --verify-tag \
               --title "bilinux ${tag}" \
               --notes "$notes"
           fi
