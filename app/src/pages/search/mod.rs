@@ -53,6 +53,7 @@ use crate::pages::home::{FEED_GRID, FeedObject, GridOptions, build_grid, install
 use crate::runtime;
 use crate::search_history::{self, Edit, SearchHistory};
 use crate::tab_open::TabOpenHooks;
+#[cfg(test)]
 use crate::theme;
 use crate::vod::{self, VodRequest};
 use crate::widgets::chips::group_chip;
@@ -271,21 +272,11 @@ impl SearchPage {
     ) -> Rc<Self> {
         install_css();
 
-        let entry = gtk4::SearchEntry::builder()
-            .placeholder_text("BV 号、链接或关键词，回车")
-            .text(keyword)
-            .hexpand(true)
-            .max_width_chars(80)
-            .css_classes([theme::LIBRARY_SEARCH])
-            .build();
+        let entry = crate::widgets::search_entry::new("BV 号、链接或关键词，回车");
+        entry.set_text(keyword);
         let spinner = gtk4::Spinner::builder().visible(false).build();
         let header = crate::widgets::page_chrome::header_bar();
-        let entry_clamp = adw::Clamp::builder()
-            .maximum_size(520)
-            .tightening_threshold(520)
-            .hexpand(true)
-            .child(&entry)
-            .build();
+        let entry_clamp = crate::widgets::search_entry::clamp(&entry);
         header.set_title_widget(Some(&entry_clamp));
         header.pack_end(&spinner);
 
@@ -2309,7 +2300,7 @@ mod tests {
         identity_reset_returns_to_a_fresh_page();
         entry_width_520_at_1280_and_shrinks_at_480();
         breakpoints_cascade_up_card_filter_bar_and_user_columns();
-        hot_grid_is_column_major_and_top_three_accented();
+        hot_list_is_ranked_and_top_three_accented();
         empty_state_clear_filters_button_resets_and_reloads();
         hidden_tab_and_hot_spinners_stay_stopped_when_not_visible();
         logged_out_short_link_resolves_article_gates_video_and_handles_reset();
@@ -2781,7 +2772,10 @@ mod tests {
         // Logged out: the gate stops the search and nothing is recorded.
         page.search_word("原神");
         assert!(page.home.history_words().is_empty());
-        assert!(!page.home.history_visible(), "no history, no block");
+        assert!(
+            !page.home.history_visible(),
+            "no history, show empty record list"
+        );
         page.set_logged_in(true);
         page.search_word("原神");
         page.search_word("影视飓风");
@@ -3046,7 +3040,7 @@ mod tests {
         w_720.close();
     }
 
-    fn hot_grid_is_column_major_and_top_three_accented() {
+    fn hot_list_is_ranked_and_top_three_accented() {
         let (page, win) = page_in_window();
         let words: Vec<bili_api::HotWord> = (1..=10)
             .map(|i| bili_api::HotWord {
@@ -3066,13 +3060,13 @@ mod tests {
             .and_downcast::<gtk4::Button>()
             .expect("0,4");
         let sixth = grid
-            .child_at(1, 0)
+            .child_at(0, 5)
             .and_downcast::<gtk4::Button>()
-            .expect("1,0");
+            .expect("0,5");
         let tenth = grid
-            .child_at(1, 4)
+            .child_at(0, 9)
             .and_downcast::<gtk4::Button>()
-            .expect("1,4");
+            .expect("0,9");
         let label_texts = |btn: &gtk4::Button| -> (String, bool, String) {
             let bx = btn.child().and_downcast::<gtk4::Box>().expect("box");
             let rank = bx

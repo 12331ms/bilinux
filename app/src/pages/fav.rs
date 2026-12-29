@@ -43,7 +43,6 @@ use crate::widgets::stats_row::local_now;
 
 const CLAMP_MAX: i32 = 880;
 const HEADER_CLAMP_MAX: i32 = 1200;
-const SEARCH_CLAMP_MAX: i32 = 520;
 const HEADER_COVER_W: i32 = 176;
 const HEADER_COVER_H: i32 = 110;
 const MAX_EMPTY_BATCHES: u32 = 3;
@@ -476,18 +475,8 @@ impl FavContentView {
         more_btn.set_tooltip_text(Some("更多"));
         more_btn.set_visible(false);
 
-        let search_entry = gtk4::SearchEntry::builder()
-            .placeholder_text("搜索收藏")
-            .hexpand(true)
-            .max_width_chars(80)
-            .css_classes([theme::LIBRARY_SEARCH])
-            .build();
-        let search_clamp = adw::Clamp::builder()
-            .maximum_size(SEARCH_CLAMP_MAX)
-            .tightening_threshold(SEARCH_CLAMP_MAX)
-            .hexpand(true)
-            .child(&search_entry)
-            .build();
+        let search_entry = crate::widgets::search_entry::new("搜索收藏");
+        let search_clamp = crate::widgets::search_entry::clamp(&search_entry);
         let search_bar = gtk4::SearchBar::builder()
             .show_close_button(true)
             .css_classes([theme::LIBRARY_SEARCHBAR])

@@ -294,9 +294,7 @@ pub struct LaterPage {
     handlers: Rc<RefCell<Handlers>>,
     opening: Cell<bool>,
     writing: Cell<bool>,
-    search_bar: gtk4::SearchBar,
     search_entry: gtk4::SearchEntry,
-    search_btn: gtk4::ToggleButton,
     clear_btn: gtk4::MenuButton,
     play_all_btn: gtk4::Button,
     /// 「正在准备播放列表…」 while 「播放全部」 fetches and prepares.
@@ -359,7 +357,6 @@ impl LaterPage {
     ) -> Rc<Self> {
         crate::theme::install();
         let header = crate::widgets::page_chrome::header_bar();
-        header.set_title_widget(Some(&gtk4::Label::new(Some("稍后再看"))));
         let clear_menu = gio::Menu::new();
         clear_menu.append(Some("清除已看完"), Some("later.clear-finished"));
         clear_menu.append(Some("清空全部"), Some("later.clear-all"));
@@ -367,37 +364,16 @@ impl LaterPage {
         clear_btn.set_label("清除");
         clear_btn.set_always_show_arrow(true);
         clear_btn.add_css_class("flat");
-        let search_btn = gtk4::ToggleButton::builder()
-            .icon_name(crate::icons::SEARCH)
-            .tooltip_text("搜索")
-            .css_classes(["flat", crate::theme::ICON_BTN])
-            .build();
         let play_all_btn = gtk4::Button::builder()
             .label("播放全部")
             .css_classes(["flat"])
             .build();
-        header.pack_end(&search_btn);
         header.pack_end(&clear_btn);
         header.pack_end(&play_all_btn);
 
-        let search_entry = gtk4::SearchEntry::builder()
-            .placeholder_text("搜索稍后再看")
-            .hexpand(true)
-            .max_width_chars(80)
-            .css_classes([crate::theme::LIBRARY_SEARCH])
-            .build();
-        let search_clamp = adw::Clamp::builder()
-            .maximum_size(520)
-            .tightening_threshold(520)
-            .hexpand(true)
-            .child(&search_entry)
-            .build();
-        let search_bar = gtk4::SearchBar::builder()
-            .show_close_button(true)
-            .css_classes([crate::theme::LIBRARY_SEARCHBAR])
-            .child(&search_clamp)
-            .build();
-        search_bar.connect_entry(&search_entry);
+        let search_entry = crate::widgets::search_entry::new("搜索稍后再看，回车");
+        let search_clamp = crate::widgets::search_entry::clamp(&search_entry);
+        header.set_title_widget(Some(&search_clamp));
 
         let chip_all = group_chip("全部");
         chip_all.set_active(true);
@@ -467,12 +443,11 @@ impl LaterPage {
 
         let toolbar = crate::widgets::page_chrome::page_toolbar(
             &header,
-            &[search_bar.upcast_ref(), chip_clamp.upcast_ref()],
+            &[chip_clamp.upcast_ref()],
             stack.upcast_ref(),
         );
 
         let nav_page = adw::NavigationPage::with_tag(&toolbar, "稍后再看", "later");
-        search_bar.set_key_capture_widget(Some(&nav_page));
 
         let this = Rc::new(Self {
             nav_page,
@@ -483,9 +458,7 @@ impl LaterPage {
             handlers,
             opening: Cell::new(false),
             writing: Cell::new(false),
-            search_bar: search_bar.clone(),
             search_entry: search_entry.clone(),
-            search_btn: search_btn.clone(),
             clear_btn: clear_btn.clone(),
             play_all_btn: play_all_btn.clone(),
             play_all_toast: RefCell::new(None),
@@ -519,7 +492,7 @@ impl LaterPage {
                 }
             }));
         }
-        this.bind_widgets(retry_btn, search_btn);
+        this.bind_widgets(retry_btn);
         this
     }
 
@@ -539,7 +512,7 @@ impl LaterPage {
         crate::toasts::show(&self.toasts, message);
     }
 
-    fn bind_widgets(self: &Rc<Self>, retry_btn: gtk4::Button, search_btn: gtk4::ToggleButton) {
+    fn bind_widgets(self: &Rc<Self>, retry_btn: gtk4::Button) {
         {
             let this = Rc::downgrade(self);
             self.nav_page.connect_map(move |_| {
@@ -579,14 +552,6 @@ impl LaterPage {
             });
         }
         {
-            let this = Rc::downgrade(self);
-            search_btn.connect_toggled(move |btn| {
-                if let Some(this) = this.upgrade() {
-                    this.search_bar.set_search_mode(btn.is_active());
-                }
-            });
-        }
-        {
             let group = gio::SimpleActionGroup::new();
             let finished = gio::SimpleAction::new("clear-finished", None);
             let this = Rc::downgrade(self);
@@ -621,19 +586,6 @@ impl LaterPage {
                     this.on_search_changed(&entry.text());
                 }
             });
-        }
-        {
-            let this = Rc::downgrade(self);
-            self.search_bar
-                .connect_search_mode_enabled_notify(move |bar| {
-                    if let Some(this) = this.upgrade() {
-                        let enabled = bar.is_search_mode();
-                        if this.search_btn.is_active() != enabled {
-                            this.search_btn.set_active(enabled);
-                        }
-                        this.on_search_mode(enabled);
-                    }
-                });
         }
         bind_chip(&self.chip_all, LaterFilter::All, self);
         bind_chip(&self.chip_watching, LaterFilter::Watching, self);
@@ -681,16 +633,6 @@ impl LaterPage {
             return;
         }
         if !text.trim().is_empty() {
-            return;
-        }
-        self.clear_search();
-    }
-
-    fn on_search_mode(self: &Rc<Self>, enabled: bool) {
-        if self.writing.get() {
-            return;
-        }
-        if enabled {
             return;
         }
         self.clear_search();
@@ -1074,12 +1016,8 @@ impl LaterPage {
     fn park_focus(&self) {
         let focus = self.nav_page.root().and_then(|root| RootExt::focus(&root));
         if focus.is_some_and(|widget| widget.is_ancestor(&self.stack)) {
-            if self.search_bar.is_search_mode() {
-                self.search_entry.grab_focus();
-                self.search_entry.set_position(-1);
-            } else {
-                self.search_btn.grab_focus();
-            }
+            self.search_entry.grab_focus();
+            self.search_entry.set_position(-1);
         }
     }
 
@@ -1088,8 +1026,7 @@ impl LaterPage {
         self.clear_btn.set_sensitive(!writing);
         self.play_all_btn
             .set_sensitive(!writing && !self.opening.get());
-        self.search_btn.set_sensitive(!writing);
-        self.search_bar.set_sensitive(!writing);
+        self.search_entry.set_sensitive(!writing);
         self.chip_all.set_sensitive(!writing);
         self.chip_watching.set_sensitive(!writing);
         self.chip_finished.set_sensitive(!writing);
@@ -1507,7 +1444,7 @@ mod tests {
         assert!(!row.test_captions().type_badge.is_visible());
         assert!(!row.test_captions().type_badge_icon.is_visible());
 
-        // Mounted LaterPage checks: ListView + ClampScrollable(880), SearchBar(520),
+        // Mounted LaterPage checks: ListView + ClampScrollable(880), permanent header search(520),
         // action button isolation, park_focus, teardown, and 2000ms idle 0-frame.
         let page = LaterPage::new_offline(client, cache, adw::ToastOverlay::new());
         page.show_status_loading();
@@ -1522,11 +1459,17 @@ mod tests {
         );
         assert!(page.list.is_single_click_activate());
         assert!(page.list.has_css_class(crate::theme::LIBRARY_LIST));
+        let search_clamp = page.search_entry.parent().expect("search clamp");
+        assert!(search_clamp.is::<adw::Clamp>());
         assert!(
-            page.search_bar
-                .child()
-                .is_some_and(|c| c.is::<adw::Clamp>()),
-            "SearchBar wraps adw::Clamp(520)"
+            search_clamp
+                .ancestor(adw::HeaderBar::static_type())
+                .is_some()
+        );
+        assert!(
+            page.search_entry
+                .ancestor(gtk4::SearchBar::static_type())
+                .is_none()
         );
 
         let win = gtk4::Window::builder()
@@ -1554,13 +1497,18 @@ mod tests {
         page.teardown();
         assert!(!page.status_spinner.is_spinning(), "teardown stops spinner");
 
-        page.search_btn.set_active(true);
-        run_ms(200);
-        assert!(page.search_bar.is_search_mode());
+        assert!(page.search_entry.is_mapped());
         assert_eq!(page.search_entry.width(), 506);
-        page.search_bar.set_search_mode(false);
-        run_ms(150);
-        assert!(!page.search_btn.is_active());
+        assert_eq!(
+            page.search_entry.height(),
+            page.search_entry.measure(gtk4::Orientation::Vertical, -1).1,
+            "header search keeps its natural height instead of filling a search bar"
+        );
+        assert!(
+            page.chip_all.is_mapped()
+                && page.chip_watching.is_mapped()
+                && page.chip_finished.is_mapped()
+        );
 
         let ticket = page.model.borrow_mut().begin_load().expect("ticket");
         page.on_loaded(
@@ -1669,7 +1617,7 @@ mod tests {
         // Re-populate and measure 2000ms idle 0 frames.
         page.items.append(&LaterObject::new(item(99)));
         page.stack.set_visible_child_name("list");
-        page.search_btn.grab_focus();
+        page.search_entry.grab_focus();
         run_ms(500);
         let frames = Rc::new(Cell::new(0u32));
         if let Some(clock) = win.frame_clock() {

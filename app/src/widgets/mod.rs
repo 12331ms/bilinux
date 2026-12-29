@@ -52,6 +52,7 @@ pub mod reply_pictures;
 pub mod reply_row;
 pub mod reply_text;
 pub mod reply_toggle;
+pub mod search_entry;
 pub mod search_result_card;
 pub mod search_up_card;
 pub mod space_header;

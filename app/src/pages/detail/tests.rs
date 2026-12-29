@@ -3041,7 +3041,7 @@ fn player_focus_parking_click_recovery_and_idle_paints_widget_checks() {
 
     // Root page simulates SearchPage with a focused SearchEntry.
     let search_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    let search_entry = gtk4::SearchEntry::new();
+    let search_entry = crate::widgets::search_entry::new("搜索关键词，回车");
     search_box.append(&search_entry);
     let root_page = adw::NavigationPage::with_tag(&search_box, "Search", "search");
     nav.add(&root_page);

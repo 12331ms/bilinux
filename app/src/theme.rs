@@ -3314,10 +3314,10 @@ menubutton.bilinux-fav-sidebar-action > button:checked {
 pub(crate) fn search_css() -> &'static str {
     r#"
 flowboxchild.bilinux-search-word {
-  min-height: 32px;
+  min-height: 40px;
   padding: 0 4px 0 12px;
-  border-radius: var(--bilinux-radius-pill);
-  background-color: var(--bilinux-fill-select);
+  border-radius: var(--bilinux-radius-md);
+  background-color: transparent;
   transition: background-color 140ms ease-in;
 }
 flowboxchild.bilinux-search-word:hover {
