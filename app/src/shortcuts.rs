@@ -563,6 +563,7 @@ impl ShortcutSettings {
             .all(|action| self.is_action_default(action))
     }
 
+    #[cfg(test)]
     pub fn customized_count(&self) -> usize {
         ShortcutAction::ALL
             .into_iter()

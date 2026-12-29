@@ -141,7 +141,6 @@ struct ChipSync {
     clamp: glib::WeakRef<adw::Clamp>,
     groups: Vec<glib::WeakRef<adw::PreferencesGroup>>,
     chips: Vec<glib::WeakRef<gtk4::ToggleButton>>,
-    chip_scroll: glib::WeakRef<gtk4::ScrolledWindow>,
     syncing_chip: Cell<bool>,
     programmatic_scroll: Cell<bool>,
     animation: RefCell<Option<adw::TimedAnimation>>,
@@ -183,34 +182,7 @@ impl ChipSync {
                 chip.set_active(true);
             }
             self.syncing_chip.set(false);
-            self.ensure_visible(&chip);
         }
-    }
-
-    fn ensure_visible(&self, chip: &gtk4::ToggleButton) {
-        let Some(scroll) = self.chip_scroll.upgrade() else {
-            return;
-        };
-        let Some(row) = chip.parent() else {
-            return;
-        };
-        let Some(bounds) = chip.compute_bounds(&row) else {
-            return;
-        };
-        let adj = scroll.hadjustment();
-        let left = f64::from(bounds.x());
-        let right = left + f64::from(bounds.width());
-        let value = if left < adj.value() {
-            left
-        } else if right > adj.value() + adj.page_size() {
-            right - adj.page_size()
-        } else {
-            return;
-        };
-        adj.set_value(value.clamp(
-            adj.lower(),
-            (adj.upper() - adj.page_size()).max(adj.lower()),
-        ));
     }
 
     fn select(self: &Rc<Self>, index: usize) {
@@ -228,9 +200,6 @@ impl ChipSync {
             return;
         };
         self.cancel();
-        if let Some(chip) = self.chips[index].upgrade() {
-            self.ensure_visible(&chip);
-        }
         let adj = scroll.vadjustment();
         let from = adj.value();
         let to = scroll_target_for_group(f64::from(bounds.y()), adj.upper(), adj.page_size());
@@ -269,11 +238,11 @@ fn build_group_chips(
             .css_classes([theme::CHIP_BTN])
             .build()
     });
-    let row = gtk4::Box::builder()
-        .spacing(8)
-        .margin_top(8)
-        .margin_bottom(8)
-        .build();
+    let row = crate::widgets::wrap_box::WrapBox::new(8, 8);
+    row.set_margin_top(8);
+    row.set_margin_bottom(8);
+    row.set_margin_start(16);
+    row.set_margin_end(16);
     for (i, chip) in chips.iter().enumerate() {
         if i > 0 {
             chip.set_group(Some(&chips[0]));
@@ -281,31 +250,16 @@ fn build_group_chips(
         row.append(chip);
     }
     chips[0].set_active(true);
-    let chip_scroll = gtk4::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk4::PolicyType::Automatic)
-        .vscrollbar_policy(gtk4::PolicyType::Never)
-        .hexpand(true)
-        .child(&row)
-        .css_classes([theme::FOLLOW_CHIP_SCROLL])
-        .build();
-    let inset = gtk4::Box::builder().margin_start(16).margin_end(16).build();
-    inset.append(&chip_scroll);
-    let chip_clamp = adw::Clamp::builder()
-        .maximum_size(600)
-        .tightening_threshold(600)
-        .child(&inset)
-        .build();
     let bar = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .css_classes([theme::LIBRARY_CHIP_BAR])
         .build();
-    bar.append(&chip_clamp);
+    bar.append(&row);
     let sync = Rc::new(ChipSync {
         scroll: scroll.downgrade(),
         clamp: clamp.downgrade(),
         groups: groups.iter().map(ObjectExt::downgrade).collect(),
         chips: chips.iter().map(ObjectExt::downgrade).collect(),
-        chip_scroll: chip_scroll.downgrade(),
         syncing_chip: Cell::new(false),
         programmatic_scroll: Cell::new(false),
         animation: RefCell::new(None),
@@ -1175,16 +1129,6 @@ fn column_subtitle(max_shown: u8, configured: u8) -> String {
     }
 }
 
-fn shortcuts_summary_subtitle(s: &crate::shortcuts::ShortcutSettings) -> String {
-    let total = crate::shortcuts::ShortcutAction::COUNT;
-    let customized = s.customized_count();
-    if customized == 0 {
-        format!("共 {total} 项可自定义快捷键")
-    } else {
-        format!("共 {total} 项可自定义快捷键（已自定义 {customized} 项）")
-    }
-}
-
 /// 「快捷键」: entry to the dedicated keyboard shortcuts sub-page synced live
 /// to `shortcuts.json`. Reset-all lives inside the sub-page header.
 fn shortcuts_group(
@@ -1193,11 +1137,8 @@ fn shortcuts_group(
     push: Rc<dyn Fn(adw::NavigationPage)>,
 ) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title("快捷键").build();
-    let current = crate::shortcuts::settings();
-
     let entry = adw::ActionRow::builder()
         .title("键盘快捷键")
-        .subtitle(shortcuts_summary_subtitle(&current))
         .activatable(true)
         .build();
     entry.add_suffix(&chevron());
@@ -1207,20 +1148,6 @@ fn shortcuts_group(
                 toast: subpage_toast(&toast, toasts.as_ref()),
             },
         ));
-    });
-
-    let entry_weak = entry.downgrade();
-    let listener: crate::shortcuts::Listener = Rc::new(move |s| {
-        if let Some(row) = entry_weak.upgrade() {
-            let text = shortcuts_summary_subtitle(s);
-            if row.subtitle().as_deref() != Some(text.as_str()) {
-                row.set_subtitle(&text);
-            }
-        }
-    });
-    crate::shortcuts::subscribe(&listener);
-    group.connect_destroy(move |_| {
-        let _keep = &listener;
     });
 
     group.add(&entry);
@@ -1389,21 +1316,6 @@ fn present_restore_default_confirm(
 pub(crate) mod tests {
     use super::*;
     use std::time::{Duration, Instant};
-
-    #[test]
-    fn shortcuts_summary_tracks_customized_count() {
-        let mut settings = crate::shortcuts::ShortcutSettings::default();
-        let total = crate::shortcuts::ShortcutAction::COUNT;
-        assert_eq!(
-            shortcuts_summary_subtitle(&settings),
-            format!("共 {total} 项可自定义快捷键")
-        );
-        settings.set_binding(crate::shortcuts::ShortcutAction::PlayPause, None);
-        assert_eq!(
-            shortcuts_summary_subtitle(&settings),
-            format!("共 {total} 项可自定义快捷键（已自定义 1 项）")
-        );
-    }
 
     #[test]
     fn color_scheme_indices_round_trip() {
@@ -1641,13 +1553,17 @@ pub(crate) mod tests {
         settle(100);
         drop(color_popover);
         drop(combo_rows);
+        let index = chips[0].parent().expect("index wraps naturally");
+        assert!(index.is::<crate::widgets::wrap_box::WrapBox>());
         assert!(
-            (groups[0].compute_bounds(&page).unwrap().x()
-                - chips[0].compute_bounds(&page).unwrap().x())
-            .abs()
-                < 1.0,
-            "chips align with group titles"
+            index.width() > groups[0].width(),
+            "index uses available page width"
         );
+        for chip in &chips {
+            let bounds = chip.compute_bounds(&page).expect("chip bounds");
+            assert!(bounds.x() >= 0.0 && bounds.x() + bounds.width() <= page.width() as f32);
+            assert!(chip.is_mapped(), "every index item stays visible");
+        }
         let scroll = widgets
             .iter()
             .filter_map(|w| w.clone().downcast::<gtk4::ScrolledWindow>().ok())
@@ -1866,10 +1782,7 @@ pub(crate) mod tests {
         drop(search_focus_row);
 
         let shortcuts_entry = rows.iter().find(|r| r.title() == "键盘快捷键").unwrap();
-        assert_eq!(
-            shortcuts_entry.subtitle().as_deref(),
-            Some("共 24 项可自定义快捷键")
-        );
+        assert!(shortcuts_entry.subtitle().is_none_or(|s| s.is_empty()));
         assert!(
             !rows.iter().any(|r| r.title() == "恢复默认快捷键"),
             "reset-all shortcuts row belongs only on the shortcuts sub-page"
@@ -1887,15 +1800,9 @@ pub(crate) mod tests {
             ),
         )
         .expect("set test binding");
-        assert_eq!(
-            shortcuts_entry.subtitle().as_deref(),
-            Some("共 24 项可自定义快捷键（已自定义 1 项）")
-        );
+        assert!(shortcuts_entry.subtitle().is_none_or(|s| s.is_empty()));
         crate::shortcuts::reset_all().expect("reset test shortcuts");
-        assert_eq!(
-            shortcuts_entry.subtitle().as_deref(),
-            Some("共 24 项可自定义快捷键")
-        );
+        assert!(shortcuts_entry.subtitle().is_none_or(|s| s.is_empty()));
 
         let exp_toggle = widgets
             .iter()
