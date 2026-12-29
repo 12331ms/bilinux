@@ -66,9 +66,10 @@ pub struct SpaceHeader {
     official_icon: OfficialBadge,
     official_label: gtk4::Label,
     sign_box: gtk4::Box,
+    sign_bin: gtk4::Box,
     sign_label: gtk4::Label,
+    full_sign: RefCell<String>,
     sign_layout: SignLayout,
-    sign_dirty: Cell<bool>,
     sign_check_pending: Cell<bool>,
     expand_btn: gtk4::Button,
     sign_expanded: Cell<bool>,
@@ -324,9 +325,10 @@ impl SpaceHeader {
             official_icon,
             official_label,
             sign_box,
+            sign_bin,
             sign_label,
+            full_sign: RefCell::new(String::new()),
             sign_layout,
-            sign_dirty: Cell::new(true),
             sign_check_pending: Cell::new(false),
             expand_btn,
             sign_expanded: Cell::new(false),
@@ -671,20 +673,24 @@ impl SpaceHeader {
 
     fn apply_sign(self: &Rc<Self>, raw: &str) {
         let sign = raw.trim();
+        *self.full_sign.borrow_mut() = sign.to_owned();
         self.sign_expanded.set(false);
         self.sign_label.set_lines(SIGN_MAX_LINES);
         self.sign_label
             .set_ellipsize(gtk4::pango::EllipsizeMode::End);
         self.expand_btn.set_label("展开");
         if sign.is_empty() {
-            self.sign_label.set_label("");
+            if !self.sign_label.label().is_empty() {
+                self.sign_label.set_label("");
+            }
             self.sign_box.set_visible(false);
             self.expand_btn.set_visible(false);
             return;
         }
-        self.sign_label.set_label(sign);
+        if self.sign_label.label().as_str() != sign {
+            self.sign_label.set_label(sign);
+        }
         self.sign_box.set_visible(true);
-        self.sign_dirty.set(true);
         self.sign_layout.imp().dirty.set(true);
         if self.sign_label.width() > 0 {
             self.sync_sign_overflow();
@@ -692,7 +698,7 @@ impl SpaceHeader {
             self.expand_btn
                 .set_visible(sign.lines().count() > SIGN_MAX_LINES as usize);
         }
-        self.sign_label.queue_allocate();
+        self.sign_bin.queue_allocate();
     }
 
     fn schedule_sign_overflow_check(self: &Rc<Self>) {
@@ -713,10 +719,23 @@ impl SpaceHeader {
         if width <= 0 || !self.sign_box.is_visible() {
             return;
         }
-        self.sign_dirty.set(false);
-        let overflows = text_overflows_lines(&self.sign_label, width, SIGN_MAX_LINES);
+        let full = self.full_sign.borrow();
+        let collapsed = collapse_to_lines(&self.sign_label, &full, width, SIGN_MAX_LINES);
+        let overflows = collapsed.is_some();
         if !overflows && self.sign_expanded.get() {
-            self.toggle_sign_expand();
+            self.sign_expanded.set(false);
+            self.sign_label.set_lines(SIGN_MAX_LINES);
+            self.sign_label
+                .set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            self.expand_btn.set_label("展开");
+        }
+        let target = if self.sign_expanded.get() {
+            full.as_str()
+        } else {
+            collapsed.as_deref().unwrap_or(full.as_str())
+        };
+        if self.sign_label.label().as_str() != target {
+            self.sign_label.set_label(target);
         }
         self.expand_btn.set_visible(overflows);
     }
@@ -724,15 +743,29 @@ impl SpaceHeader {
     pub(crate) fn toggle_sign_expand(&self) {
         let next = !self.sign_expanded.get();
         self.sign_expanded.set(next);
+        let full = self.full_sign.borrow();
         if next {
             self.sign_label.set_lines(0);
             self.sign_label
                 .set_ellipsize(gtk4::pango::EllipsizeMode::None);
+            if self.sign_label.label().as_str() != full.as_str() {
+                self.sign_label.set_label(&full);
+            }
             self.expand_btn.set_label("收起");
         } else {
             self.sign_label.set_lines(SIGN_MAX_LINES);
             self.sign_label
                 .set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            let width = self.sign_label.width();
+            let collapsed = if width > 0 {
+                collapse_to_lines(&self.sign_label, &full, width, SIGN_MAX_LINES)
+            } else {
+                None
+            };
+            let target = collapsed.as_deref().unwrap_or(full.as_str());
+            if self.sign_label.label().as_str() != target {
+                self.sign_label.set_label(target);
+            }
             self.expand_btn.set_label("展开");
         }
     }
@@ -833,11 +866,64 @@ fn move_child(child: &impl IsA<gtk4::Widget>, target: &gtk4::Box) {
     target.append(child);
 }
 
-fn text_overflows_lines(label: &gtk4::Label, width_px: i32, max_lines: i32) -> bool {
-    let layout = label.create_pango_layout(Some(&label.label()));
-    layout.set_wrap(gtk4::pango::WrapMode::WordChar);
-    layout.set_width(width_px.saturating_mul(gtk4::pango::SCALE));
-    layout.line_count() > max_lines
+/// Collapse `full_text` to at most `max_lines` total visual lines at `width_px`.
+///
+/// GTK4's `GtkLabel::lines` sets Pango's negative height (`-N`), which caps
+/// lines *per paragraph* rather than total lines across `\n` breaks. As a
+/// result, multi-line bios/descriptions with short newline-separated lines
+/// render completely uncollapsed while still exceeding `max_lines` total lines.
+///
+/// Returns `None` when `full_text` fits completely in `<= max_lines` visual
+/// lines, or `Some(truncated)` ending in `…` that fits strictly in
+/// `<= max_lines` visual lines.
+pub(crate) fn collapse_to_lines(
+    label: &gtk4::Label,
+    full_text: &str,
+    width_px: i32,
+    max_lines: i32,
+) -> Option<String> {
+    if full_text.is_empty() || width_px <= 0 || max_lines <= 0 {
+        return None;
+    }
+    let width_pango = width_px.saturating_mul(gtk4::pango::SCALE);
+    let make_layout = |text: &str| {
+        let layout = label.create_pango_layout(Some(text));
+        layout.set_wrap(gtk4::pango::WrapMode::WordChar);
+        layout.set_width(width_pango);
+        layout
+    };
+    let layout = make_layout(full_text);
+    if layout.line_count() <= max_lines {
+        return None;
+    }
+    let last_line = layout.line(max_lines - 1)?;
+    let start = usize::try_from(last_line.start_index()).ok()?;
+    let len = usize::try_from(last_line.length()).ok()?;
+    let end = start.saturating_add(len).min(full_text.len());
+    if !full_text.is_char_boundary(start) || !full_text.is_char_boundary(end) {
+        return None;
+    }
+
+    let raw_prefix = &full_text[..start];
+    let raw_tail = full_text[start..end].trim_end_matches(['\r', '\n', ' ', '\t']);
+    // Avoid leaving an orphaned "…" alone on a blank line when the cutoff
+    // falls on an empty paragraph.
+    let (prefix, mut tail) = if raw_tail.is_empty() {
+        ("", raw_prefix.trim_end_matches(['\r', '\n', ' ', '\t']))
+    } else {
+        (raw_prefix, raw_tail)
+    };
+
+    loop {
+        let candidate = format!("{prefix}{tail}…");
+        if make_layout(&candidate).line_count() <= max_lines {
+            return Some(candidate);
+        }
+        let Some((prev_idx, _)) = tail.char_indices().next_back() else {
+            return Some(format!("{prefix}…"));
+        };
+        tail = tail[..prev_idx].trim_end_matches([' ', '\t']);
+    }
 }
 
 type WidthObserver = Box<dyn Fn()>;
@@ -882,8 +968,10 @@ mod sign_layout_imp {
             if let Some(child) = widget.first_child().filter(|child| child.should_layout()) {
                 child.allocate(width, height, baseline, None);
             }
+            let width_changed = self.width.replace(width) != width;
+            let dirty = self.dirty.replace(false);
             if width > 0
-                && (self.width.replace(width) != width || self.dirty.replace(false))
+                && (width_changed || dirty)
                 && let Some(on_width) = self.on_width.borrow().as_ref()
             {
                 on_width();

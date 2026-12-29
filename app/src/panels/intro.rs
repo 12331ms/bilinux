@@ -20,6 +20,7 @@ use crate::runtime;
 use crate::theme;
 use crate::watch_later;
 use crate::widgets::interact_bar::InteractBar;
+use crate::widgets::space_header::collapse_to_lines;
 use crate::widgets::stat_icon::{StatGlyph, StatIcon};
 use crate::widgets::wrap_box::WrapBox;
 
@@ -78,6 +79,7 @@ pub struct IntroPanel {
     /// bvid whose tags were last requested (only requested while mapped).
     tags_bvid: RefCell<String>,
     desc: gtk4::Label,
+    full_desc: RefCell<String>,
     desc_bin: gtk4::Box,
     desc_layout: DescLayout,
     desc_check_pending: Cell<bool>,
@@ -288,6 +290,7 @@ impl IntroPanel {
             tags,
             tags_bvid: RefCell::new(String::new()),
             desc,
+            full_desc: RefCell::new(String::new()),
             desc_bin,
             desc_layout,
             desc_check_pending: Cell::new(false),
@@ -841,11 +844,14 @@ impl IntroPanel {
 
     fn apply_desc(&self, raw: &str) {
         let text = raw.trim();
+        *self.full_desc.borrow_mut() = text.to_owned();
         self.expanded.set(false);
         self.desc.set_lines(COLLAPSED_LINES);
         self.desc.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         self.expand.set_label("展开");
-        self.desc.set_label(text);
+        if self.desc.label().as_str() != text {
+            self.desc.set_label(text);
+        }
         self.desc_bin.set_visible(!text.is_empty());
         if text.is_empty() {
             self.expand.set_visible(false);
@@ -880,9 +886,22 @@ impl IntroPanel {
         if width <= 0 || !self.desc_bin.is_visible() {
             return;
         }
-        let overflows = text_overflows_lines(&self.desc, width, COLLAPSED_LINES);
+        let full = self.full_desc.borrow();
+        let collapsed = collapse_to_lines(&self.desc, &full, width, COLLAPSED_LINES);
+        let overflows = collapsed.is_some();
         if !overflows && self.expanded.get() {
-            self.toggle_expand();
+            self.expanded.set(false);
+            self.desc.set_lines(COLLAPSED_LINES);
+            self.desc.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            self.expand.set_label("展开");
+        }
+        let target = if self.expanded.get() {
+            full.as_str()
+        } else {
+            collapsed.as_deref().unwrap_or(full.as_str())
+        };
+        if self.desc.label().as_str() != target {
+            self.desc.set_label(target);
         }
         self.expand.set_visible(overflows);
     }
@@ -890,13 +909,27 @@ impl IntroPanel {
     fn toggle_expand(&self) {
         let next = !self.expanded.get();
         self.expanded.set(next);
+        let full = self.full_desc.borrow();
         if next {
             self.desc.set_lines(0);
             self.desc.set_ellipsize(gtk4::pango::EllipsizeMode::None);
+            if self.desc.label().as_str() != full.as_str() {
+                self.desc.set_label(&full);
+            }
             self.expand.set_label("收起");
         } else {
             self.desc.set_lines(COLLAPSED_LINES);
             self.desc.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            let width = self.desc.width();
+            let collapsed = if width > 0 {
+                collapse_to_lines(&self.desc, &full, width, COLLAPSED_LINES)
+            } else {
+                None
+            };
+            let target = collapsed.as_deref().unwrap_or(full.as_str());
+            if self.desc.label().as_str() != target {
+                self.desc.set_label(target);
+            }
             self.expand.set_label("展开");
         }
     }
@@ -927,13 +960,6 @@ impl Panel for IntroPanel {
 
 fn pgc_phase_text(playback_status: &str) -> String {
     playback_status.to_owned()
-}
-
-fn text_overflows_lines(label: &gtk4::Label, width_px: i32, max_lines: i32) -> bool {
-    let layout = label.create_pango_layout(Some(&label.label()));
-    layout.set_wrap(gtk4::pango::WrapMode::WordChar);
-    layout.set_width(width_px.saturating_mul(gtk4::pango::SCALE));
-    layout.line_count() > max_lines
 }
 
 type WidthObserver = Box<dyn Fn()>;
@@ -999,7 +1025,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    use super::{COLLAPSED_LINES, IntroPanel, pgc_phase_text, text_overflows_lines};
+    use super::{COLLAPSED_LINES, IntroPanel, collapse_to_lines, pgc_phase_text};
     use crate::interact::Interactions;
     use crate::link_open::{LinkHooks, LinkRouter};
     use crate::panels::{DetailCtx, Panel};
@@ -1246,11 +1272,15 @@ mod tests {
         };
         pump(160);
         assert_eq!(panel.desc.width(), panel.desc_bin.width());
-        assert!(!text_overflows_lines(
-            &panel.desc,
-            panel.desc.width(),
-            COLLAPSED_LINES
-        ));
+        assert!(
+            collapse_to_lines(
+                &panel.desc,
+                &panel.full_desc.borrow(),
+                panel.desc.width(),
+                COLLAPSED_LINES
+            )
+            .is_none()
+        );
         assert!(
             !panel.expand.is_visible(),
             "wide description fits three lines"
@@ -1326,12 +1356,20 @@ mod tests {
             owner_n.y() >= stats_n.y() + stats_n.height(),
             "owner_group must wrap cleanly on narrow panel: {stats_n:?} vs {owner_n:?}"
         );
-        assert!(text_overflows_lines(
-            &panel.desc,
-            panel.desc.width(),
-            COLLAPSED_LINES
-        ));
+        assert!(
+            collapse_to_lines(
+                &panel.desc,
+                &panel.full_desc.borrow(),
+                panel.desc.width(),
+                COLLAPSED_LINES
+            )
+            .is_some()
+        );
         assert!(panel.expand.is_visible(), "narrow description overflows");
+        assert!(panel.desc.label().ends_with('…'));
+        assert!(!panel.desc.label().ends_with("……"));
+        assert!(panel.desc.layout().line_count() <= COLLAPSED_LINES);
+        assert!(!panel.desc.layout().is_ellipsized());
         assert_icon_alignment();
         assert!(
             panel
@@ -1345,6 +1383,7 @@ mod tests {
         );
         panel.expand.emit_clicked();
         assert!(panel.expanded.get());
+        assert_eq!(panel.desc.label(), description);
         assert_eq!(panel.desc.ellipsize(), gtk4::pango::EllipsizeMode::None);
         win.set_default_size(600, 400);
         pump(160);
@@ -1353,8 +1392,27 @@ mod tests {
             "widening must collapse a fitting description"
         );
         assert!(!panel.expand.is_visible());
+        assert_eq!(panel.desc.label(), description);
         assert_eq!(panel.desc.lines(), COLLAPSED_LINES);
         assert_eq!(panel.expand.label().as_deref(), Some("展开"));
+
+        // Multi-paragraph newline-separated descriptions must genuinely collapse
+        // to three total lines instead of displaying all lines alongside 展开.
+        let multiline = "00:00 开场\n01:20 正片\n05:40 总结\n09:00 彩蛋";
+        panel.apply_desc(multiline);
+        pump(120);
+        assert!(panel.expand.is_visible());
+        assert_eq!(panel.desc.layout().line_count(), COLLAPSED_LINES);
+        assert!(panel.desc.label().ends_with('…'));
+        assert!(!panel.desc.label().contains("彩蛋"));
+        panel.expand.emit_clicked();
+        pump(80);
+        assert_eq!(panel.desc.label(), multiline);
+        assert_eq!(panel.desc.layout().line_count(), 4);
+        panel.expand.emit_clicked();
+        pump(80);
+        assert_eq!(panel.desc.layout().line_count(), COLLAPSED_LINES);
+        assert!(!panel.desc.label().contains("彩蛋"));
 
         // Content changes at a settled width must also remeasure; <75 chars
         // can exceed three lines (wide CJK glyphs in a narrow allocation).
@@ -1363,12 +1421,18 @@ mod tests {
         let short = "宽".repeat(74);
         panel.apply_desc(&short);
         pump(120);
-        assert!(text_overflows_lines(
-            &panel.desc,
-            panel.desc.width(),
-            COLLAPSED_LINES
-        ));
+        assert!(
+            collapse_to_lines(
+                &panel.desc,
+                &panel.full_desc.borrow(),
+                panel.desc.width(),
+                COLLAPSED_LINES
+            )
+            .is_some()
+        );
         assert!(panel.expand.is_visible());
+        assert!(panel.desc.label().ends_with('…'));
+        assert!(panel.desc.layout().line_count() <= COLLAPSED_LINES);
         panel.apply_desc("简短简介");
         pump(120);
         assert!(!panel.expand.is_visible());

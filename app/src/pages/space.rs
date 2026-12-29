@@ -3768,11 +3768,59 @@ mod tests {
             banner.height()
         );
         assert!(expand_btn.is_visible(), "narrow bio overflows two lines");
+        assert!(sign_label.label().ends_with('…'));
+        assert!(!sign_label.label().ends_with("……"));
+        assert!(sign_label.layout().line_count() <= 2);
         hdr.toggle_sign_expand();
+        assert_eq!(sign_label.label(), fitting_sign.sign);
         header_win.set_default_size(1400, 500);
         crate::pages::settings::tests::settle(400);
         assert!(!expand_btn.is_visible());
+        assert_eq!(sign_label.label(), fitting_sign.sign);
         assert_eq!(sign_label.lines(), 2, "widening auto-collapses the bio");
+
+        // Multi-line newline-separated UP bio: 2 lines fit completely with no
+        // expand button; 3+ lines genuinely collapse to 2 total lines with "…"
+        // instead of rendering all lines alongside a useless expand button.
+        let two_line_sign = bili_api::SpaceCard {
+            sign: "商务合作：test@example.com\n每晚8点直播".to_owned(),
+            ..full.clone()
+        };
+        hdr.set_card(&two_line_sign, &cache);
+        crate::pages::settings::tests::settle(200);
+        assert!(!expand_btn.is_visible());
+        assert_eq!(sign_label.label(), two_line_sign.sign);
+
+        let three_line_sign = bili_api::SpaceCard {
+            sign: "商务合作：test@example.com\n粉丝群：123456\n每晚8点直播".to_owned(),
+            ..full.clone()
+        };
+        hdr.set_card(&three_line_sign, &cache);
+        crate::pages::settings::tests::settle(200);
+        assert!(expand_btn.is_visible());
+        assert_eq!(sign_label.layout().line_count(), 2);
+        assert!(sign_label.label().ends_with('…'));
+        assert!(!sign_label.label().contains("每晚8点直播"));
+        hdr.toggle_sign_expand();
+        crate::pages::settings::tests::settle(100);
+        assert_eq!(sign_label.label(), three_line_sign.sign);
+        assert_eq!(sign_label.layout().line_count(), 3);
+        hdr.toggle_sign_expand();
+        crate::pages::settings::tests::settle(100);
+        assert_eq!(sign_label.layout().line_count(), 2);
+        assert!(!sign_label.label().contains("每晚8点直播"));
+
+        let blank_second_line_sign = bili_api::SpaceCard {
+            sign: "第一行简介\n\n第三行简介".to_owned(),
+            ..full.clone()
+        };
+        hdr.set_card(&blank_second_line_sign, &cache);
+        crate::pages::settings::tests::settle(200);
+        assert!(expand_btn.is_visible());
+        assert_eq!(sign_label.label(), "第一行简介…");
+
+        hdr.set_card(&fitting_sign, &cache);
+        crate::pages::settings::tests::settle(200);
         check_avatar();
         let header_paints = Rc::new(Cell::new(0));
         let counter = Rc::clone(&header_paints);
