@@ -34,9 +34,9 @@
 ### 间距与同类控件形态
 
 - **4px 栅格**：间距/内边距取 `4 / 6 / 8 / 12 / 16 / 24`，列表行点击高 ≥ `32px`。
-- **输入框**：主搜索 `SearchEntry` + `LIBRARY_SEARCH`（高 34、`md`、宽上限 520）；对话框单行用 `adw::EntryRow`；浮层搜索框 `md`；多行输入复用 `REPLY_INPUT`（`lg`）。
+- **输入框**：页面搜索统一经 `widgets::search_entry::{new, clamp}` 构造 `SearchEntry` + `LIBRARY_SEARCH`（高 34、`md`、宽上限 520）；对话框单行用 `adw::EntryRow`；浮层搜索框 `md`；多行输入复用 `REPLY_INPUT`（`lg`）。
 - **图标钮与互动基类**：顶栏/行内图标钮挂 `["flat", theme::ICON_BTN]`（32×32、`md`）；芯片 `CHIP_BTN`（高 32、`pill`）；状态页主钮 `STATUS_PILL`（高 40、`pill`，勿叠 `"pill"`）。使用 `theme::INTERACT_DONE` 的按钮必挂 `theme::INTERACT_BTN`（`common_buttons_css()` 统一管 `background-color` 过渡与 `* { transition: none }`，防用户 `gtk.css` 拖慢切换）。
-- **浮层、菜单与状态页**：`Popover`/`PopoverMenu` 统一 `has_arrow(false)`、外框 `xl`、行 `sm`；`MenuModel` 用 `theme::menu_button(&menu)`（关箭头）；`ComboRow` 用 `theme::style_combo_row`（关箭头、右对齐、隐藏滚动条）；`adw::StatusPage` 必挂 `theme::STATUS_PAGE`（64px 图标、17/700 标题，spinner 32×32）。焦点环 `2px solid var(--bilinux-focus-ring)`，分隔线 `var(--bilinux-line)`。
+- **浮层、菜单与状态页**：普通动作 / 单选列表必须遵守 [弹出菜单与列表](./pc-desktop-design.md#弹出菜单--popover-列表)，自定义菜单复用 `widgets::popup_menu`；`Popover`/`PopoverMenu` 统一 `has_arrow(false)`、外框 `xl`、行 `sm`；`MenuModel` 用 `theme::menu_button(&menu)`（关箭头）；`ComboRow` 用 `theme::style_combo_row`（关箭头、右对齐、隐藏滚动条）；`adw::StatusPage` 必挂 `theme::STATUS_PAGE`（64px 图标、17/700 标题，spinner 32×32）。焦点环 `2px solid var(--bilinux-focus-ring)`，分隔线 `var(--bilinux-line)`。
 - **`theme.rs` 基础区块**：`derived_tokens_css()`、`common_buttons_css()`（`ICON_BTN`/`CHIP_BTN`/`CHIP_BADGE`/`INTERACT_BTN`）、`shell_chrome_css()`、`discover_and_filter_css()`、`account_css()`；其余见 [主题 class](./theme-classes.md)、评论 class、[配色模式](./palette-mode.md)。
 - **新增控件必检**：复用 token/class → `icons::*`/`StatIcon` → `--bilinux-radius-*` → `menu_button`/`INTERACT_BTN`/`STATUS_PAGE` → 三档×深浅一致 → 静止 `paints = 0`。
 

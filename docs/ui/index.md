@@ -5,7 +5,7 @@
 ## 规范文档
 
 - [UI 设计系统总纲](./design-system.md) — 圆角、图标、间距、共享控件与 `theme.rs` 基础区块
-- [PC 桌面端设计原则](./pc-desktop-design.md) — PC 大屏布局与交互 6 条原则（`ui_audit.py` Check 9 守卫）
+- [PC 桌面端设计原则](./pc-desktop-design.md) — PC 大屏布局与交互 6 条原则及统一弹出菜单 / popover 列表规范（`ui_audit.py` Check 9 守卫）
 - [语义设计 token](./design-tokens.md) — CSS 自定义属性与样式层优先级
 - [配色模式](./palette-mode.md) — 三档风格 / 配色与深浅色模式
 - [内置图标体系](./icons.md) — 内置 `bilinux-*-symbolic` 图标与 4 向一致性规则

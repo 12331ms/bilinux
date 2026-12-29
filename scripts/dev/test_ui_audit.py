@@ -148,7 +148,7 @@ def build_clean_repo(root: Path) -> None:
     )
     (spec_ui / "pc-desktop-design.md").write_text(
         "# PC 桌面端设计\n\n"
-        "1. 大热区\n2. 去冗余\n3. 信息去重\n4. 带单位\n5. 对齐与对称\n6. 简约与呼吸感\n",
+        "1. 大热区\n2. 去冗余\n3. 信息去重\n4. 带单位\n5. 对齐与对称\n6. 简约与呼吸感\n弹出菜单 / popover 列表\n",
         encoding="utf-8",
     )
     (spec_ui / "index.md").write_text(
@@ -941,6 +941,89 @@ class PcDesktopDesignTests(FixtureCase):
                 encoding="utf-8",
             )
             self.assertEqual(ui_audit.audit(root).errors, [])
+
+
+class PopupMenuTests(FixtureCase):
+    def make_menu_repo(self):
+        root = self.make_repo()
+        for relative in ("app/src/widgets/popup_menu.rs", "app/src/theme.rs", "app/src/pages/account.rs"):
+            target = root / relative
+            target.write_text((REPO_ROOT / relative).read_text(encoding="utf-8"), encoding="utf-8")
+        return root
+
+    def errors(self, root):
+        report = ui_audit.AuditReport()
+        ui_audit.check_popup_menus(root, report)
+        return report.errors
+
+    def test_shared_native_and_custom_menu_contract_passes(self):
+        self.assertEqual(self.errors(self.make_menu_repo()), [])
+
+    def test_compact_or_centered_action_targets_fail(self):
+        for old, new in ((".halign(gtk4::Align::Fill)", ".halign(gtk4::Align::Center)"),
+                         (".hexpand(true)", ".hexpand(false)"),
+                         (".vexpand(false)", ".vexpand(true)")):
+            with self.subTest(change=new):
+                root = self.make_menu_repo()
+                helper = root / "app/src/widgets/popup_menu.rs"
+                helper.write_text(helper.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+                self.assertTrue(any("whole row" in error for error in self.errors(root)))
+
+    def test_menu_row_padding_or_asymmetric_separator_drift_fails(self):
+        for old, new in (("min-height: 34px;", "min-height: 40px;"),
+                         ("padding: 0 12px;", "padding: 0 16px;"),
+                         ("margin: 6px 0;", "margin: 2px 0 8px;")):
+            with self.subTest(change=new):
+                root = self.make_menu_repo()
+                theme = root / "app/src/theme.rs"
+                theme.write_text(theme.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+                self.assertTrue(any("shared menu geometry" in error for error in self.errors(root)))
+
+    def test_avatar_row_requires_symmetric_padding_and_shared_modifier(self):
+        for padding in ("4px 12px", "6px 12px 6px 12px", "6px 6px 6px 6px"):
+            with self.subTest(padding=padding):
+                root = self.make_menu_repo()
+                theme = root / "app/src/theme.rs"
+                theme.write_text(theme.read_text(encoding="utf-8").replace(
+                    "padding: 6px 12px 6px 6px;", f"padding: {padding};"), encoding="utf-8")
+                self.assertTrue(any("bilinux-menu-avatar-row" in error for error in self.errors(root)))
+        root = self.make_menu_repo()
+        helper = root / "app/src/widgets/popup_menu.rs"
+        helper.write_text(helper.read_text(encoding="utf-8").replace(
+            "row.add_css_class(theme::MENU_AVATAR_ROW);", ""), encoding="utf-8")
+        self.assertTrue(any("avatar menu rows" in error for error in self.errors(root)))
+
+    def test_avatar_and_action_row_box_models_cannot_drift(self):
+        for old, new in (("min-height: 32px;\n  padding: 6px 12px 6px 6px;", "min-height: 34px;\n  padding: 6px 12px 6px 6px;"),
+                         ("min-height: 44px;", "min-height: 40px;"),
+                         ("min-height: 44px;", "min-height: 44px;\n  padding: 6px 12px 6px 6px;")):
+            with self.subTest(change=new):
+                root = self.make_menu_repo()
+                theme = root / "app/src/theme.rs"
+                theme.write_text(theme.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+                self.assertTrue(self.errors(root))
+        for replacement in ("", "add_btn.add_css_class(theme::MENU_AVATAR_ROW);"):
+            with self.subTest(modifier=replacement):
+                root = self.make_menu_repo()
+                page = root / "app/src/pages/account.rs"
+                page.write_text(page.read_text(encoding="utf-8").replace(
+                    "add_btn.add_css_class(theme::MENU_AVATAR_ACTION_ROW);", replacement), encoding="utf-8")
+                self.assertTrue(any("account add action" in error for error in self.errors(root)))
+
+    def test_nested_menu_spacing_and_arrow_fail(self):
+        for old, new in ((".spacing(0)", ".spacing(4)"), (".has_arrow(false)", ".has_arrow(true)")):
+            with self.subTest(change=new):
+                root = self.make_menu_repo()
+                helper = root / "app/src/widgets/popup_menu.rs"
+                helper.write_text(helper.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+                self.assertTrue(self.errors(root))
+
+    def test_account_add_action_cannot_bypass_shared_row_factory(self):
+        root = self.make_menu_repo()
+        page = root / "app/src/pages/account.rs"
+        page.write_text(page.read_text(encoding="utf-8").replace(
+            "let add_btn = crate::widgets::popup_menu::icon_button", "let add_btn = compact_icon_button"), encoding="utf-8")
+        self.assertTrue(any("account add action" in error for error in self.errors(root)))
 
 
 class RealRepositoryTests(FixtureCase):

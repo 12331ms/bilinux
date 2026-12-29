@@ -28,7 +28,8 @@ Checks nine invariants across `app/src/`, `app/assets/icons/`, and `docs/ui/`:
      `player_window.rs`; D3 guards forbid `paused_label` in `controls.rs`/
      `player.rs` and resting `var(--osd-fill)` on `.bilinux-osd-val > button`;
      D4 guards forbid `Align::Center` in `dyn_action_row.rs` `claiming_cell`/
-     `Button::builder` and inset or nonzero-spread layers in `CARD_SHADOWS_*`).
+     `Button::builder` and inset or nonzero-spread layers in `CARD_SHADOWS_*`;
+     shared action menus match native feed context-menu metrics and fill each row).
 
 Run from anywhere. Exit codes: 0 (PASS), 1 (FAIL), 2 (CLI usage error).
 Last line: RESULT ui-audit PASS|FAIL errors=N warnings=M
@@ -56,6 +57,7 @@ PC_DESKTOP_REQUIRED_ANCHORS: tuple[str, ...] = (
     "带单位",
     "对齐与对称",
     "简约与呼吸感",
+    "弹出菜单 / popover 列表",
 )
 
 # Documented fixed-color exceptions in ordinary-UI CSS files (synced with theme.rs tests).
@@ -1221,6 +1223,90 @@ def check_pc_desktop_design(root: Path, report: AuditReport) -> None:
                         )
 
 
+# Shared action menus: native context-menu metrics and full-width hit targets.
+def check_popup_menus(root: Path, report: AuditReport) -> None:
+    helper_path = root / "app/src/widgets/popup_menu.rs"
+    if not helper_path.is_file():
+        return  # Minimal fixture or an older tree without the shared primitive.
+
+    helper_text = helper_path.read_text(encoding="utf-8")
+    code = strip_comments_and_strings(strip_cfg_test_items(helper_text))
+
+    def function_body(name: str) -> str:
+        match = re.search(r"\bpub\s+fn\s+" + name + r"\b[^{}]*\{", code)
+        if match is None:
+            report.error(_rel(root, helper_path), f"missing shared menu factory `{name}`")
+            return ""
+        start = match.end() - 1
+        end = _find_matching_delimiter(code, start, "{", "}")
+        return code[start:end + 1]
+
+    for name in ("button", "icon_button", "check_row"):
+        body = function_body(name)
+        for required in (r"\.halign\(gtk4::Align::Fill\)", r"\.hexpand\(true\)", r"\.vexpand\(false\)"):
+            if re.search(required, body) is None:
+                report.error(_rel(root, helper_path), f"menu `{name}` must fill its whole row without vertical expansion; see {PC_DESKTOP_SPEC}")
+    avatar_body = function_body("avatar_button")
+    if re.search(r"\bbutton\(child\)", avatar_body) is None or "theme::MENU_AVATAR_ROW" not in avatar_body:
+        report.error(_rel(root, helper_path), "avatar menu rows must extend the shared button with MENU_AVATAR_ROW")
+    if re.search(r"\.spacing\(0\)", function_body("section")) is None:
+        report.error(_rel(root, helper_path), "menu sections must have zero spacing; separator margins own both gaps")
+    if re.search(r"\.has_arrow\(false\)", function_body("popover")) is None:
+        report.error(_rel(root, helper_path), "shared action menu must disable the popover arrow")
+    if not any(lit == "menu" for _, lit, _ in extract_string_literals(helper_text)):
+        report.error(_rel(root, helper_path), "custom action menu must inherit native `menu` contents styling")
+
+    theme_path = root / "app/src/theme.rs"
+    if not theme_path.is_file():
+        report.error("app/src/theme.rs", "missing shared menu CSS")
+        return
+    theme_text = theme_path.read_text(encoding="utf-8")
+    consts = _load_theme_class_consts(theme_path)
+    rules: list[tuple[set[str], dict[str, str]]] = []
+    for _, _, css, _, _ in _extract_css_blocks_from_rust(theme_text, consts):
+        for rule in re.finditer(r"([^{}]+)\{([^{}]*)\}", _strip_css_comments(css)):
+            selectors = {" ".join(sel.split()) for sel in rule.group(1).split(",")}
+            props = {key.strip(): " ".join(value.split()) for key, value in re.findall(r"([a-z-]+)\s*:\s*([^;]+);", rule.group(2))}
+            rules.append((selectors, props))
+
+    contracts = (
+        ({"popover.menu > contents", "popover.bilinux-popup-menu > contents"},
+         {"border-radius": "var(--bilinux-radius-xl)"}),
+        ({"popover.menu > contents > stack > box", "popover.menu .bilinux-menu-body"},
+         {"padding": "6px"}),
+        ({"popover.menu modelbutton.flat", "popover.menu .bilinux-menu-row"},
+         {"min-height": "34px", "min-width": "160px", "padding": "0 12px", "margin": "0", "border-radius": "var(--bilinux-radius-sm)"}),
+        ({"popover.menu .bilinux-menu-row.bilinux-menu-avatar-row"},
+         {"min-height": "32px", "padding": "6px 12px 6px 6px"}),
+        ({"popover.menu .bilinux-menu-row.bilinux-menu-avatar-action-row"},
+         {"min-height": "44px"}),
+        ({"popover.menu modelbutton.flat:hover", "popover.menu .bilinux-menu-row:hover"},
+         {"background-color": "var(--bilinux-fill-hover)"}),
+        ({"popover.menu modelbutton.flat:active", "popover.menu .bilinux-menu-row:active"},
+         {"background-color": "var(--bilinux-fill-press)"}),
+        ({"popover.menu separator"}, {"min-height": "1px", "margin": "6px 0"}),
+    )
+    for selectors, expected in contracts:
+        shared_rules = [props for candidates, props in rules if selectors <= candidates]
+        if not shared_rules or not all(all(props.get(key) == value for key, value in expected.items()) for props in shared_rules):
+            report.error("app/src/theme.rs", f"shared menu geometry/feedback must match native context menus: {sorted(selectors)} requires {expected}; see {PC_DESKTOP_SPEC}")
+
+    for selectors, props in rules:
+        if "popover.menu .bilinux-menu-row.bilinux-menu-avatar-action-row" in selectors:
+            if "padding" in props and props["padding"] != "0 12px":
+                report.error("app/src/theme.rs", "avatar action rows must inherit symmetric `0 12px` padding")
+
+    account_path = root / "app/src/pages/account.rs"
+    if account_path.is_file():
+        account_code = strip_comments_and_strings(strip_cfg_test_items(account_path.read_text(encoding="utf-8")))
+        if re.search(r"\blet\s+add_btn\s*=\s*(?:crate::widgets::)?popup_menu::icon_button\s*\(", account_code) is None:
+            report.error(_rel(root, account_path), "account add action must use the full-width shared `popup_menu::icon_button`")
+        if re.search(r"\badd_btn\.add_css_class\(theme::MENU_AVATAR_ACTION_ROW\)", account_code) is None:
+            report.error(_rel(root, account_path), "account add action must use MENU_AVATAR_ACTION_ROW for equal 44px outer height")
+        if re.search(r"\badd_btn\.add_css_class\(theme::MENU_AVATAR_ROW\)", account_code) is not None:
+            report.error(_rel(root, account_path), "account add action must not use asymmetric MENU_AVATAR_ROW padding")
+
+
 # ---------------------------------------------------------------------------
 # Entrypoint
 # ---------------------------------------------------------------------------
@@ -1237,6 +1323,7 @@ def audit(root: Path) -> AuditReport:
     check_menu_buttons(root, report)
     check_interact_base_class(root, report)
     check_pc_desktop_design(root, report)
+    check_popup_menus(root, report)
     return report
 
 

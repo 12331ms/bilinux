@@ -46,6 +46,34 @@
 - **次级工具按需展开**：评论输入栏底部工具行（表情 / `@` / 图片 / 同步到动态）默认隐藏，输入框获焦时从底部一次性滑出，在弹窗开启、选图进行中、存在草稿 / 图片或显式回复目标时保持展开，静止 `paints = 0`。
 - 充分利用 PC 大屏适当拉开留白与区块间距，避免元素密麻拥挤。
 
+### 页面控件的具体约定
+
+- 搜索首页宽窗左侧「热搜」、右侧「搜索记录」，等宽、顶部对齐、列距 24px、内容宽上限 1040px；宽度 ≤680px 时改为热搜在上的单列。热搜按 1–10 顺序竖排；搜索记录无内容时仍显示「暂无搜索记录」，保留点击搜索、逐条删除和清空撤销。
+- 全部页面搜索框使用 `widgets::search_entry::{new, clamp}` 与 `theme::LIBRARY_SEARCH`：高度 34px、8px 圆角、16px 搜索图标、宽上限 520px。占位文字说明搜索对象，需回车执行的入口保留回车提示；全站搜索可被服务端默认词替换。观看记录与稍后再看的搜索框同样常驻 `HeaderBar` 标题区域，不再使用额外的 `SearchBar` 或搜索开关；回车提交、清空恢复原列表，筛选条始终可见，搜索与筛选叠加且互不重置。
+- 设置页分区索引使用页面全宽和自然宽度 chip，窄窗自动换行，全部索引始终可见；正文继续限制在 600px。「键盘快捷键」入口不显示副标题。
+- 动态页 UP 头像栏使用常驻横向滚动条，关闭覆盖滚动；固定保留独立滚动条空间，昵称不得被遮挡，悬停和滚动不得改变栏高。
+- 直播信息项之间使用低透明度竖线 `|`，两侧各留 8px；可选项及其分隔符一同隐藏、换行。三项独立展示：`ONLINE_RANK_COUNT.data.online_count` 整数显示为「X 人在线」，`WATCHED_CHANGE.num` 显示为「累计 X 人看过」，HTTP `LiveRoom.online` 仍为「人气 X」；数字统一经 `format_views`（大数用「万 / 亿」）。不读取 `count`（高能用户数）或 `online_count_text`，缺少在线字段时忽略，不将其误报为损坏消息；损坏字段保留上次有效值。人数通过单个 `watch<LiveAudience>` 复用现有 WebSocket，仅变值通知；未知及断线后隐藏，已知零显示「0 人在线」。HTTP 房间刷新不覆盖在线和累计人数，不新增请求、轮询、连接或原始消息日志。
+- 账号切换菜单移除描述文字，「添加账号」为单个加号图标按钮，复用内置 `icons::ADD`（`bilinux-add-symbolic`），tooltip 和无障碍标签均为「添加账号」，按钮整行横向铺满，图标在行内水平居中，采用下述共享菜单度量。遵守统一的 [内置图标规范](./icons.md)。
+
+### 弹出菜单 / popover 列表
+
+- **基准与适用范围**：以首页视频卡片右键菜单为统一基准：`widgets/feed_card.rs` 的 `PopoverMenu::from_model` → `theme.rs::overlays_css()` 的 `popover.menu` 规则。普通动作菜单、账号切换、单选菜单均遵循本节；新增同类菜单优先用 `GMenu` / `PopoverMenu`，需要头像或自定义内容时使用 `widgets::popup_menu`，不得另造一套间距。
+- **整行命中**：每个动作在菜单可用宽度内整行可点、可聚焦，鼠标悬停高亮整行；按钮 `halign Fill`、`hexpand true`、`vexpand false`。图标自身居中，不用缩窄按钮的方式居中。账号新增、账号选择与普通动作必须有相同宽度的触发区；键盘 Enter / Space 仍由原生控件处理，不叠加重复点击手势。
+
+| 项目 | 统一度量与行为 |
+|---|---|
+| 外框 | 无箭头；复用原生 `.menu > contents` 的外部留白、边框与阴影，外框 `--bilinux-radius-xl`（12px） |
+| 菜单内容 | 只有最外层列表有 6px 内边距；内层分组、滚动列表 `spacing = 0`，不再叠加 margin / padding，不纵向争抢多余高度 |
+| 行 | GTK4 CSS content box 最小高 34px（不含 padding）、最小内容宽 160px，内边距 `0 12px`、margin 0、行圆角 `--bilinux-radius-sm`（6px）；与原生 `modelbutton.flat` 共用 CSS 声明，字体继承菜单；图标 16px |
+| 悬停与按下 | 原生与自定义行共用 `--bilinux-fill-hover` / `--bilinux-fill-press`，无常态边框或阴影；键盘焦点可见 |
+| 分割线 | 1px `--bilinux-line`，上下各 6px、左右 0；父列表间距必须为 0，禁止用多层 Box spacing 再叠加成不对称间距 |
+| 可变内容 | 名称单行省略并保留完整 tooltip；32px 账号头像使用 `MENU_AVATAR_ROW` 修饰（`min-height: 32px; padding: 6px 12px 6px 6px`，外高 `6+32+6=44px`），行内左 / 上 / 下各留 6px，右侧仍为 12px；与 body 的 6px 留白叠加后，头像距菜单 body 左 / 上均为 12px；不设固定 height_request 或额外 content margin；与头像配对的加号行使用独立 `MENU_AVATAR_ACTION_ROW`（content box 最小高 44px，继承对称 `padding: 0 12px`，外高同为 44px），禁止给加号套用左右不对称的头像修饰；隐藏整组时一并隐藏所属分割线，不留孤立线或空档 |
+
+- 共享入口：`popup_menu::{body, section, popover, button, text_button, icon_button, avatar_button, check_row, separator}`；`theme::{POPUP_MENU, MENU_BODY, MENU_ROW, MENU_AVATAR_ROW, MENU_AVATAR_ACTION_ROW}`。自定义 popover 同时挂原生 `menu` class，继承基准外框；内容区、行和交互状态与原生菜单共享选择器，不复制数值到页面。
+- 已落地：账号切换菜单、关注行「设置分组 / 取关」、首页动态列数、布局编辑器「与…交换」列表。加号行与下方会话操作之间只有一条共享分割线，滚动窗口显式不纵向扩展。
+- 边界：音量 / 弹幕设置等复合表单、搜索联想、点赞用户信息面板及视频 OSD 叠层沿用各自控件规范；不把它们强行压成普通动作行。独立样式须说明用途，不能作为新建普通动作菜单的例外。
+- 验证：`ui_audit.py` 检查共享构造的整行命中、零分组间距、无箭头、原生与自定义 CSS 度量 / 高亮共用及分割线对称；`test_ui_audit.py` 覆盖缩窄命中区、行高 / padding 漂移、非对称分割线及绕过共享新增行的回退。头像与配对操作行有独立 content box 高度 / padding 守卫，不修改普通行基准；显示环境下的账号菜单断言检查整行宽度、两种行外高均为 44px、图标水平 / 垂直中心及头像在行内 / body 内左上边距相等（误差 ≤1px）；未运行显示测试时不得声称完成真机视觉验证。
+
 ## 禁止
 
 - 将三等分操作格、并列 Tab 栏或全屏 OSD 缩成紧贴文字 / 图标的小触发区。
