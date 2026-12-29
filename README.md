@@ -61,7 +61,7 @@ CPU 占用以单个逻辑核心为 100%。GPU 功耗为整张独显的读数，�
   ```bash
   sha256sum -c SHA256SUMS
   # 按对应系统选择文件名：ubuntu24.04 / ubuntu26.04 / debian13
-  sudo apt install ./bilinux_0.1.0-1~ubuntu24.04_amd64.deb
+  sudo apt install ./bilinux_0.1.0-1.ubuntu24.04_amd64.deb
   ```
 
 - **Fedora 42 `.rpm`**（`mpv-libs` 需先启用 RPM Fusion Free）

@@ -339,6 +339,18 @@ impl Player {
             })
     }
 
+    /// Sets mpv `video-aspect-override`, translating `"no"` to `"-1"` on
+    /// `libmpv < 0.38` (client API < 2.3) where `"no"` disabled aspect-ratio
+    /// handling (`0`) instead of clearing the override.
+    pub fn set_video_aspect_override(&self, value: &str) -> Result<()> {
+        // SAFETY: pure version query; requires no handle.
+        let api_version = unsafe { sys::mpv_client_api_version() };
+        self.set_str(
+            "video-aspect-override",
+            aspect_override_arg(api_version, value),
+        )
+    }
+
     /// `seek <secs> relative|absolute|absolute+keyframes`. Absolute targets are
     /// clamped by the caller.
     ///
@@ -451,6 +463,17 @@ fn loadfile_args<'a>(api_version: u64, url: &'a str, opts: &'a str) -> Vec<&'a s
     }
 }
 
+/// Translates `video-aspect-override` for `libmpv 0.37` (client API < 2.3),
+/// where `"no"` mapped to `0` (disable aspect ratio handling) instead of `-2`
+/// (unset / use `--video-aspect-method`), while `"-1"` cleared the override.
+fn aspect_override_arg(api_version: u64, value: &str) -> &str {
+    if value == "no" && api_version < MPV_API_LOADFILE_INSERT_AT {
+        "-1"
+    } else {
+        value
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,6 +542,17 @@ mod tests {
             version.starts_with("mpv "),
             "unexpected version {version:?}"
         );
+    }
+
+    #[test]
+    fn aspect_override_arg_matches_libmpv_api_version() {
+        let old = (2 << 16) | 2;
+        assert_eq!(aspect_override_arg(old, "no"), "-1");
+        assert_eq!(aspect_override_arg(old, "16:9"), "16:9");
+        assert_eq!(aspect_override_arg(old, "4:3"), "4:3");
+        let new = (2 << 16) | 3;
+        assert_eq!(aspect_override_arg(new, "no"), "no");
+        assert_eq!(aspect_override_arg(new, "16:9"), "16:9");
     }
 
     #[test]

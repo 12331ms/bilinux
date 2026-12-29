@@ -651,9 +651,7 @@ impl AspectController {
         let prev = self.last_mpv.get();
         let mpv_changed = prev != Some(next_mpv);
         if prev.map(|p| p.1) != Some(eff.aspect_override)
-            && let Err(e) = self
-                .player
-                .set("video-aspect-override", eff.aspect_override)
+            && let Err(e) = self.player.set_video_aspect_override(eff.aspect_override)
         {
             tracing::debug!(error = %e, aspect = eff.aspect_override, "video-aspect-override");
         }

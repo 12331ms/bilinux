@@ -106,6 +106,9 @@ jobs:
 
       - name: Generate SHA256SUMS
         run: |
+          for f in dist/*~*.deb; do
+            [ -e "$f" ] && mv -- "$f" "${f//\~/.}"
+          done
           (cd dist && sha256sum *.deb *.rpm > SHA256SUMS)
           cat dist/SHA256SUMS
 
@@ -122,9 +125,9 @@ jobs:
 
           ### 预编译安装包
 
-          - **Ubuntu 24.04 LTS**：`bilinux___VER__-1~ubuntu24.04_amd64.deb`
-          - **Ubuntu 26.04**：`bilinux___VER__-1~ubuntu26.04_amd64.deb`
-          - **Debian 13 (Trixie)**：`bilinux___VER__-1~debian13_amd64.deb`
+          - **Ubuntu 24.04 LTS**：`bilinux___VER__-1.ubuntu24.04_amd64.deb`
+          - **Ubuntu 26.04**：`bilinux___VER__-1.ubuntu26.04_amd64.deb`
+          - **Debian 13 (Trixie)**：`bilinux___VER__-1.debian13_amd64.deb`
           - **Fedora 42**：`bilinux-__VER__-1.fc42.x86_64.rpm`（安装前需启用 RPM Fusion Free 以获取 `mpv-libs`）
           - **Arch Linux / CachyOS**：使用仓库内 `packaging/arch/PKGBUILD` 执行 `makepkg -si`
 
@@ -133,7 +136,7 @@ jobs:
           ```bash
           sha256sum -c SHA256SUMS
           # Ubuntu / Debian（替换为对应发行版文件）
-          sudo apt install ./bilinux___VER__-1~ubuntu24.04_amd64.deb
+          sudo apt install ./bilinux___VER__-1.ubuntu24.04_amd64.deb
           # Fedora 42
           sudo dnf install ./bilinux-__VER__-1.fc42.x86_64.rpm
           ```

@@ -936,7 +936,7 @@ fn headless_mpv_accepts_all_five_aspect_mode_properties() {
     for mode in VideoAspectMode::ALL {
         let eff = effective_video_aspect(mode, Some(16.0 / 9.0), false);
         player
-            .set("video-aspect-override", eff.aspect_override)
+            .set_video_aspect_override(eff.aspect_override)
             .unwrap_or_else(|e| panic!("mode={mode:?} aspect_override failed: {e}"));
         player
             .set("keepaspect", eff.keepaspect)
