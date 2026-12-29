@@ -1002,6 +1002,16 @@ impl DanmakuLayer {
         self.block_rules.borrow().clone()
     }
 
+    /// Subscribe to concurrent and cumulative viewer counts from the live websocket worker.
+    pub fn live_audience(&self) -> Option<tokio::sync::watch::Receiver<bili_live::LiveAudience>> {
+        self.live
+            .as_ref()?
+            .handle
+            .borrow()
+            .as_ref()
+            .map(|h| h.audience())
+    }
+
     /// Whether this layer shows live danmaku (never filtered).
     pub fn is_live(&self) -> bool {
         self.live.is_some()

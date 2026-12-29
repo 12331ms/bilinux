@@ -5,7 +5,7 @@
 //! heartbeats → packet decoding ([`decode_frame`], protover 0/1/2/3) →
 //! command projection → bounded [`EventQueue`] of [`LiveDanmakuEvent`], plus
 //! a second bounded queue of [`LiveScEvent`] (Super Chats).
-//! Consumers only see domain events, a status `watch` and a cancel handle.
+//! Consumers only see domain events, a status `watch`, an audience snapshot `watch` and a cancel handle.
 //!
 //! See [`LiveDanmakuEvent`] for the time semantics: event times are delivery
 //! facts, never a clock for danmaku position.
@@ -26,6 +26,6 @@ pub use packet::{
 };
 pub use queue::{DEFAULT_CAPACITY, EventQueue};
 pub use worker::{
-    ConnState, LiveDanmaku, LiveDanmakuConfig, LiveDanmakuHandle, LiveDanmakuStats,
+    ConnState, LiveAudience, LiveDanmaku, LiveDanmakuConfig, LiveDanmakuHandle, LiveDanmakuStats,
     LiveDanmakuStatus,
 };

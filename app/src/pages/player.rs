@@ -1723,6 +1723,11 @@ impl PlayerPage {
         }
     }
 
+    /// Subscribe to concurrent and cumulative viewer counts when a live danmaku layer exists.
+    pub fn live_audience(&self) -> Option<tokio::sync::watch::Receiver<bili_live::LiveAudience>> {
+        self.danmaku.as_ref()?.live_audience()
+    }
+
     /// Live state changes (loading, playing, reconnecting, offline,
     /// failed). No-op on VOD / file pages.
     pub fn set_on_live_state(&self, f: Rc<dyn Fn(LiveState)>) {

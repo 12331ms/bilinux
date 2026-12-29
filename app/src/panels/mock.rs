@@ -177,7 +177,9 @@ fn mock_live_info() -> gtk4::Widget {
         .xalign(0.0)
         .css_classes([theme::PANEL_TITLE])
         .build();
-    let info = dim_line("直播中 · 房间号 123456 · 人气 1.2万 · 已开播 42 分钟");
+    let info = dim_line(
+        "直播中 | 房间号 123456 | 137 人在线 | 人气 1.2万 | 累计 1.2万 人看过 | 已开播 42 分钟",
+    );
     let avatar = adw::Avatar::new(48, Some("主播"), true);
     let name = gtk4::Label::builder()
         .label("示例主播")

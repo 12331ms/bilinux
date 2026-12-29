@@ -1,6 +1,6 @@
 //! Unified live room + streamer info panel (`PanelId::LiveInfo`): room title,
-//! status badge + manual retry, wrap-intact info segments (room id, online
-//! count, live duration), and streamer row (avatar, name, followers, follow
+//! status badge + manual retry, wrap-intact info segments (room id, concurrent
+//! viewers, popularity, cumulative viewers, live duration), and streamer row (avatar, name, followers, follow
 //! button).
 //!
 //! Switches between wide two-column (≥ 900 px) and narrow three-tier (< 900 px)
@@ -53,7 +53,9 @@ pub struct LiveInfoPanel {
     badge_label: gtk4::Label,
     retry: gtk4::Button,
     room_id_label: gtk4::Label,
-    online_label: gtk4::Label,
+    popularity_label: gtk4::Label,
+    concurrent_label: gtk4::Label,
+    watched_label: gtk4::Label,
     elapsed_label: gtk4::Label,
     avatar: adw::Avatar,
     streamer_name: gtk4::Label,
@@ -117,24 +119,35 @@ impl LiveInfoPanel {
             .build();
 
         let room_id_label = meta_label();
-        let online_label = meta_label();
+        let popularity_label = meta_label();
+        let concurrent_label = meta_label();
         let elapsed_label = meta_label();
+        let watched_label = meta_label();
 
         let meta_wrap = crate::widgets::wrap_box::WrapBox::new(4, 8);
-        for child in [
-            badge.upcast_ref::<gtk4::Widget>(),
-            retry.upcast_ref(),
-            room_id_label.upcast_ref(),
-            online_label.upcast_ref(),
-            elapsed_label.upcast_ref(),
-        ] {
+        for child in [badge.upcast_ref::<gtk4::Widget>(), retry.upcast_ref()] {
             child.set_halign(gtk4::Align::Start);
             child.set_valign(gtk4::Align::Center);
             meta_wrap.append(child);
         }
+        for label in [
+            &room_id_label,
+            &concurrent_label,
+            &popularity_label,
+            &watched_label,
+            &elapsed_label,
+        ] {
+            let separator = gtk4::Label::builder()
+                .label("|")
+                .css_classes(["dim-label"])
+                .build();
+            separator.set_opacity(0.45);
+            let item = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            item.append(&separator);
+            item.append(label);
+            meta_wrap.append(&item);
+        }
         retry.set_visible(false);
-        online_label.set_visible(false);
-        elapsed_label.set_visible(false);
 
         let left_col = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -245,7 +258,9 @@ impl LiveInfoPanel {
             badge_label,
             retry,
             room_id_label,
-            online_label,
+            popularity_label,
+            concurrent_label,
+            watched_label,
             elapsed_label,
             avatar,
             streamer_name,
@@ -259,6 +274,7 @@ impl LiveInfoPanel {
             torn_down: Cell::new(false),
         });
         panel.apply_info_parts(room, now_unix);
+        panel.set_audience(bili_live::LiveAudience::default());
 
         if let Some(open) = open_space.filter(|_| uid != 0) {
             streamer_link.add_css_class(theme::LIVE_STREAMER_CLICKABLE);
@@ -308,10 +324,20 @@ impl LiveInfoPanel {
     }
 
     fn apply_info_parts(&self, room: &LiveRoom, now_unix: i64) {
-        let parts = live::header_info_parts(room, now_unix);
+        let parts = live::header_info_parts(room, now_unix, bili_live::LiveAudience::default());
         set_if_changed(&self.room_id_label, &parts.room_id);
-        set_optional_item(&self.online_label, parts.online.as_deref());
+        set_optional_item(&self.popularity_label, parts.popularity.as_deref());
         set_optional_item(&self.elapsed_label, parts.elapsed.as_deref());
+    }
+
+    /// Websocket count delivery; unchanged text never triggers layout.
+    pub fn set_audience(&self, audience: bili_live::LiveAudience) {
+        if !self.torn_down.get() {
+            let concurrent = audience.online.map(live::online_text);
+            let watched = audience.watched.map(live::watched_text);
+            set_optional_item(&self.concurrent_label, concurrent.as_deref());
+            set_optional_item(&self.watched_label, watched.as_deref());
+        }
     }
 
     pub fn set_state(&self, state: LiveState, opened_offline: bool) {
@@ -440,18 +466,16 @@ fn set_if_changed(label: &gtk4::Label, text: &str) {
 }
 
 fn set_optional_item(label: &gtk4::Label, text: Option<&str>) {
-    match text {
-        Some(text) => {
-            set_if_changed(label, text);
-            if !label.is_visible() {
-                label.set_visible(true);
-            }
-        }
-        None => {
-            if label.is_visible() {
-                label.set_visible(false);
-            }
-        }
+    if let Some(text) = text {
+        set_if_changed(label, text);
+    }
+    if let Some(item) = label.parent()
+        && item.is_visible() != text.is_some()
+    {
+        item.set_visible(text.is_some());
+    }
+    if label.is_visible() != text.is_some() {
+        label.set_visible(text.is_some());
     }
 }
 
@@ -534,7 +558,7 @@ mod tests {
             .compute_bounds(&meta_wrap)
             .expect("room id bounds");
         let online_bounds = panel
-            .online_label
+            .popularity_label
             .compute_bounds(&meta_wrap)
             .expect("online bounds");
         assert_eq!(
@@ -544,14 +568,22 @@ mod tests {
         );
         assert!(badge_bounds.width() < room_bounds.width());
         assert_eq!(
-            (room_bounds.x() - (badge_bounds.x() + badge_bounds.width())).round() as i32,
+            (panel
+                .room_id_label
+                .parent()
+                .unwrap()
+                .compute_bounds(&meta_wrap)
+                .unwrap()
+                .x()
+                - (badge_bounds.x() + badge_bounds.width()))
+            .round() as i32,
             8,
-            "no trailing gap between badge and room id beyond WrapBox spacing"
+            "the separator stays inside its field with one outer gap"
         );
         assert_eq!(
             online_bounds.width().round() as i32,
             panel
-                .online_label
+                .popularity_label
                 .measure(gtk4::Orientation::Horizontal, -1)
                 .1,
             "online label width must tightly fit its content"
@@ -568,8 +600,59 @@ mod tests {
         pump(Duration::from_millis(800));
         let idle_wide = drawn.replace(0);
         panel.apply_room(&room, now);
+        panel.set_audience(bili_live::LiveAudience::default());
         pump(Duration::from_millis(400));
         let noop_refresh = drawn.replace(0);
+
+        assert!(!panel.watched_label.parent().unwrap().is_visible());
+        assert!(!panel.concurrent_label.parent().unwrap().is_visible());
+        panel.set_audience(bili_live::LiveAudience {
+            online: Some(137),
+            watched: Some(12_345),
+        });
+        assert_eq!(panel.watched_label.label(), "累计 1.2万 人看过");
+        assert_eq!(panel.concurrent_label.label(), "137 人在线");
+        assert!(panel.concurrent_label.parent().unwrap().is_visible());
+        let mut refreshed = room.clone();
+        refreshed.online = Some(900_000);
+        panel.apply_room(&refreshed, now);
+        assert_eq!(
+            panel.concurrent_label.label(),
+            "137 人在线",
+            "HTTP refresh must not replace online counts"
+        );
+        assert_eq!(panel.watched_label.label(), "累计 1.2万 人看过");
+        assert_eq!(panel.popularity_label.label(), "人气 90万");
+        assert!(panel.watched_label.parent().unwrap().is_visible());
+        pump(Duration::from_millis(200));
+        drawn.set(0);
+        panel.set_audience(bili_live::LiveAudience {
+            online: Some(137),
+            watched: Some(12_345),
+        });
+        pump(Duration::from_millis(200));
+        assert_eq!(
+            drawn.replace(0),
+            0,
+            "unchanged viewer counts must not repaint"
+        );
+        panel.set_audience(bili_live::LiveAudience {
+            online: Some(0),
+            watched: None,
+        });
+        assert_eq!(panel.concurrent_label.label(), "0 人在线");
+        assert!(panel.concurrent_label.parent().unwrap().is_visible());
+        assert!(!panel.watched_label.parent().unwrap().is_visible());
+        panel.set_audience(bili_live::LiveAudience {
+            online: None,
+            watched: Some(0),
+        });
+        assert_eq!(panel.watched_label.label(), "累计 0 人看过");
+        assert!(!panel.concurrent_label.parent().unwrap().is_visible());
+        assert!(panel.watched_label.parent().unwrap().is_visible());
+        panel.set_audience(bili_live::LiveAudience::default());
+        assert!(!panel.concurrent_label.parent().unwrap().is_visible());
+        assert!(!panel.watched_label.parent().unwrap().is_visible());
 
         // Failed state shows retry and removes live accent; Playing restores.
         panel.set_state(LiveState::Failed, false);
@@ -593,6 +676,15 @@ mod tests {
 
         clock.disconnect(h);
         panel.teardown();
+        panel.set_audience(bili_live::LiveAudience {
+            online: Some(137),
+            watched: Some(12_345),
+        });
+        assert!(
+            !panel.concurrent_label.parent().unwrap().is_visible(),
+            "late audience update after teardown is discarded"
+        );
+        assert!(!panel.watched_label.parent().unwrap().is_visible());
         window.close();
 
         assert_eq!(idle_wide, 0, "wide live info ran idle frames");
