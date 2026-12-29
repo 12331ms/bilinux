@@ -33,6 +33,7 @@ const STAT_PLACEHOLDER: &str = "…";
 pub struct SpaceHeader {
     root: gtk4::Box,
     banner: CoverPicture,
+    banner_revealer: gtk4::Revealer,
     overlay: gtk4::Overlay,
     banner_slot: Rc<RefCell<Option<String>>>,
     avatar_ring: gtk4::Box,
@@ -82,6 +83,12 @@ impl SpaceHeader {
         banner.set_aspect_ratio(BANNER_ASPECT_RATIO);
         banner.set_height_bounds(BANNER_MIN_HEIGHT, BANNER_MAX_HEIGHT);
         banner.set_css_classes(&["bilinux-cover", theme::SPACE_BANNER]);
+        let banner_revealer = gtk4::Revealer::builder()
+            .transition_type(gtk4::RevealerTransitionType::SlideUp)
+            .transition_duration(200)
+            .reveal_child(true)
+            .child(&banner)
+            .build();
 
         let narrow_action_row = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
@@ -272,7 +279,7 @@ impl SpaceHeader {
         body_row.append(&right_col);
 
         let inner = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        inner.append(&banner);
+        inner.append(&banner_revealer);
         inner.append(&narrow_action_row);
         inner.append(&body_row);
 
@@ -284,6 +291,7 @@ impl SpaceHeader {
         let this = Rc::new(Self {
             root,
             banner,
+            banner_revealer,
             overlay,
             banner_slot: Rc::new(RefCell::new(None)),
             avatar_ring,
@@ -328,12 +336,19 @@ impl SpaceHeader {
                         return None;
                     }
                     let x = if this.narrow.get() { 12 } else { 20 };
-                    let banner_h = if this.banner.height() > 0 {
-                        this.banner.height()
-                    } else {
+                    // SlideUp keeps the banner fully allocated while its
+                    // revealer shrinks. Follow the visible edge instead.
+                    let revealer = &this.banner_revealer;
+                    let banner_h = if !revealer.reveals_child() && !revealer.is_child_revealed() {
+                        0
+                    } else if revealer.height() > 0 {
+                        revealer.height()
+                    } else if revealer.reveals_child() {
                         this.banner
-                            .measure(gtk4::Orientation::Vertical, overlay.width())
+                            .measure(gtk4::Orientation::Vertical, overlay.width().max(1))
                             .1
+                    } else {
+                        0
                     };
                     let (_, nat) = child.preferred_size();
                     Some(gdk::Rectangle::new(
@@ -365,6 +380,53 @@ impl SpaceHeader {
 
     pub fn widget(&self) -> &gtk4::Box {
         &self.root
+    }
+
+    pub fn set_banner_revealed(&self, revealed: bool) {
+        if self.banner_revealed() == revealed {
+            return;
+        }
+        self.banner_revealer.set_reveal_child(revealed);
+        self.sync_banner_spacing();
+        self.overlay.queue_allocate();
+    }
+
+    pub fn banner_revealed(&self) -> bool {
+        self.banner_revealer.reveals_child()
+    }
+
+    /// Expanded banner height, including while SlideUp hides its allocation.
+    pub fn banner_height(&self) -> f64 {
+        let height = if self.banner_revealed() && self.banner.height() > 0 {
+            self.banner.height()
+        } else {
+            self.banner
+                .measure(gtk4::Orientation::Vertical, self.overlay.width().max(1))
+                .1
+        };
+        f64::from(height.max(BANNER_MIN_HEIGHT))
+    }
+
+    fn sync_banner_spacing(&self) {
+        let collapsed = !self.banner_revealed();
+        let narrow = self.narrow.get();
+        // The 72px avatar plus its ring occupies 80px at y=0 when hidden.
+        // Reserve that space without increasing the expanded layout.
+        self.body_row
+            .set_margin_top(if collapsed && !narrow { 0 } else { 12 });
+        self.body_row.set_height_request(if collapsed && !narrow {
+            SPACE_AVATAR_SIZE + 8
+        } else {
+            -1
+        });
+        self.narrow_action_row
+            .set_margin_top(if collapsed && narrow { 0 } else { 8 });
+        self.narrow_action_row
+            .set_height_request(if collapsed && narrow {
+                SPACE_AVATAR_SIZE + 8
+            } else {
+                36
+            });
     }
 
     pub fn follow_button(&self) -> &gtk4::Button {
@@ -426,6 +488,7 @@ impl SpaceHeader {
             self.name_row.set_halign(gtk4::Align::Fill);
             self.info_box.set_margin_start(112);
         }
+        self.sync_banner_spacing();
         self.overlay.queue_allocate();
     }
 
@@ -570,6 +633,11 @@ impl SpaceHeader {
     #[cfg(test)]
     pub(crate) fn test_avatar_ring(&self) -> &gtk4::Box {
         &self.avatar_ring
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_banner_revealer(&self) -> &gtk4::Revealer {
+        &self.banner_revealer
     }
 
     #[cfg(test)]

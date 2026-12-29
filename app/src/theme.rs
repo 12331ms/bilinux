@@ -3057,7 +3057,7 @@ separator.bilinux-space-stat-sep {
   margin-top: 8px;
 }
 .bilinux-space-bar.bilinux-space-bar-stuck {
-  margin-top: 0;
+  margin-top: 8px;
   border-bottom: 1px solid var(--bilinux-line);
 }
 .bilinux-chip-count {
