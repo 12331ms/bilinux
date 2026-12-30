@@ -614,7 +614,7 @@ impl LayoutEditor {
             }
             Err(err) => {
                 tracing::warn!(error = %err, "cannot save layout");
-                self.toast(&format!("无法保存布局：{err}"));
+                self.toast(save_error_msg(err.kind()));
                 false
             }
         }
@@ -625,8 +625,8 @@ impl LayoutEditor {
         crate::confirm_dialog::present_confirm(
             self.parent_window().as_ref(),
             crate::confirm_dialog::ConfirmSpec {
-                heading: "覆盖较新的布局配置？",
-                body: "会覆盖更新版本程序写的布局配置。",
+                heading: "覆盖已保存的布局？",
+                body: "已保存的布局来自更新版本的 bilinux。继续保存会用当前布局替换它，部分设置可能无法保留。",
                 warning: None,
                 confirm_id: "overwrite",
                 confirm_label: "覆盖保存",
@@ -650,8 +650,8 @@ impl LayoutEditor {
         crate::theme::install();
         let dialog = adw::MessageDialog::new(
             self.parent_window().as_ref(),
-            Some("放弃未保存的更改？"),
-            Some("未保存的布局改动将会丢失。"),
+            Some("离开前要保存布局吗？"),
+            Some("选择「放弃」后，这次未保存的调整就不会保留。"),
         );
         dialog.set_default_size(crate::confirm_dialog::CONFIRM_WIDTH, -1);
         dialog.set_body_use_markup(false);
@@ -694,8 +694,8 @@ impl LayoutEditor {
         crate::confirm_dialog::present_confirm(
             self.parent_window().as_ref(),
             crate::confirm_dialog::ConfirmSpec {
-                heading: "覆盖较新的布局配置？",
-                body: "会覆盖更新版本程序写的布局配置。",
+                heading: "覆盖已保存的布局？",
+                body: "已保存的布局来自更新版本的 bilinux。继续保存会用当前布局替换它，部分设置可能无法保留。",
                 warning: None,
                 confirm_id: "overwrite",
                 confirm_label: "覆盖保存",
@@ -1177,7 +1177,8 @@ impl LayoutEditor {
                 let group = adw::PreferencesGroup::new();
                 group.add(
                     &gtk4::Label::builder()
-                        .label("点击预览中的面板或分割条")
+                        .label("点击预览中的面板或分割条，开始调整")
+                        .wrap(true)
                         .margin_top(12)
                         .margin_bottom(12)
                         .css_classes(["dim-label"])
@@ -1350,7 +1351,7 @@ impl LayoutEditor {
                 place.set_sensitive(!illegal);
                 if illegal {
                     let tip = match &target {
-                        AddHost::Split(_) => "不能把分割并入标签页",
+                        AddHost::Split(_) => "左右或上下两块区域不能一起并入标签页",
                         _ => "视频不能并入标签页",
                     };
                     place.set_tooltip_text(Some(tip));
@@ -1571,7 +1572,7 @@ fn unused_group(detail: &DetailLayout, slot: TreeSlot) -> adw::PreferencesGroup 
             group.add(
                 &adw::ActionRow::builder()
                     .title(id.title())
-                    .subtitle("在预览中选中一个面板后添加")
+                    .subtitle("先选中面板，再点「添加面板到…」")
                     .build(),
             );
         }
@@ -1644,17 +1645,29 @@ fn push_undo(stack: &mut Vec<LayoutConfig>, cfg: LayoutConfig) {
     }
 }
 
+fn save_error_msg(kind: std::io::ErrorKind) -> &'static str {
+    match kind {
+        std::io::ErrorKind::PermissionDenied => "无法保存布局，请检查文件的写入权限",
+        std::io::ErrorKind::StorageFull => "无法保存布局，存储空间已满，请清理后重试",
+        _ => "暂时无法保存布局，请稍后重试",
+    }
+}
+
 fn edit_msg(err: EditError) -> String {
     match err {
-        EditError::CannotHideSettings => "该导航项固定显示，无法隐藏".into(),
+        EditError::CannotHideSettings => "这个导航按钮会一直显示，不能隐藏".into(),
         EditError::CannotRemoveVideo => "视频面板不能删除".into(),
         EditError::CannotPlaceVideoInTabs => "视频不能并入标签页".into(),
-        EditError::PanelAlreadyPresent => "该面板已在布局中".into(),
-        EditError::PanelNotFound => "找不到该面板".into(),
-        EditError::TargetNotFound => "找不到目标面板".into(),
-        EditError::WouldBreakInvariant => "这样会破坏布局约束".into(),
-        EditError::IndexOutOfRange | EditError::NavItemNotFound => "找不到该按钮".into(),
-        EditError::InvalidPath | EditError::NotASplit | EditError::NotTabs => "找不到该分割".into(),
+        EditError::PanelAlreadyPresent => "布局里已经有这个面板了".into(),
+        EditError::PanelNotFound => "找不到这个面板，请重新选择".into(),
+        EditError::TargetNotFound => "找不到要放置的位置，请重新选择".into(),
+        EditError::WouldBreakInvariant => "这样无法摆放面板，请换个位置试试".into(),
+        EditError::IndexOutOfRange | EditError::NavItemNotFound => {
+            "找不到这个按钮，请重新选择".into()
+        }
+        EditError::InvalidPath | EditError::NotASplit | EditError::NotTabs => {
+            "找不到要调整的区域，请重新选择".into()
+        }
     }
 }
 
@@ -1757,6 +1770,18 @@ fn paned_handle(paned: &gtk4::Paned) -> Option<gtk4::Widget> {
 mod tests {
     use super::*;
     use crate::pages::settings::tests::{isolate_widget_test, settle};
+
+    #[test]
+    fn save_errors_offer_readable_guidance() {
+        for (kind, expected) in [
+            (std::io::ErrorKind::PermissionDenied, "写入权限"),
+            (std::io::ErrorKind::StorageFull, "存储空间已满"),
+            (std::io::ErrorKind::Other, "稍后重试"),
+        ] {
+            assert!(save_error_msg(kind).contains(expected));
+        }
+    }
+
     #[test]
     #[ignore = "isolated Xvfb + xdotool"]
     fn preview_ignores_denied_clicks() {

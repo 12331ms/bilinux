@@ -103,14 +103,14 @@ fn with_mock_header(
 
 fn mock_intro() -> gtk4::Widget {
     let title = gtk4::Label::builder()
-        .label("示例视频标题")
+        .label("周末不赶路，去河边走走")
         .wrap(true)
         .xalign(0.0)
         .css_classes(["title-4"])
         .build();
-    let avatar = adw::Avatar::new(32, Some("UP"), true);
+    let avatar = adw::Avatar::new(32, Some("一碗栗子粥"), true);
     let name = gtk4::Label::builder()
-        .label("示例UP主")
+        .label("一碗栗子粥")
         .xalign(0.0)
         .ellipsize(gtk4::pango::EllipsizeMode::End)
         .css_classes(["heading"])
@@ -119,9 +119,9 @@ fn mock_intro() -> gtk4::Widget {
     owner.set_margin_top(4);
     owner.append(&avatar);
     owner.append(&name);
-    let stats = dim_line("1.2万播放 · 340弹幕");
-    let line1 = dim_line("这是一段用于预览的简介文字。");
-    let line2 = dim_line("布局编辑器不会加载真实内容。");
+    let stats = dim_line("1.2万 次播放 · 340 条弹幕");
+    let line1 = dim_line("睡个懒觉，再去河边的小路散散步。");
+    let line2 = dim_line("路上买了热乎的面包，坐着吹了会儿风。");
     let col = padded_col();
     col.append(&title);
     col.append(&owner);
@@ -133,10 +133,18 @@ fn mock_intro() -> gtk4::Widget {
 
 fn mock_parts() -> gtk4::Widget {
     let col = padded_col();
-    for i in 1..=4 {
+    for (i, title) in [
+        "慢慢吃个早饭",
+        "沿着河边散步",
+        "逛逛街角小店",
+        "带着晚霞回家",
+    ]
+    .iter()
+    .enumerate()
+    {
         col.append(
             &gtk4::Label::builder()
-                .label(format!("P{i} 第{i}集"))
+                .label(format!("P{} {title}", i + 1))
                 .xalign(0.0)
                 .build(),
         );
@@ -151,28 +159,36 @@ fn mock_comments() -> gtk4::Widget {
         .build();
     let col = padded_col();
     for (name, text) in [
-        ("用户甲", "这条评论只是占位。"),
-        ("用户乙", "预览里不会发请求。"),
-        ("用户丙", "点面板可选中。"),
-        ("用户丁", "静止时不应出帧。"),
-        ("用户戊", "颜色走设计 token。"),
+        ("橘子汽水慢慢喝", "看完也想出门走走了。"),
+        ("晚饭吃什么呀", "刚吃完饭，正好跟着散个步。"),
+        ("窗台上的薄荷", "这条小路看着就很舒服。"),
+        ("周末睡到自然醒", "不赶时间的周末真好。"),
+        ("小熊的帆布袋", "那个面包看起来好香！"),
     ] {
         col.append(&comment_row(name, text));
     }
-    with_mock_header("评论", Some("128"), Some(sort.upcast_ref()), col)
+    with_mock_header("评论", Some("128 条"), Some(sort.upcast_ref()), col)
 }
 
 fn mock_related() -> gtk4::Widget {
     let col = padded_col();
-    for i in 1..=4 {
-        col.append(&related_row(i));
+    for (title, owner) in [
+        (
+            "在阳台种点小葱，做饭随手就能摘",
+            "窗边的小花盆 · 8600 次播放",
+        ),
+        ("一个人的晚饭，也要好好吃", "饭点到了 · 2.3万 次播放"),
+        ("下过雨的小巷，适合慢慢走", "口袋里的晴天 · 1.5万 次播放"),
+        ("收拾完房间，给自己泡杯茶", "半杯乌龙 · 6700 次播放"),
+    ] {
+        col.append(&related_row(title, owner));
     }
     with_mock_header("相关", None, None, col)
 }
 
 fn mock_live_info() -> gtk4::Widget {
     let title = gtk4::Label::builder()
-        .label("示例直播间标题")
+        .label("下班啦，一起做顿家常晚饭")
         .wrap(true)
         .xalign(0.0)
         .css_classes([theme::PANEL_TITLE])
@@ -180,9 +196,9 @@ fn mock_live_info() -> gtk4::Widget {
     let info = dim_line(
         "直播中 | 房间号 123456 | 137 人在线 | 人气 1.2万 | 累计 1.2万 人看过 | 已开播 42 分钟",
     );
-    let avatar = adw::Avatar::new(48, Some("主播"), true);
+    let avatar = adw::Avatar::new(48, Some("小锅咕嘟咕嘟"), true);
     let name = gtk4::Label::builder()
-        .label("示例主播")
+        .label("小锅咕嘟咕嘟")
         .xalign(0.0)
         .ellipsize(gtk4::pango::EllipsizeMode::End)
         .css_classes(["heading"])
@@ -215,10 +231,10 @@ fn mock_live_info() -> gtk4::Widget {
 fn mock_live_chat() -> gtk4::Widget {
     let col = padded_col();
     for (name, text) in [
-        ("用户甲", "聊天列表只是占位。"),
-        ("用户乙", "预览里不连弹幕。"),
-        ("用户丙", "新消息追加在底部。"),
-        ("用户丁", "最多保留 200 行。"),
+        ("米饭再来半碗", "今天做番茄炒蛋吗？"),
+        ("刚好路过的猫", "端着碗来蹲开饭了"),
+        ("晚风吹过阳台", "这个香味仿佛飘过来了"),
+        ("荷包蛋要溏心", "我也准备去煮饭啦"),
     ] {
         let name_l = gtk4::Label::builder()
             .label(format!("{name}："))
@@ -262,16 +278,16 @@ fn comment_row(name: &str, text: &str) -> gtk4::Widget {
     row.upcast()
 }
 
-fn related_row(i: i32) -> gtk4::Widget {
+fn related_row(title: &str, subtitle: &str) -> gtk4::Widget {
     let thumb = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     thumb.add_css_class("card");
     thumb.set_size_request(64, 36);
     let title = gtk4::Label::builder()
-        .label(format!("相关视频 {i}"))
+        .label(title)
         .xalign(0.0)
         .ellipsize(gtk4::pango::EllipsizeMode::End)
         .build();
-    let sub = dim_line("示例UP · 预览");
+    let sub = dim_line(subtitle);
     let text = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
     text.set_hexpand(true);
     text.append(&title);
@@ -300,4 +316,58 @@ fn padded_col() -> gtk4::Box {
         .margin_top(8)
         .margin_bottom(8)
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn layout_editor_copy_uses_everyday_language() {
+        for (name, source) in [
+            ("mock.rs", include_str!("mock.rs")),
+            (
+                "layout_editor.rs",
+                include_str!("../pages/layout_editor.rs"),
+            ),
+        ] {
+            // Exclude test fixtures and comments; check literal text, including
+            // multiline strings, without constructing GTK widgets or a player.
+            let production = source.split("\n#[cfg(test)]").next().unwrap();
+            let code = production
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            for literal in code.split('"').skip(1).step_by(2) {
+                let text = literal.to_lowercase();
+                for term in [
+                    "token",
+                    "placeholder",
+                    "invariant",
+                    "示例",
+                    "占位",
+                    "出帧",
+                    "发请求",
+                    "不连弹幕",
+                    "用户甲",
+                    "用户乙",
+                    "用户丙",
+                    "用户丁",
+                    "用户戊",
+                    "布局约束",
+                    "布局配置",
+                    "加载真实内容",
+                    "新消息追加",
+                    "最多保留",
+                    "点面板可选中",
+                    "相关视频 {i}",
+                    "第{i}集",
+                ] {
+                    assert!(
+                        !text.contains(term),
+                        "{name} contains internal copy {term:?} in {literal:?}"
+                    );
+                }
+            }
+        }
+    }
 }
