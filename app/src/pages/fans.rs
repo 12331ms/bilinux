@@ -88,6 +88,13 @@ impl FansModel {
         }
     }
 
+    fn restart(&mut self) {
+        *self = Self {
+            generation: self.generation.wrapping_add(1),
+            ..Self::new()
+        };
+    }
+
     /// Page `p` exists iff its first slot `(p-1)*ps` is below `total`.
     fn past_last_page(&self) -> bool {
         self.total.is_some_and(|t| {
@@ -353,6 +360,14 @@ impl FansPage {
         }
     }
 
+    pub fn refresh(self: &Rc<Self>) {
+        self.model.borrow_mut().restart();
+        self.items.remove_all();
+        self.list_end.set_end(false, false);
+        self.vadj.set_value(0.0);
+        self.load_page();
+    }
+
     fn load_page(self: &Rc<Self>) {
         let Some(ticket) = self.model.borrow_mut().begin_load() else {
             return;
@@ -558,6 +573,20 @@ mod tests {
             users: mids.iter().copied().map(user).collect(),
             total,
         }
+    }
+
+    #[test]
+    fn refresh_discards_old_fans_and_restarts_at_page_one() {
+        let mut model = FansModel::new();
+        let old = model.begin_load().unwrap();
+        model.restart();
+        let fresh = model.begin_load().unwrap();
+        assert_eq!(fresh.page, 1);
+        assert!(model.loaded(old, page(1, &[1])).is_none());
+        assert!(model.loaded(fresh, page(1, &[1])).is_some());
+        assert!(model.end());
+        model.restart();
+        assert_eq!(model.begin_load().unwrap().page, 1);
     }
 
     #[test]

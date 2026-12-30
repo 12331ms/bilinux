@@ -2170,13 +2170,44 @@ impl FavFoldersPage {
         self.count_label.set_visible(count.is_some());
     }
 
+    pub fn refresh(self: &Rc<Self>) {
+        if self.is_animating()
+            || self.creating.get()
+            || !self.pending_unsubs.borrow().is_empty()
+            || (0..self.created.items.n_items()).any(|i| {
+                self.created
+                    .items
+                    .item(i)
+                    .and_downcast::<FavFolderObject>()
+                    .is_some_and(|obj| obj.busy())
+            })
+        {
+            return;
+        }
+        // In split mode the visible folder owns its own filters and batch selection.
+        let content = self.active_fav.borrow().clone();
+        if let Some(content) = content
+            && (!self.split_layout.is_collapsed() || self.split_layout.shows_content())
+        {
+            content.refresh();
+            return;
+        }
+        self.retry(self.current_view());
+    }
+
     fn retry(self: &Rc<Self>, view: View) {
         // The spinner is about to replace the (possibly focused) button.
-        self.park_focus(self.pane(view));
+        let pane = self.pane(view);
+        self.park_focus(pane);
         match view {
             View::Created => self.created_model.borrow_mut().restart(),
-            View::Subs => self.subs_model.borrow_mut().restart(),
+            View::Subs => {
+                self.subs_stale.set(false);
+                self.subs_model.borrow_mut().restart();
+            }
         }
+        pane.items.remove_all();
+        pane.vadj.set_value(0.0);
         self.sync_count();
         self.load(view);
     }

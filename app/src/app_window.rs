@@ -61,6 +61,38 @@ const EXTERNAL_STACK_NAME: &str = "external";
 /// Tag of the invisible sentinel root page at the bottom of the external stack.
 const EXTERNAL_ROOT_TAG: &str = "external-root";
 
+fn is_refresh_shortcut(key: gdk::Key, mods: gdk::ModifierType) -> bool {
+    key == gdk::Key::F5 && crate::shortcuts::ShortcutMods::from_gdk(mods).is_empty()
+}
+
+fn refresh_blocked(viewer: bool, editing: bool, comment: BackGuard) -> bool {
+    viewer || editing || comment != BackGuard::Allow
+}
+
+fn editing_input(window: &gtk4::Window) -> bool {
+    GtkWindowExt::focus(window).is_some_and(|focus| {
+        focus.ancestor(gtk4::SearchEntry::static_type()).is_none()
+            && (focus.ancestor(gtk4::Editable::static_type()).is_some()
+                || focus.ancestor(gtk4::TextView::static_type()).is_some()
+                || focus.ancestor(gtk4::Popover::static_type()).is_some())
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RefreshRoute {
+    Root(NavId),
+    Pushed,
+}
+
+fn refresh_route(root: Option<NavId>, logged_in: bool) -> Option<RefreshRoute> {
+    match root {
+        None => Some(RefreshRoute::Pushed),
+        Some(NavId::Settings) => None,
+        Some(NavId::Dynamics | NavId::Messages | NavId::Mine) if !logged_in => None,
+        Some(dest) => Some(RefreshRoute::Root(dest)),
+    }
+}
+
 struct DestNav {
     view: adw::NavigationView,
     root: adw::NavigationPage,
@@ -413,17 +445,30 @@ impl AppWindow {
         }
         window.add_controller(selection_keys);
 
-        // Window-level quit shortcut (default Ctrl+Q) quits all open windows cleanly.
+        // Bubble after focused inputs and their IM contexts have handled the key.
         let keys = gtk4::EventControllerKey::new();
         {
-            let coord = Rc::downgrade(&this.coordinator);
+            let weak = Rc::downgrade(&this);
             keys.connect_key_pressed(move |ctrl, key, _, mods| {
-                let matched = ctrl
-                    .widget()
-                    .and_downcast::<gtk4::Window>()
-                    .is_some_and(|w| is_quit_shortcut_for_window(&w, key, mods));
-                if matched && let Some(coord) = coord.upgrade() {
-                    coord.quit_all();
+                let Some(window) = ctrl.widget().and_downcast::<gtk4::Window>() else {
+                    return glib::Propagation::Proceed;
+                };
+                if is_refresh_shortcut(key, mods) {
+                    if let Some(this) = weak.upgrade()
+                        && !refresh_blocked(
+                            crate::widgets::image_viewer::any_open_in(&window),
+                            editing_input(&window),
+                            this.visible_comment_back_guard(),
+                        )
+                    {
+                        this.refresh_visible();
+                    }
+                    return glib::Propagation::Stop;
+                }
+                if is_quit_shortcut_for_window(&window, key, mods)
+                    && let Some(this) = weak.upgrade()
+                {
+                    this.coordinator.quit_all();
                     return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
@@ -2010,6 +2055,73 @@ impl AppWindow {
         }
     }
 
+    fn refresh_visible(&self) {
+        let Some(visible) = self.current_nav().visible_page() else {
+            return;
+        };
+        let dest = self.visible_dest.get();
+        let root = !self.external_active.get()
+            && self
+                .navs
+                .borrow()
+                .get(&dest)
+                .is_some_and(|slot| slot.root == visible);
+        let logged_in = self.is_logged_in();
+        match refresh_route(root.then_some(dest), logged_in) {
+            Some(RefreshRoute::Root(NavId::Home)) => self.home.refresh(),
+            Some(RefreshRoute::Root(NavId::Dynamics)) => self.home.refresh_dynamics(),
+            Some(RefreshRoute::Root(NavId::Search)) => self.search.refresh(),
+            Some(RefreshRoute::Root(NavId::Messages)) if !self.msg_opening.get() => {
+                let page = self.messages.borrow().clone();
+                if let Some(page) = page {
+                    page.refresh();
+                }
+            }
+            Some(RefreshRoute::Root(NavId::Mine)) => {
+                let page = self.account.borrow().clone();
+                if let Some(page) = page {
+                    page.refresh();
+                }
+            }
+            Some(RefreshRoute::Pushed) => self.refresh_pushed(&visible, logged_in),
+            _ => {}
+        }
+    }
+
+    fn refresh_pushed(&self, visible: &adw::NavigationPage, logged_in: bool) {
+        // Both Vec and Option slots can own pages on hidden stacks. Match by
+        // object identity and drop the RefCell borrow before running widget code.
+        macro_rules! refresh_matching {
+            ($slot:ident) => {
+                let page = self
+                    .$slot
+                    .borrow()
+                    .iter()
+                    .find(|p| p.nav_page() == visible)
+                    .cloned();
+                if let Some(page) = page {
+                    page.refresh();
+                    return;
+                }
+            };
+        }
+        refresh_matching!(article_pages);
+        refresh_matching!(article_list_pages);
+        if !logged_in {
+            return;
+        }
+        refresh_matching!(dynamic_pages);
+        refresh_matching!(spaces);
+        refresh_matching!(season_pages);
+        refresh_matching!(later);
+        refresh_matching!(history);
+        refresh_matching!(follow);
+        refresh_matching!(fans);
+        refresh_matching!(fav_folders);
+        refresh_matching!(fav);
+        self.home.refresh_live_follow(visible);
+    }
+
     /// Comment back-guard of the currently visible page. Only matches when the
     /// exact visible page is a dynamic detail or article page; pages pushed on
     /// top of them (e.g. a space page) return `Allow`.
@@ -2175,6 +2287,47 @@ fn install_mouse_back_guard(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_only_accepts_bare_f5() {
+        use gdk::ModifierType as M;
+        assert!(is_refresh_shortcut(gdk::Key::F5, M::empty()));
+        assert!(is_refresh_shortcut(gdk::Key::F5, M::LOCK_MASK));
+        assert!(!is_refresh_shortcut(gdk::Key::F6, M::empty()));
+        for modifier in [
+            M::SHIFT_MASK,
+            M::CONTROL_MASK,
+            M::ALT_MASK,
+            M::SUPER_MASK,
+            M::META_MASK,
+        ] {
+            assert!(!is_refresh_shortcut(gdk::Key::F5, modifier | M::LOCK_MASK));
+        }
+    }
+
+    #[test]
+    fn refresh_routes_only_visible_roots_and_respects_login() {
+        for id in [NavId::Home, NavId::Search] {
+            assert_eq!(refresh_route(Some(id), false), Some(RefreshRoute::Root(id)));
+        }
+        for id in [NavId::Dynamics, NavId::Messages, NavId::Mine] {
+            assert_eq!(refresh_route(Some(id), false), None);
+            assert_eq!(refresh_route(Some(id), true), Some(RefreshRoute::Root(id)));
+        }
+        for signed_in in [true, false] {
+            assert_eq!(refresh_route(Some(NavId::Settings), signed_in), None);
+            assert_eq!(refresh_route(None, signed_in), Some(RefreshRoute::Pushed));
+        }
+    }
+
+    #[test]
+    fn refresh_protects_viewer_editor_and_unfocused_comment_draft() {
+        assert!(!refresh_blocked(false, false, BackGuard::Allow));
+        assert!(refresh_blocked(true, false, BackGuard::Allow));
+        assert!(refresh_blocked(false, true, BackGuard::Allow));
+        assert!(refresh_blocked(false, false, BackGuard::BlockSilent));
+        assert!(refresh_blocked(false, false, BackGuard::BlockWithDraft));
+    }
 
     #[test]
     fn mouse_back_guard_event_decisions() {
@@ -2415,6 +2568,46 @@ mod tests {
         assert_eq!(home_nav.visible_page().as_ref(), Some(&home_root));
         assert!(!main.external_active.get());
 
+        // A pushed page gets F5 even over a non-refreshable destination.
+        let make_space = || {
+            SpacePage::new_offline(
+                coord.client().clone(),
+                Rc::clone(coord.cover_cache()),
+                main.toasts.clone(),
+                coord.layout(),
+                Rc::clone(coord.dyn_store()),
+                Rc::clone(coord.pgc_follow()),
+                1000,
+                42,
+                "Fixture",
+            )
+        };
+        let space = make_space();
+        main.show_dest(NavId::Settings);
+        main.spaces.borrow_mut().push(Rc::clone(&space));
+        let settings = main.current_nav();
+        settings.push(space.nav_page());
+        let before = space.uploads_generation();
+        main.refresh_visible();
+        assert_eq!(space.uploads_generation(), before.wrapping_add(1));
+        main.show_dest(NavId::Home);
+
+        main.prepare_external_nav();
+        let external_space = make_space();
+        main.spaces.borrow_mut().push(Rc::clone(&external_space));
+        main.current_nav().push(external_space.nav_page());
+        main.activate_external_nav();
+        let external_before = external_space.uploads_generation();
+        main.refresh_visible();
+        assert_eq!(
+            external_space.uploads_generation(),
+            external_before.wrapping_add(1)
+        );
+        assert_eq!(space.uploads_generation(), before.wrapping_add(1));
+        main.show_dest(NavId::Home);
+        assert!(settings.pop());
+        drop((settings, space, external_space));
+
         // 1. Cross-window UP space open uses the dedicated `"external"` stack,
         // leaves `Home` untouched, and clears `Rail` selection.
         coord.open_space_in_main(12345, "TestUP".to_owned());
@@ -2540,6 +2733,7 @@ mod tests {
         main.show_dest(NavId::Search);
         pump();
         assert!(search_focused(&win), "entering Search focuses entry");
+        assert!(!editing_input(win.upcast_ref()), "SearchEntry allows F5");
 
         main.show_dest(NavId::Home);
         pump();

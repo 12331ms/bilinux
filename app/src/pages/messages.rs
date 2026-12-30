@@ -750,8 +750,10 @@ impl MessagesPage {
         }
     }
 
-    fn refresh(self: &Rc<Self>) {
-        if !self.active(self.current.get()) {
+    pub fn refresh(self: &Rc<Self>) {
+        if !self.active(self.current.get())
+            || (self.current.get() == MsgTab::Whisper && self.whisper.blocks_refresh())
+        {
             return;
         }
         let current = self.current.get();
@@ -2130,6 +2132,11 @@ mod tests {
         assert!(page.whisper.composer().editor_visible());
         assert!(!page.whisper.composer().send_sensitive());
         page.whisper.composer().set_text_for_test("你好");
+        let sessions = page.whisper.session_store().n_items();
+        assert!(sessions > 0);
+        page.refresh();
+        assert_eq!(page.whisper.session_store().n_items(), sessions);
+        assert_eq!(page.whisper.composer().text(), "你好");
         assert!(page.whisper.composer().send_sensitive());
         page.whisper
             .composer()

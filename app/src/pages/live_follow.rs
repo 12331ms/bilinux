@@ -1,7 +1,7 @@
 //! 正在直播的关注: every followed streamer who is live now, as live-room
 //! cards. Pushed into the current destination's nav from the 直播 tab's
 //! 我的关注 block (「查看全部 ›」 or the 「…」 slot); it shows the block's
-//! list as loaded and never requests by itself.
+//! list and shares refreshes with the block.
 
 use std::rc::Rc;
 
@@ -27,6 +27,16 @@ pub fn build(
     open: OpenRoomFn,
     tab_open: Option<TabOpenHooks>,
 ) -> adw::NavigationPage {
+    let toolbar = toolbar(rooms, cache, open, tab_open);
+    adw::NavigationPage::with_tag(&toolbar, "正在直播的关注", TAG)
+}
+
+pub(super) fn toolbar(
+    rooms: &[LiveRoomItem],
+    cache: &Rc<CoverCache>,
+    open: OpenRoomFn,
+    tab_open: Option<TabOpenHooks>,
+) -> adw::ToolbarView {
     let items = gio::ListStore::new::<LiveRoomObject>();
     for room in rooms {
         items.append(&LiveRoomObject::new(room.clone()));
@@ -56,6 +66,5 @@ pub fn build(
         end.widget().clone().upcast()
     };
     let header = crate::widgets::page_chrome::header_bar();
-    let toolbar = crate::widgets::page_chrome::page_toolbar(&header, &[], &content);
-    adw::NavigationPage::with_tag(&toolbar, "正在直播的关注", TAG)
+    crate::widgets::page_chrome::page_toolbar(&header, &[], &content)
 }

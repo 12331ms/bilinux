@@ -319,6 +319,17 @@ impl PlayerWindow {
                 page.map_or(glib::Propagation::Proceed, |p| p.on_capture_key(key, mods))
             });
         }
+        {
+            let weak = Rc::downgrade(&this);
+            tab_keys.connect_key_released(move |_, key, _, mods| {
+                if let Some(this) = weak.upgrade() {
+                    let page = this.active.borrow().as_ref().map(|s| Rc::clone(&s.page));
+                    if let Some(page) = page {
+                        page.on_key_released(key, mods);
+                    }
+                }
+            });
+        }
         window.add_controller(tab_keys);
 
         // Bubble phase: window-level quit shortcut + playback shortcut forwarding.
@@ -550,6 +561,7 @@ impl PlayerWindow {
             }
         };
         if let Some((tab_id, detail)) = detail {
+            detail.player_page().cancel_hold_speed();
             let snapshot = detail.capture_snapshot();
             self.tabs.borrow_mut().set_snapshot(tab_id, Some(snapshot));
         }

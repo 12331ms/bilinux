@@ -226,6 +226,13 @@ popover.bilinux-osd-popover, popover.bilinux-osd-popover *:not(spinner) {
   padding: 8px 12px 24px 12px;
   background-image: linear-gradient(to bottom, rgb(0 0 0 / 0.56) 0%, rgb(0 0 0 / 0.22) 60%, rgb(0 0 0 / 0) 100%);
 }
+label.bilinux-osd.bilinux-osd-hold-speed {
+  background-color: var(--osd-popover-bg); background-image: none;
+  color: var(--osd-fg);
+  border-radius: var(--bilinux-radius-md); padding: 6px 14px;
+  font-weight: 600; font-feature-settings: 'tnum';
+  text-shadow: none; box-shadow: none; border: 0;
+}
 .bilinux-osd, .bilinux-osd label, .bilinux-osd image,
 .bilinux-osd button, .bilinux-osd text,
 popover.bilinux-osd-popover, popover.bilinux-osd-popover label,
@@ -1057,11 +1064,9 @@ impl PlayerPage {
             .and_then(|view| Presenter::new(view, dm_overlay.as_ref(), opts.toasts.as_ref()));
         if let Some(p) = &presenter {
             let osd = Rc::downgrade(p);
-            let bar = controls.bar();
-            p.set_cover(Cover::Osd, bar.is_visible());
-            bar.connect_visible_notify(move |bar| {
+            controls.on_osd_visible(move |visible| {
                 if let Some(p) = osd.upgrade() {
-                    p.set_cover(Cover::Osd, bar.is_visible());
+                    p.set_cover(Cover::Osd, visible);
                 }
             });
         }
@@ -1410,6 +1415,14 @@ impl PlayerPage {
 
     pub fn on_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {
         self.controls.on_key(key, mods)
+    }
+
+    pub fn on_key_released(&self, key: gdk::Key, mods: gdk::ModifierType) {
+        self.controls.on_key_released(key, mods);
+    }
+
+    pub fn cancel_hold_speed(&self) {
+        self.controls.clear_hold_speed();
     }
 
     pub fn on_capture_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {

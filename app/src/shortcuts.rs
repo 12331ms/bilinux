@@ -189,6 +189,7 @@ impl ShortcutAction {
 
     pub const fn subtitle(self) -> Option<&'static str> {
         match self {
+            Self::SeekForwardShort => Some("点播播放中长按可临时倍速，松开恢复"),
             Self::SpeedDown
             | Self::SpeedUp
             | Self::ToggleSubtitle
@@ -656,6 +657,11 @@ pub const FIXED_SHORTCUT_REFS: &[FixedShortcutRef] = &[
         title: "返回上一页",
         subtitle: Some("非输入框聚焦时生效"),
         alternatives: &[&["Backspace"]],
+    },
+    FixedShortcutRef {
+        title: "刷新当前页面",
+        subtitle: Some("首页、动态、消息、搜索、列表页及直播页"),
+        alternatives: &[&["F5"]],
     },
     FixedShortcutRef {
         title: "发送评论",

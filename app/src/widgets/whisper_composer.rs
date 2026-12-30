@@ -488,6 +488,14 @@ impl WhisperComposer {
         self.send_spinner.set_spinning(active);
     }
 
+    pub fn blocks_refresh(&self) -> bool {
+        self.sending.get()
+            || self.preedit.get()
+            || self.view.has_focus()
+            || self.view.buffer().char_count() > 0
+            || !self.pics.borrow().is_empty()
+    }
+
     /// Current untrimmed input text.
     pub fn text(&self) -> String {
         let buffer = self.view.buffer();

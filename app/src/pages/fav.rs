@@ -1565,6 +1565,18 @@ impl FavContentView {
         }
     }
 
+    pub fn refresh(self: &Rc<Self>) {
+        if self.opening.get()
+            || self.writing.get()
+            || self.selection.borrow().is_active()
+            || self.subscribe.model().busy()
+            || !self.pending_removes.borrow().is_empty()
+        {
+            return;
+        }
+        self.retry();
+    }
+
     fn reload_list(self: &Rc<Self>) {
         self.park_focus_before_reload();
         self.items.remove_all();
@@ -2536,6 +2548,10 @@ impl FavPage {
         Rc::new(Self { nav_page, content })
     }
 
+    pub fn refresh(&self) {
+        self.content.refresh();
+    }
+
     pub fn nav_page(&self) -> &adw::NavigationPage {
         &self.nav_page
     }
@@ -3105,6 +3121,15 @@ mod tests {
             42,
         );
         let page = &fav_page.content;
+        let generation = page.model.borrow().generation();
+        page.writing.set(true);
+        page.refresh();
+        assert_eq!(page.model.borrow().generation(), generation);
+        page.writing.set(false);
+        page.selection.borrow_mut().enter();
+        fav_page.refresh();
+        assert_eq!(page.model.borrow().generation(), generation);
+        page.selection.borrow_mut().exit();
         let clamp = page.list_view.parent().expect("clamp parent");
         assert!(
             clamp.is::<adw::ClampScrollable>(),

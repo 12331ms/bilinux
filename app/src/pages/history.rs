@@ -844,6 +844,14 @@ impl HistoryPage {
         self.apply_search("");
     }
 
+    pub fn refresh(self: &Rc<Self>) {
+        if self.opening.get() || self.clearing.get() || !self.pending_removes.borrow().is_empty() {
+            return;
+        }
+        self.model.borrow_mut().restart();
+        self.reload_list();
+    }
+
     fn reload_list(self: &Rc<Self>) {
         self.park_focus();
         self.items.restart();
@@ -2004,6 +2012,11 @@ mod tests {
         let cache = CoverCache::new(client.clone());
         let toasts = adw::ToastOverlay::new();
         let page_ui = HistoryPage::new_offline(client.clone(), Rc::clone(&cache), toasts.clone());
+        let generation = page_ui.model.borrow().generation();
+        page_ui.clearing.set(true);
+        page_ui.refresh();
+        assert_eq!(page_ui.model.borrow().generation(), generation);
+        page_ui.clearing.set(false);
 
         assert!(!page_ui.status_spinner.is_spinning());
         assert!(

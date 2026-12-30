@@ -17,7 +17,7 @@ use crate::feed_model::{estimate_grid_width, max_columns_for_grid_width};
 use crate::layout_config::{LayoutConfig, LayoutStore, LoadSource, RailSide};
 use crate::pages::layout_editor::{self, EditorCtx};
 use crate::playback_mode::{
-    self, CodecPref, PlaybackMode, PlaybackSettings, QualityPref, Speed, SubtitlePref,
+    self, CodecPref, HoldSpeed, PlaybackMode, PlaybackSettings, QualityPref, Speed, SubtitlePref,
     VideoAspectMode,
 };
 use crate::subtitles::{self, SubtitleChoice};
@@ -423,6 +423,12 @@ fn playback_group(toast: Rc<dyn Fn(&str)>) -> adw::PreferencesGroup {
             .collect(),
         current.speed.index(),
     );
+    let hold_speed_row = combo(
+        "长按方向键倍速",
+        "长按 → 键临时倍速播放，松开恢复原倍速；短按仍为快进",
+        HoldSpeed::ALL.into_iter().map(HoldSpeed::label).collect(),
+        current.hold_speed.index(),
+    );
     let subtitle_row = SubtitleRow::new(&current.subtitle, Rc::clone(&toast));
     let aspect_row = combo(
         "画面比例",
@@ -443,6 +449,7 @@ fn playback_group(toast: Rc<dyn Fn(&str)>) -> adw::PreferencesGroup {
         quality_row.downgrade(),
         codec_row.downgrade(),
         speed_row.downgrade(),
+        hold_speed_row.downgrade(),
         aspect_row.downgrade(),
     ];
     let subtitle_sync = Rc::downgrade(&subtitle_row);
@@ -456,6 +463,7 @@ fn playback_group(toast: Rc<dyn Fn(&str)>) -> adw::PreferencesGroup {
             s.quality.index(),
             s.codec.index(),
             s.speed.index(),
+            s.hold_speed.index(),
             s.aspect.index(),
         ];
         for (row, index) in rows.iter().zip(wanted) {
@@ -489,6 +497,9 @@ fn playback_group(toast: Rc<dyn Fn(&str)>) -> adw::PreferencesGroup {
     bind(&quality_row, |s, i| s.quality = QualityPref::from_index(i));
     bind(&codec_row, |s, i| s.codec = CodecPref::from_index(i));
     bind(&speed_row, |s, i| s.speed = Speed::from_index(i));
+    bind(&hold_speed_row, |s, i| {
+        s.hold_speed = HoldSpeed::from_index(i)
+    });
     bind(&aspect_row, |s, i| {
         s.aspect = VideoAspectMode::from_index(i)
     });
@@ -505,6 +516,7 @@ fn playback_group(toast: Rc<dyn Fn(&str)>) -> adw::PreferencesGroup {
     group.add(&quality_row);
     group.add(&codec_row);
     group.add(&speed_row);
+    group.add(&hold_speed_row);
     group.add(&subtitle_row.row);
     group.add(&aspect_row);
     group.add(&fit_row);
@@ -1500,12 +1512,36 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(groups.len(), 10);
         assert_eq!(groups[7].title(), "快捷键");
+        let playback_rows: Vec<_> = descendants(groups[1].upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<adw::ComboRow>().ok())
+            .collect();
+        assert_eq!(playback_rows[3].title(), "倍速");
+        let hold = &playback_rows[4];
+        assert_eq!(hold.title(), "长按方向键倍速");
+        assert_eq!(
+            hold.subtitle().as_deref(),
+            Some("长按 → 键临时倍速播放，松开恢复原倍速；短按仍为快进")
+        );
+        let choices = hold.model().and_downcast::<gtk4::StringList>().unwrap();
+        assert_eq!(choices.n_items(), 6);
+        for (i, label) in ["关闭", "1.5×", "2.0×", "2.5×", "3.0×", "4.0×"]
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(choices.string(i as u32).as_deref(), Some(*label));
+        }
+        assert_eq!(hold.selected(), HoldSpeed::X3_0.index());
+        hold.set_selected(HoldSpeed::Off.index());
+        assert_eq!(playback_mode::settings().hold_speed, HoldSpeed::Off);
+        playback_mode::update(|s| s.hold_speed = HoldSpeed::X4_0).unwrap();
+        assert_eq!(hold.selected(), HoldSpeed::X4_0.index());
         assert_eq!(groups[8].title(), "实验性功能");
         let combo_rows: Vec<_> = widgets
             .iter()
             .filter_map(|w| w.clone().downcast::<adw::ComboRow>().ok())
             .collect();
-        assert_eq!(combo_rows.len(), 8);
+        assert_eq!(combo_rows.len(), 9);
         for row in &combo_rows {
             let pop = descendants(row.upcast_ref())
                 .into_iter()

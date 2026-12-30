@@ -944,6 +944,20 @@ impl FollowPage {
             .set_end(self.model.borrow().end(), self.items.n_items() > 0);
     }
 
+    pub fn refresh(self: &Rc<Self>) {
+        if !self.pending_unfollows.borrow().is_empty()
+            || (0..self.items.n_items()).any(|i| {
+                self.items
+                    .item(i)
+                    .and_downcast::<FollowObject>()
+                    .is_some_and(|obj| obj.busy())
+            })
+        {
+            return;
+        }
+        self.reload_list();
+    }
+
     fn reload_list(self: &Rc<Self>) {
         self.model.borrow_mut().restart();
         self.items.remove_all();
@@ -2545,6 +2559,10 @@ mod tests {
         assert_eq!(view.items.n_items(), 0);
         assert_eq!(view.stack.visible_child_name().as_deref(), Some("status"));
         assert_eq!(view.all_total.get(), Some(0));
+        // F5 must preserve the generation so a failed unfollow can restore its row.
+        let generation = view.model.borrow().generation();
+        view.refresh();
+        assert_eq!(view.model.borrow().generation(), generation);
         let toast5 = view
             .last_undo_toast
             .borrow_mut()
@@ -2575,8 +2593,8 @@ mod tests {
             view.test_toasts
                 .borrow()
                 .last()
-                .is_some_and(|m| m.contains("unfollow failed")),
-            "failed commit must show error toast"
+                .is_some_and(|m| m.contains("-500") && !m.contains("unfollow failed")),
+            "failed commit must show the error code without the server message"
         );
         view.teardown();
         drop(view);

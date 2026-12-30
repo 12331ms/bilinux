@@ -1266,12 +1266,12 @@ impl DanmakuLayer {
         }
     }
 
-    /// mpv `speed` was just set by the app: a running clock re-anchors at
-    /// once at the new rate (no wait for the 250 ms sampler, which stays as
-    /// the fallback). A held / frozen clock reads `speed` when it runs again.
+    /// mpv `speed` was just set by the app: smoothly update the running clock's
+    /// rate at its current extrapolated position (no pause, no jump). A held /
+    /// frozen clock reads `speed` when it runs again.
     pub fn on_speed_changed(&self) {
         if self.clock_running() {
-            self.reanchor("speed");
+            self.change_rate("speed");
         }
     }
 
@@ -2109,6 +2109,27 @@ impl DanmakuLayer {
         }
     }
 
+    /// Overlay mode: smooth rate change keeping extrapolated position continuous
+    /// (zero jump, zero freeze).
+    fn change_rate(&self, reason: &str) {
+        if self.plan.dm != DmRender::Overlay || !self.alive.load(Ordering::Acquire) {
+            return;
+        }
+        let now = glib::monotonic_time();
+        let speed = read_speed(&self.player);
+        {
+            let mut clock = self.clock.borrow_mut();
+            clock.change_rate(now, speed);
+            if let Some(trace) = &self.trace {
+                let (anchor_us, anchor_pos) = clock.anchor();
+                trace.reanchor(anchor_us, anchor_pos, clock.rate(), clock.paused(), reason);
+            }
+        }
+        if let Some(overlay) = self.overlay() {
+            overlay.redraw();
+        }
+    }
+
     /// Overlay mode: 250 ms `time-pos` sampling while enabled and playing.
     /// Only feeds the clock; never queues a draw.
     fn sync_sampler(self: &Rc<Self>) {
@@ -2164,11 +2185,11 @@ impl DanmakuLayer {
         if !self.clock_running() {
             return;
         }
-        // App speed changes re-anchor at once (`on_speed_changed`); this
-        // catches any other change.
+        // App speed changes update rate immediately (`on_speed_changed`);
+        // this catches any other change without a position jump.
         let speed = read_speed(&self.player);
         if (speed - self.clock.borrow().rate()).abs() > 1e-6 {
-            self.reanchor("speed");
+            self.change_rate("speed");
             return;
         }
         let Some(pos) = self

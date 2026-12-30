@@ -658,6 +658,12 @@ impl ArticleListPage {
         next
     }
 
+    pub fn refresh(self: &Rc<Self>) {
+        if !self.spinner.is_spinning() {
+            self.load();
+        }
+    }
+
     fn load(self: &Rc<Self>) {
         if self.torn_down.get() {
             return;

@@ -161,6 +161,10 @@ fn finish(
         let page = Rc::clone(&page);
         capture_keys.connect_key_pressed(move |_, key, _, mods| page.on_capture_key(key, mods));
     }
+    {
+        let page = Rc::clone(&page);
+        capture_keys.connect_key_released(move |_, key, _, mods| page.on_key_released(key, mods));
+    }
     window.add_controller(capture_keys);
     let keys = gtk4::EventControllerKey::new();
     {

@@ -183,7 +183,29 @@ enum HomeTab {
     Cinema,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HomeRefresh {
+    Recommend,
+    Discover,
+    Live,
+    Bangumi,
+    Cinema,
+}
+
 impl HomeTab {
+    fn refresh_target(self, opening: bool) -> Option<HomeRefresh> {
+        if opening {
+            return None;
+        }
+        Some(match self {
+            Self::Recommend => HomeRefresh::Recommend,
+            Self::Hot | Self::Rank | Self::Region => HomeRefresh::Discover,
+            Self::Live => HomeRefresh::Live,
+            Self::Bangumi => HomeRefresh::Bangumi,
+            Self::Cinema => HomeRefresh::Cinema,
+        })
+    }
+
     const ALL: [HomeTab; 7] = [
         Self::Recommend,
         Self::Hot,
@@ -742,9 +764,27 @@ impl Home {
         self.load_batch();
     }
 
+    /// Shared by the header and F5. Keep the current sub-item and filters.
+    pub fn refresh(self: &Rc<Self>) {
+        match self.tab.get().refresh_target(self.opening.get()) {
+            Some(HomeRefresh::Recommend) => self.refresh_recommend(),
+            Some(HomeRefresh::Discover) => self.discover.refresh(),
+            Some(HomeRefresh::Live) => self.live.refresh(),
+            Some(HomeRefresh::Bangumi) => self.bangumi.refresh(),
+            Some(HomeRefresh::Cinema) => self.cinema.refresh(),
+            None => {}
+        }
+    }
+
+    pub fn refresh_live_follow(&self, visible: &adw::NavigationPage) {
+        if !self.opening.get() && self.logged_in.get() {
+            self.live.refresh_follow_page(visible);
+        }
+    }
+
     /// Refresh button on the dynamics dest.
     pub fn refresh_dynamics(self: &Rc<Self>) {
-        if !self.logged_in.get() {
+        if self.opening.get() || !self.logged_in.get() {
             return;
         }
         self.viewer.close();
@@ -777,16 +817,8 @@ impl Home {
         {
             let this = Rc::downgrade(self);
             self.rec_refresh.connect_clicked(move |_| {
-                let Some(this) = this.upgrade() else {
-                    return;
-                };
-                // Only the visible tab (and its visible sub-item).
-                match this.tab.get() {
-                    HomeTab::Recommend => this.refresh_recommend(),
-                    HomeTab::Live => this.live.refresh(),
-                    HomeTab::Bangumi => this.bangumi.refresh(),
-                    HomeTab::Cinema => this.cinema.refresh(),
-                    HomeTab::Hot | HomeTab::Rank | HomeTab::Region => this.discover.refresh(),
+                if let Some(this) = this.upgrade() {
+                    this.refresh();
                 }
             });
         }
@@ -1680,6 +1712,23 @@ gridview.bilinux-feed-grid > child:focus:focus-visible .bilinux-feed-card.bilinu
 mod tests {
     use super::*;
     use gtk4::gdk::{Key, ModifierType};
+
+    #[test]
+    fn refresh_routes_each_visible_home_tab_unless_opening() {
+        use HomeRefresh::*;
+        assert_eq!(
+            HomeTab::ALL.map(|tab| tab.refresh_target(false)),
+            [
+                Recommend, Discover, Discover, Discover, Live, Bangumi, Cinema
+            ]
+            .map(Some)
+        );
+        assert!(
+            HomeTab::ALL
+                .iter()
+                .all(|tab| tab.refresh_target(true).is_none())
+        );
+    }
 
     #[test]
     #[ignore = "needs a display; run under Xvfb + GDK_BACKEND=x11 --test-threads=1"]
