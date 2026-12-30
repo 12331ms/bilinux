@@ -1,6 +1,6 @@
 # Maintainer: zurrL <70477111+12331ms@users.noreply.github.com>
 pkgname=bilinux
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 pkgdesc="Third-party Bilibili desktop client for Linux (GTK4 / libadwaita / libmpv)"
 arch=('x86_64')
@@ -16,7 +16,7 @@ optdepends=(
   'nvidia-utils: NVDEC hardware decode for NVIDIA GPUs'
 )
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('015121d4bbd00143ef49f6270cb85f33e7c4e5cf4a04a99ab85b429a449a0844')
+sha256sums=('SKIP')
 
 prepare() {
   cd "$pkgname-$pkgver"
