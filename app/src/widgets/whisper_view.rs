@@ -1072,6 +1072,10 @@ impl WhisperView {
         }
     }
 
+    pub fn blocks_refresh(&self) -> bool {
+        self.composer.blocks_refresh()
+    }
+
     /// Manual refresh from the Messages page header button.
     pub fn refresh(self: &Rc<Self>) {
         if !self.logged_in.get() {

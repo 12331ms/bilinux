@@ -20,6 +20,7 @@ use bili_api::{Client, LiveArea, LiveAreaSort, LiveRoomBatch, LiveRoomItem};
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use libadwaita as adw;
+use libadwaita::prelude::NavigationPageExt;
 
 use crate::cover_cache::CoverCache;
 use crate::feed_model::{GRID_MARGIN, content_shorter_than_viewport};
@@ -600,6 +601,7 @@ pub struct LiveDiscover {
     /// Followed streamers live now: one load shared by the block and the
     /// full page.
     followed: RefCell<Vec<LiveRoomItem>>,
+    follow_page: glib::WeakRef<adw::NavigationPage>,
     follow_state: Cell<FollowState>,
     /// Bumped on login change / refresh: late follow answers are dropped.
     follow_gen: Cell<u32>,
@@ -705,6 +707,7 @@ impl LiveDiscover {
             root,
             follow,
             followed: RefCell::new(Vec::new()),
+            follow_page: glib::WeakRef::new(),
             follow_state: Cell::new(FollowState::Idle),
             follow_gen: Cell::new(0),
             chip_row,
@@ -1125,23 +1128,45 @@ impl LiveDiscover {
                 return; // refreshed / logged out mid-flight
             }
             match result {
-                Ok(Ok(rooms)) => {
-                    this.follow_state.set(FollowState::Loaded);
-                    this.follow.show_loaded(&rooms, &this.cache);
-                    *this.followed.borrow_mut() = rooms;
-                }
-                Ok(Err(e)) => {
-                    tracing::debug!(error = %e, "followed live failed");
-                    this.follow_state.set(FollowState::Failed);
-                    this.follow.show_failed();
-                }
-                Err(e) => {
-                    tracing::debug!(error = %e, "followed live join failed");
-                    this.follow_state.set(FollowState::Failed);
-                    this.follow.show_failed();
-                }
+                Ok(Ok(rooms)) => return this.on_follow_loaded(rooms),
+                Ok(Err(e)) => tracing::debug!(error = %e, "followed live failed"),
+                Err(e) => tracing::debug!(error = %e, "followed live join failed"),
+            }
+            this.follow_state.set(FollowState::Failed);
+            this.follow.show_failed();
+            if this
+                .follow_page
+                .upgrade()
+                .is_some_and(|page| page.is_mapped())
+            {
+                crate::toasts::show(&this.rec.toasts, "刷新直播关注列表失败");
             }
         });
+    }
+
+    fn on_follow_loaded(&self, rooms: Vec<LiveRoomItem>) {
+        self.follow_state.set(FollowState::Loaded);
+        self.follow.show_loaded(&rooms, &self.cache);
+        if let Some(page) = self.follow_page.upgrade()
+            && let Some(open) = self.open.borrow().clone()
+        {
+            let toolbar = crate::pages::live_follow::toolbar(
+                &rooms,
+                &self.cache,
+                open,
+                self.tab_open.clone(),
+            );
+            page.set_child(Some(&toolbar));
+        }
+        *self.followed.borrow_mut() = rooms;
+    }
+
+    pub fn refresh_follow_page(self: &Rc<Self>, visible: &adw::NavigationPage) {
+        if self.follow_page.upgrade().as_ref() == Some(visible)
+            && self.follow_state.get() != FollowState::Loading
+        {
+            self.load_follow();
+        }
     }
 
     fn open_follow_page(&self) {
@@ -1154,6 +1179,7 @@ impl LiveDiscover {
         };
         let page =
             crate::pages::live_follow::build(&rooms, &self.cache, open, self.tab_open.clone());
+        self.follow_page.set(Some(&page));
         push(&page);
     }
 }
@@ -1261,8 +1287,12 @@ mod tests {
         );
         assert!(empty_status.child().is_none());
 
-        let populated_page =
-            crate::pages::live_follow::build(&[room(1)], &cache, Rc::new(|_| {}), None);
+        // A refresh replaces the empty state in place, without a new nav page.
+        live.connect_open(Rc::new(|_| {}));
+        live.follow_page.set(Some(&empty_page));
+        live.on_follow_loaded(vec![room(1)]);
+        assert_eq!(live.followed.borrow()[0].room_id, 1);
+        let populated_page = empty_page;
         let populated_toolbar = populated_page
             .child()
             .and_downcast::<adw::ToolbarView>()

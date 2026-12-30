@@ -658,6 +658,11 @@ pub const FIXED_SHORTCUT_REFS: &[FixedShortcutRef] = &[
         alternatives: &[&["Backspace"]],
     },
     FixedShortcutRef {
+        title: "刷新当前页面",
+        subtitle: Some("首页、动态、消息、搜索及列表页"),
+        alternatives: &[&["F5"]],
+    },
+    FixedShortcutRef {
         title: "发送评论",
         subtitle: Some("评论输入框聚焦时（Enter 换行）"),
         alternatives: &[&["Ctrl", "Enter"]],

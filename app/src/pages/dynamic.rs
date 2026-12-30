@@ -356,6 +356,21 @@ impl DynPage {
         next
     }
 
+    pub fn refresh(self: &Rc<Self>) {
+        if self.opening.get()
+            || self.spinner.is_spinning()
+            || self.viewer.is_open()
+            || self
+                .state
+                .borrow()
+                .as_ref()
+                .is_some_and(|state| state.like_busy() || state.repost_busy())
+        {
+            return;
+        }
+        self.load();
+    }
+
     fn load(self: &Rc<Self>) {
         if self.comments.borrow().is_none() {
             return; // torn down

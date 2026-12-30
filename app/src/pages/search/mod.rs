@@ -970,6 +970,22 @@ impl SearchPage {
         }
     }
 
+    /// Refresh the submitted query, leaving any unsubmitted entry edits intact.
+    pub fn refresh(self: &Rc<Self>) {
+        if self.opening.get() {
+            return;
+        }
+        if self.keyword.borrow().is_empty() {
+            // Trending words are public, just as on first map.
+            if !self.home.is_hot_loading() {
+                self.park_focus();
+                self.fetch_hot();
+            }
+        } else if self.logged_in.get() {
+            self.on_filters_changed(self.kind.get());
+        }
+    }
+
     /// A filter change resets only its own tab and reloads it from page 1;
     /// late answers of the old query are dropped by the ticket.
     fn on_filters_changed(self: &Rc<Self>, kind: SearchKind) {
@@ -2288,6 +2304,7 @@ mod tests {
         gtk4::init().expect("display");
         libadwaita::init().expect("adw");
         crate::theme::install();
+        refresh_preserves_entry_and_hidden_results();
         tab_reaches_user_results_after_focused_video_cell_is_hidden();
         switching_tabs_parks_focus_on_the_entry();
         new_keyword_parks_focus_from_the_up_card();
@@ -2381,6 +2398,29 @@ mod tests {
             }
         }
         spin(100);
+    }
+
+    fn refresh_preserves_entry_and_hidden_results() {
+        let (page, win) = page_in_window();
+        land_videos(&page, SearchKind::All);
+        land_videos(&page, SearchKind::Video);
+        page.set_entry_text("unfinished");
+        page.entry.grab_focus();
+        page.refresh();
+        assert_eq!(page.video.ui.store.n_items(), 6, "guest");
+        page.set_logged_in(true);
+        page.opening.set(true);
+        page.refresh();
+        assert_eq!(page.video.ui.store.n_items(), 6, "busy");
+        page.opening.set(false);
+        page.refresh();
+        assert_eq!(page.video.ui.store.n_items(), 0);
+        assert_eq!(page.all.ui.store.n_items(), 6);
+        assert_eq!(page.kind.get(), SearchKind::Video);
+        assert_eq!(&*page.keyword.borrow(), "k");
+        assert_eq!(page.entry.text().as_str(), "unfinished");
+        assert!(page.entry_contains_focus());
+        win.destroy();
     }
 
     fn page_with_focused_video_cell() -> (Rc<SearchPage>, gtk4::Window) {

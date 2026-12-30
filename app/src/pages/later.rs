@@ -669,6 +669,13 @@ impl LaterPage {
         self.reload_list();
     }
 
+    pub fn refresh(self: &Rc<Self>) {
+        if self.opening.get() || !self.pending_removes.borrow().is_empty() {
+            return;
+        }
+        self.retry();
+    }
+
     fn reload_list(self: &Rc<Self>) {
         self.park_focus();
         self.count_label.set_visible(false);
@@ -1447,6 +1454,11 @@ mod tests {
         // Mounted LaterPage checks: ListView + ClampScrollable(880), permanent header search(520),
         // action button isolation, park_focus, teardown, and 2000ms idle 0-frame.
         let page = LaterPage::new_offline(client, cache, adw::ToastOverlay::new());
+        let generation = page.model.borrow().generation();
+        page.writing.set(true);
+        page.refresh();
+        assert_eq!(page.model.borrow().generation(), generation);
+        page.writing.set(false);
         page.show_status_loading();
         assert!(
             !page.status_spinner.is_spinning(),
@@ -1617,7 +1629,8 @@ mod tests {
         // Re-populate and measure 2000ms idle 0 frames.
         page.items.append(&LaterObject::new(item(99)));
         page.stack.set_visible_child_name("list");
-        page.search_entry.grab_focus();
+        // A focused SearchEntry paints its blinking caret even with no list activity.
+        GtkWindowExt::set_focus(&win, None::<&gtk4::Widget>);
         run_ms(500);
         let frames = Rc::new(Cell::new(0u32));
         if let Some(clock) = win.frame_clock() {

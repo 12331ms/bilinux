@@ -289,6 +289,20 @@ impl AccountPage {
         &self.nav_page
     }
 
+    pub fn refresh(&self) {
+        let inner = &self._inner;
+        if inner.mid.get() <= 0
+            || inner.opening.get()
+            || inner.pending_logout.get().is_some()
+            || inner.widgets.stack.visible_child_name().as_deref() != Some("profile")
+        {
+            return;
+        }
+        inner.reset_overview_slots();
+        inner.start_overview();
+        inner.refresh_nav_header_bg();
+    }
+
     /// Adjust the displayed following count by `delta` (e.g. `-1` on unfollow,
     /// `+1` on undo) without re-fetching `nav_stat`. Clamped at 0.
     pub fn adjust_following(&self, delta: i32) {

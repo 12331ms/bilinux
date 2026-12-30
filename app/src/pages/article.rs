@@ -20,7 +20,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-use crate::article_interact::{ArticleInteract, ArticleSubscriber};
+use crate::article_interact::{ArticleInteract, ArticleOp, ArticleSubscriber};
 use crate::article_render::{self, BodyCtx, LazyLoads, MarkupLabel};
 use crate::cover_cache::CoverCache;
 use crate::dyn_interact::{DynActions, DynStateStore};
@@ -485,6 +485,19 @@ impl ArticlePage {
         let next = self.generation.get().wrapping_add(1);
         self.generation.set(next);
         next
+    }
+
+    pub fn refresh(self: &Rc<Self>) {
+        let model = self.interact.model();
+        if self.opening.get()
+            || self.spinner.is_spinning()
+            || self.viewer.is_open()
+            || model.is_busy(ArticleOp::Coin)
+            || model.is_busy(ArticleOp::Fav)
+        {
+            return;
+        }
+        self.load();
     }
 
     fn load(self: &Rc<Self>) {

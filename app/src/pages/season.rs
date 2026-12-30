@@ -641,6 +641,18 @@ impl SeasonPage {
             .set_end(self.model.borrow().end(), self.items.n_items() > 0);
     }
 
+    pub fn refresh(self: &Rc<Self>) {
+        if self.opening.get()
+            || self
+                .subscribe
+                .as_ref()
+                .is_some_and(|sub| sub.model().busy())
+        {
+            return;
+        }
+        self.retry();
+    }
+
     fn reload_list(self: &Rc<Self>) {
         self.items.remove_all();
         self.sync_end_footer();

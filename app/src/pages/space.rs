@@ -1141,6 +1141,11 @@ impl SpacePage {
         this
     }
 
+    #[cfg(test)]
+    pub(crate) fn uploads_generation(&self) -> u32 {
+        self.model.borrow().generation
+    }
+
     pub fn nav_page(&self) -> &adw::NavigationPage {
         &self.nav_page
     }
@@ -1656,6 +1661,50 @@ impl SpacePage {
                 }
             }
         }
+    }
+
+    /// Restart just the selected tab. Other grids keep their scroll position.
+    pub fn refresh(self: &Rc<Self>) {
+        if self.opening.get() || self.viewer.is_open() {
+            return;
+        }
+        let (items, adj) = match self.mode.get() {
+            SpaceMode::Arc => return self.on_order_changed(),
+            SpaceMode::Articles => return self.on_article_order_changed(),
+            SpaceMode::Dynamics => {
+                self.dyn_model.borrow_mut().reset();
+                self.dyn_end.set_end(false, false);
+                (&self.dyn_items, &self.dvadj)
+            }
+            SpaceMode::Seasons => {
+                // Unlike the other tabs, these tickets only carry a page number.
+                if self.seasons_model.borrow().phase == SpacePhase::Loading {
+                    return;
+                }
+                self.seasons_model.replace(SpaceSeasonsModel::new());
+                (&self.seasons_items, &self.svadj)
+            }
+            SpaceMode::Fav => {
+                self.fav_model.borrow_mut().restart();
+                (&self.fav_items, &self.fvadj)
+            }
+            SpaceMode::PgcBangumi | SpaceMode::PgcCinema => {
+                let channel = if self.mode.get() == SpaceMode::PgcBangumi {
+                    PgcChannel::Bangumi
+                } else {
+                    PgcChannel::Cinema
+                };
+                let tab = self.pgc_tab_parts(channel);
+                tab.private.set(false);
+                tab.stale.set(false);
+                tab.model.borrow_mut().restart();
+                (tab.items, tab.adj)
+            }
+        };
+        items.remove_all();
+        adj.set_value(0.0);
+        self.show_status_loading();
+        self.retry_active();
     }
 
     /// Retry button: reload whichever tab is showing.
@@ -4014,6 +4063,11 @@ mod tests {
             42,
             "测试UP",
         );
+        let uploads = page.model.borrow_mut().begin_load().unwrap();
+        let articles = page.articles_model.borrow_mut().begin_load().unwrap();
+        page.refresh();
+        assert!(!page.model.borrow_mut().failed(uploads));
+        assert!(page.articles_model.borrow_mut().failed(articles));
         // Only six chips have a count slot. The dynamics chip is just a label.
         let strip = page.chip_arc.parent().expect("chip strip");
         let mut next = strip.first_child();
