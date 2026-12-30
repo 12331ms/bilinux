@@ -43,9 +43,11 @@ pub struct PartsPanel {
     list: gtk4::ListView,
     scroll: gtk4::ScrolledWindow,
     floating_locate: gtk4::Button,
-    /// Cached row index of the primary currently playing entry (updated on
-    /// content bind and queue position change so scroll events stay O(1)).
+    /// Cached row index of the primary currently playing entry, keyed by the
+    /// `current_cid` it was computed for so scroll events stay O(1) while
+    /// out-of-band cid changes still invalidate the cache.
     cached_target: Cell<Option<u32>>,
+    cached_target_cid: Cell<u64>,
     items: gio::ListStore,
     ctx: Rc<DetailCtx>,
     /// Queue position the rows were last bound with (refresh only the rows
@@ -327,6 +329,7 @@ impl PartsPanel {
             scroll,
             floating_locate,
             cached_target: Cell::new(None),
+            cached_target_cid: Cell::new(0),
             items,
             ctx,
             shown_pos: Cell::new(None),
@@ -346,7 +349,7 @@ impl PartsPanel {
             let weak = Rc::downgrade(&this);
             move |_| {
                 if let Some(panel) = weak.upgrade()
-                    && let Some(target) = panel.cached_target.get()
+                    && let Some(target) = panel.current_target_row()
                 {
                     panel
                         .list
@@ -370,21 +373,30 @@ impl PartsPanel {
     }
 
     fn refresh_target_cache(&self) {
+        let cid = self.ctx.current_cid.get();
         let content = self.ctx.content.borrow();
         let rows: Vec<_> = (0..self.items.n_items())
             .filter_map(|i| self.items.item(i).and_downcast::<PartsObject>())
             .collect();
         self.cached_target.set(primary_target(
             &rows,
-            self.ctx.current_cid.get(),
+            cid,
             &content,
             self.ctx.queue.borrow().as_ref().map(|q| q.pos),
         ));
+        self.cached_target_cid.set(cid);
+    }
+
+    fn current_target_row(&self) -> Option<u32> {
+        if self.ctx.current_cid.get() != self.cached_target_cid.get() {
+            self.refresh_target_cache();
+        }
+        self.cached_target.get()
     }
 
     fn update_floating_locate(&self) {
         let visible =
-            self.scroll.vadjustment().value() > 48.0 && self.cached_target.get().is_some();
+            self.scroll.vadjustment().value() > 48.0 && self.current_target_row().is_some();
         if visible != self.floating_locate.is_visible() {
             self.floating_locate.set_visible(visible);
         }

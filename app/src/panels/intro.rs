@@ -888,10 +888,10 @@ impl IntroPanel {
         let has_stats = self.has_stats.get();
         self.stat_views_box.set_visible(has_stats);
         self.stat_danmaku_box.set_visible(has_stats);
-        let show_stats = has_stats || self.stat_watching_box.is_visible();
+        let show_stats = has_stats || self.stat_watching_box.get_visible();
         self.stats_col.set_visible(show_stats);
         self.meta_row
-            .set_visible(show_stats || self.owner_group.is_visible());
+            .set_visible(show_stats || self.owner_group.get_visible());
     }
 
     fn update_playback_phase(&self) {

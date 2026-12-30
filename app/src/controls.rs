@@ -3301,7 +3301,9 @@ mod tests {
         gtk4::test_synced(|| {
             libadwaita::init().unwrap();
             let (c, window, _layer) = osd_test_controls_with_header(false, true);
-            assert!(!c.chrome.watching_label.is_visible());
+            window.present();
+            pump();
+            assert!(!c.chrome.watching_label.get_visible());
             let changes = Rc::new(Cell::new(0));
             let observed = changes.clone();
             c.chrome
@@ -3314,7 +3316,7 @@ mod tests {
                 c.width_tier.set(OsdWidthTier::from_width(width));
                 c.sync_width_layout();
                 assert_eq!(
-                    c.chrome.watching_label.is_visible(),
+                    c.chrome.watching_label.get_visible(),
                     width >= 560,
                     "width {width}"
                 );
@@ -3323,19 +3325,20 @@ mod tests {
             c.sync_width_layout();
             c.notify_activity();
             assert!(
-                !c.top.is_visible(),
+                !c.top.get_visible(),
                 "normal detail layout uses the external header"
             );
+            assert!(!c.chrome.watching_label.is_visible());
             c.toggle_window_fill();
-            assert!(c.top.is_visible());
+            assert!(c.top.get_visible());
             assert!(c.chrome.watching_label.is_visible());
             c.fullscreen_changed(true);
-            assert!(c.top.is_visible());
+            assert!(c.top.get_visible());
             assert!(c.chrome.watching_label.is_visible());
             c.set_watching_count(None);
-            assert!(!c.chrome.watching_label.is_visible());
+            assert!(!c.chrome.watching_label.get_visible());
             c.set_watching_count(Some(" "));
-            assert!(!c.chrome.watching_label.is_visible());
+            assert!(!c.chrome.watching_label.get_visible());
             c.teardown();
             window.destroy();
             for live in [false, true] {
@@ -3344,7 +3347,7 @@ mod tests {
                 c.sync_width_layout();
                 c.notify_activity();
                 assert!(
-                    !c.chrome.watching_label.is_visible(),
+                    !c.chrome.watching_label.get_visible(),
                     "Live and CLI default to None"
                 );
                 c.teardown();
