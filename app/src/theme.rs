@@ -3232,6 +3232,15 @@ entry.bilinux-library-search image.right {
   padding: 0;
   border-radius: var(--bilinux-radius-pill);
 }
+entry.bilinux-library-search image.right {
+  -gtk-icon-size: 16px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+entry.bilinux-library-search image.right:hover {
+  background-color: var(--bilinux-fill-hover);
+}
 entry.bilinux-library-search:focus-within {
   box-shadow: inset 0 0 0 2px var(--bilinux-focus-ring);
   outline: none;
