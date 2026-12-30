@@ -29,6 +29,9 @@ pub const MAX_SLEW: f64 = 0.02;
 pub const SLEW_SPAN_S: f64 = 2.0;
 /// Drift above this many seconds re-anchors instead of slewing.
 pub const HARD_RESET_S: f64 = 0.5;
+/// Window after a speed change during which `autosync` finishes converging
+/// A/V offset, so `HARD_RESET_S` stays scaled by the higher of old/new rates.
+const RATE_SETTLE_US: i64 = 1_500_000;
 /// Frame interval used before the container fps is known (30 fps).
 const DEFAULT_FRAME_S: f64 = 1.0 / 30.0;
 
@@ -51,6 +54,8 @@ pub struct DmClock {
     slew: f64,
     paused: bool,
     frame_s: f64,
+    settle_until_us: i64,
+    settle_rate: f64,
     /// `(t_us, time_pos)` since the last hard anchor, newest last.
     samples: VecDeque<(i64, f64)>,
 }
@@ -71,6 +76,8 @@ impl DmClock {
             slew: 0.0,
             paused: true,
             frame_s: DEFAULT_FRAME_S,
+            settle_until_us: 0,
+            settle_rate: 1.0,
             samples: VecDeque::with_capacity(WINDOW),
         }
     }
@@ -106,7 +113,7 @@ impl DmClock {
         (self.anchor_us, self.anchor_pos)
     }
 
-    /// Hard reset: load, seek, pause / resume, speed change.
+    /// Hard reset: load, seek, pause / resume, enable.
     pub fn reanchor(&mut self, pos: f64, t_us: i64, rate: f64, paused: bool) {
         self.anchor_pos = if pos.is_finite() { pos } else { 0.0 };
         self.anchor_us = t_us;
@@ -117,10 +124,31 @@ impl DmClock {
         };
         self.slew = 0.0;
         self.paused = paused;
+        self.settle_until_us = 0;
+        self.settle_rate = 1.0;
         self.samples.clear();
         if !paused {
             self.samples.push_back((t_us, self.anchor_pos));
         }
+    }
+
+    /// Changes playback rate at `t_us` while keeping the extrapolated position
+    /// continuous (no step backward or forward) and holding a brief settle
+    /// margin while mpv's `autosync` converges A/V offset.
+    pub fn change_rate(&mut self, t_us: i64, rate: f64) {
+        let pos = self.pos_at(t_us);
+        let rate = if rate.is_finite() && rate > 0.0 {
+            rate
+        } else {
+            1.0
+        };
+        self.settle_rate = self.rate.max(rate).max(1.0);
+        self.settle_until_us = t_us.saturating_add(RATE_SETTLE_US);
+        self.anchor_pos = pos;
+        self.anchor_us = t_us;
+        self.rate = rate;
+        self.slew = 0.0;
+        self.samples.clear();
     }
 
     /// Stops at the extrapolated position at `t_us` (cache stall), so the
@@ -150,7 +178,8 @@ impl DmClock {
             return;
         }
         let lead = frozen - time_pos;
-        if lead > 0.0 && lead <= HARD_RESET_S {
+        let hold_limit = HARD_RESET_S * rate.max(1.0);
+        if lead > 0.0 && lead <= hold_limit {
             let hold_us = (lead / rate * 1e6).round() as i64;
             self.reanchor(frozen, t_us + hold_us, rate, false);
         } else {
@@ -179,7 +208,13 @@ impl DmClock {
         }
         self.samples.push_back((t_us, time_pos));
         let drift = self.drift_at(t_us);
-        if drift.abs() > HARD_RESET_S {
+        let scale = if t_us <= self.settle_until_us {
+            self.settle_rate
+        } else {
+            self.rate.max(1.0)
+        };
+        let hard_reset = HARD_RESET_S * scale;
+        if drift.abs() > hard_reset {
             let (rate, paused) = (self.rate, self.paused);
             self.reanchor(time_pos, t_us, rate, paused);
             return SampleOutcome::Reset;
@@ -521,5 +556,50 @@ mod tests {
         assert!(close(c.frame_s(), DEFAULT_FRAME_S));
         c.set_fps(60.0);
         assert!(close(c.frame_s(), 1.0 / 60.0));
+    }
+
+    #[test]
+    fn change_rate_keeps_position_continuous() {
+        let mut c = DmClock::new();
+        c.set_fps(30.0);
+        c.reanchor(10.0, 0, 3.0, false);
+        assert!(matches!(c.sample(13.2, S), SampleOutcome::Slew(_)));
+        let before = c.pos_at(2 * S);
+        c.change_rate(2 * S, 1.0);
+        assert!(close(c.pos_at(2 * S), before));
+        assert!(close(c.rate(), 1.0));
+        assert_eq!(c.slew(), 0.0);
+        assert!(close(c.pos_at(3 * S), before + 1.0));
+        // During the 1.5 s settle window after 3x -> 1x, a 0.7 s autosync
+        // catch-up slews smoothly instead of hard-resetting.
+        assert!(matches!(
+            c.sample(before + 1.7, 3 * S),
+            SampleOutcome::Slew(_)
+        ));
+        // After the settle window ends, > 0.5 s drift at 1x hard-resets again.
+        assert_eq!(c.sample(before + 4.0, 5 * S), SampleOutcome::Reset);
+    }
+
+    #[test]
+    fn high_rate_scales_hard_reset_and_resume_hold() {
+        let mut c = DmClock::new();
+        c.set_fps(30.0);
+        c.reanchor(10.0, 0, 3.0, false);
+        // +0.8 s media drift at 3x is 267 ms wall time: slew, do not hard reset.
+        assert!(matches!(c.sample(13.8, S), SampleOutcome::Slew(_)));
+        // -0.8 s media drift after the anchor leaves the window also slews.
+        c.reanchor(10.0, 0, 3.0, false);
+        for i in 1..=WINDOW as i64 {
+            let t = i * 250_000;
+            let outcome = c.sample(10.0 + t as f64 / 1e6 * 3.0 - 0.8, t);
+            assert_ne!(outcome, SampleOutcome::Reset);
+        }
+        assert!(c.slew() < 0.0);
+        // > 1.5 s media drift (> 500 ms wall time at 3x) still hard resets.
+        assert_eq!(c.sample(30.0, 3 * S), SampleOutcome::Reset);
+
+        let (mut frozen_c, frozen) = stalled_clock();
+        frozen_c.resume_from_freeze(frozen - 0.9, 6 * S, 3.0);
+        assert_eq!(frozen_c.anchor(), (6 * S + 300 * MS, frozen));
     }
 }

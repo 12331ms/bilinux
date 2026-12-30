@@ -1397,7 +1397,8 @@ impl Controls {
             tracing::warn!(error = %e, "cannot set playback speed");
             return false;
         }
-        if let Some(dm) = self.danmaku.borrow().as_ref() {
+        let dm = self.danmaku.borrow().clone();
+        if let Some(dm) = dm {
             dm.on_speed_changed();
         }
         true

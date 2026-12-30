@@ -149,9 +149,12 @@ impl Drop for Player {
 impl Player {
     /// Creates and initializes an mpv instance.
     ///
-    /// Fixed options: `vo=libmpv`, `video-sync=audio`, `keep-open=yes`,
-    /// `ytdl=no`, `network-timeout=15`, plus `hwdec` from `opts`, and the
-    /// text-subtitle style ([`SUBTITLE_STYLE`]).
+    /// Fixed options: `vo=libmpv`, `video-sync=audio`, `audio-buffer=0.08`,
+    /// `autosync=60`, `keep-open=yes`, `ytdl=no`, `network-timeout=15`, plus
+    /// `hwdec` from `opts`, and the text-subtitle style ([`SUBTITLE_STYLE`]).
+    /// `audio-buffer=0.08` + `autosync=60` keeps speed transitions (e.g. hold
+    /// 3x → 1x) free of both multi-frame jumps and audio-sync freezes while
+    /// preserving `video-sync=audio` frame pacing.
     /// `display-resample` and `interpolation` are left off on purpose: they
     /// make mpv present at the display refresh rate. `ytdl=no` stops a failed
     /// CDN URL from being handed to yt-dlp (which would log the signed query).
@@ -160,6 +163,8 @@ impl Player {
             ("vo", "libmpv"),
             ("hwdec", opts.hwdec.as_str()),
             ("video-sync", "audio"),
+            ("audio-buffer", "0.08"),
+            ("autosync", "60"),
             ("keep-open", "yes"),
             ("ytdl", "no"),
             ("network-timeout", "15"),
@@ -581,6 +586,10 @@ mod tests {
         assert_eq!(vo, "libmpv");
         let sync: String = player.get("video-sync").expect("read video-sync");
         assert_eq!(sync, "audio");
+        let audio_buf: f64 = player.get("audio-buffer").expect("read audio-buffer");
+        assert!((audio_buf - 0.08).abs() < 1e-6);
+        let autosync: i64 = player.get("autosync").expect("read autosync");
+        assert_eq!(autosync, 60);
         let keep_open: String = player.get("keep-open").expect("read keep-open");
         assert_eq!(keep_open, "yes");
         let ytdl: String = player.get("ytdl").expect("read ytdl");
