@@ -151,3 +151,4 @@ sudo install -Dm644 app/packaging/io.github._12331ms.Bilinux.svg /usr/local/shar
 - 感谢 [PiliPlus](https://github.com/bggRGjQaUbCoE/PiliPlus) 为部分功能和交互设计提供灵感。
 - 内置界面图标来自 Google [Material Symbols](https://fonts.google.com/icons) Rounded，遵循 **Apache License 2.0**（见 [app/assets/icons/LICENSE](./app/assets/icons/LICENSE) 与 [app/assets/icons/README.md](./app/assets/icons/README.md)）。
 - 感谢 [mpv / libmpv](https://mpv.io/)、[GTK](https://www.gtk.org/)、[libadwaita](https://gnome.pages.gitlab.gnome.org/libadwaita/) 及相关 Rust 生态社区。
+- 感谢 [LINUX DO](https://linux.do/) 社区提供的推广和交流平台。
