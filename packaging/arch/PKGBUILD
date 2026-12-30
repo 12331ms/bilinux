@@ -16,7 +16,7 @@ optdepends=(
   'nvidia-utils: NVDEC hardware decode for NVIDIA GPUs'
 )
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('5f06edc483d924a7bac19e18bc4c595244bd5b5cadff599278c8b08c802eb2ba')
 
 prepare() {
   cd "$pkgname-$pkgver"
