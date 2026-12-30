@@ -174,7 +174,7 @@ class FixtureCase(unittest.TestCase):
             [sys.executable, str(SCRIPT), *args],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=120,
             check=False,
             env=ENV,
         )

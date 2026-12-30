@@ -224,23 +224,45 @@ def _skip_rust_token(src: str, i: int) -> tuple[int, str | None, bool]:
     return i, None, False
 
 
+_RUST_TOKEN_START_RE = re.compile(r'//|/\*|["\']|r[#"]')
+_CFG_TEST_OR_TOKEN_RE = re.compile(r'//|/\*|["\']|r[#"]|#\[cfg\(test\)\]')
+_CFG_ITEM_SCAN_RE = re.compile(r'//|/\*|["\']|r[#"]|[;{}]')
+_NON_NEWLINE_RE = re.compile(r"[^\n]+")
+_DELIM_SCAN_RE_CACHE: dict[tuple[str, str], re.Pattern[str]] = {}
+
+
+def _delim_scan_re(open_ch: str, close_ch: str) -> re.Pattern[str]:
+    key = (open_ch, close_ch)
+    pat = _DELIM_SCAN_RE_CACHE.get(key)
+    if pat is None:
+        pat = re.compile(
+            r'//|/\*|["\']|r[#"]|' + re.escape(open_ch) + "|" + re.escape(close_ch)
+        )
+        _DELIM_SCAN_RE_CACHE[key] = pat
+    return pat
+
+
 def extract_string_literals(src: str) -> list[tuple[int, str, bool]]:
     """Return [(start_line, content, is_raw)] for every Rust string literal in `src`."""
     out: list[tuple[int, str, bool]] = []
     i = 0
     n = len(src)
     line = 1
+    search = _RUST_TOKEN_START_RE.search
     while i < n:
-        end, lit, is_raw = _skip_rust_token(src, i)
-        if end > i:
+        m = search(src, i)
+        if m is None:
+            break
+        pos = m.start()
+        line += src.count("\n", i, pos)
+        end, lit, is_raw = _skip_rust_token(src, pos)
+        if end > pos:
             if lit is not None:
                 out.append((line, lit, is_raw))
-            line += src.count("\n", i, end)
+            line += src.count("\n", pos, end)
             i = end
         else:
-            if src[i] == "\n":
-                line += 1
-            i += 1
+            i = pos + 1
     return out
 
 
@@ -249,42 +271,60 @@ def strip_comments_and_strings(src: str) -> str:
     out: list[str] = []
     i = 0
     n = len(src)
+    search = _RUST_TOKEN_START_RE.search
     while i < n:
-        end, _, _ = _skip_rust_token(src, i)
-        if end > i:
-            segment = src[i:end]
-            out.append("".join("\n" if c == "\n" else " " for c in segment))
+        m = search(src, i)
+        if m is None:
+            out.append(src[i:])
+            break
+        pos = m.start()
+        if pos > i:
+            out.append(src[i:pos])
+        end, _, _ = _skip_rust_token(src, pos)
+        if end > pos:
+            out.append(_NON_NEWLINE_RE.sub(lambda mm: " " * len(mm.group(0)), src[pos:end]))
             i = end
         else:
-            out.append(src[i])
-            i += 1
+            out.append(src[pos])
+            i = pos + 1
     return "".join(out)
 
 
 def strip_cfg_test_items(src: str) -> str:
     """Replace `#[cfg(test)]` items (modules/functions/consts) with blank lines, preserving line count."""
+    if "#[cfg(test)]" not in src:
+        return src
     out: list[str] = []
     i = 0
     n = len(src)
+    search = _CFG_TEST_OR_TOKEN_RE.search
+    scan_cfg = _CFG_ITEM_SCAN_RE.search
     while i < n:
-        end, _, _ = _skip_rust_token(src, i)
-        if end > i:
-            out.append(src[i:end])
-            i = end
-            continue
-        if src.startswith("#[cfg(test)]", i):
-            start = i
-            j = i + len("#[cfg(test)]")
+        m = search(src, i)
+        if m is None:
+            out.append(src[i:])
+            break
+        pos = m.start()
+        if pos > i:
+            out.append(src[i:pos])
+        if src.startswith("#[cfg(test)]", pos):
+            start = pos
+            j = pos + len("#[cfg(test)]")
             brace_depth = 0
             in_block = False
             while j < n:
-                tok_end, _, _ = _skip_rust_token(src, j)
-                if tok_end > j:
+                cm = scan_cfg(src, j)
+                if cm is None:
+                    j = n
+                    break
+                cpos = cm.start()
+                tok_end, _, _ = _skip_rust_token(src, cpos)
+                if tok_end > cpos:
                     j = tok_end
                     continue
-                ch = src[j]
+                ch = src[cpos]
                 if ch == ";" and not in_block:
-                    j += 1
+                    j = cpos + 1
                     break
                 if ch == "{":
                     brace_depth += 1
@@ -292,14 +332,19 @@ def strip_cfg_test_items(src: str) -> str:
                 elif ch == "}":
                     brace_depth -= 1
                     if in_block and brace_depth == 0:
-                        j += 1
+                        j = cpos + 1
                         break
-                j += 1
+                j = cpos + 1
             out.append("\n" * src.count("\n", start, j))
             i = j
         else:
-            out.append(src[i])
-            i += 1
+            end, _, _ = _skip_rust_token(src, pos)
+            if end > pos:
+                out.append(src[pos:end])
+                i = end
+            else:
+                out.append(src[pos])
+                i = pos + 1
     return "".join(out)
 
 
@@ -308,18 +353,24 @@ def _find_matching_delimiter(src: str, open_idx: int, open_ch: str, close_ch: st
     n = len(src)
     depth = 0
     i = open_idx
+    search = _delim_scan_re(open_ch, close_ch).search
     while i < n:
-        end, _, _ = _skip_rust_token(src, i)
-        if end > i:
+        m = search(src, i)
+        if m is None:
+            return n
+        pos = m.start()
+        end, _, _ = _skip_rust_token(src, pos)
+        if end > pos:
             i = end
             continue
-        if src[i] == open_ch:
+        ch = src[pos]
+        if ch == open_ch:
             depth += 1
-        elif src[i] == close_ch:
+        elif ch == close_ch:
             depth -= 1
             if depth == 0:
-                return i
-        i += 1
+                return pos
+        i = pos + 1
     return n
 
 
@@ -339,18 +390,14 @@ def _unescape_normal_rust_string(raw: str) -> str:
     return text
 
 
-def _extract_css_blocks_from_rust(
-    src: str,
+def _extract_css_blocks_from_prod(
+    prod: str,
     const_map: dict[str, str],
     *,
-    skip_fns: set[str] | None = None,
+    skip_fns: set[str] | frozenset[str] | None = None,
 ) -> list[tuple[str, int, str, int, int]]:
-    """Extract CSS string blocks from `const CSS` and `fn *_css(...)` in production Rust code.
-
-    Returns list of (block_name, start_line, expanded_css_text, span_start, span_end).
-    """
+    """Extract CSS string blocks from `const CSS` and `fn *_css(...)` in pre-stripped Rust code."""
     skip = skip_fns or set()
-    prod = strip_cfg_test_items(src)
     blocks: list[tuple[str, int, str, int, int]] = []
 
     # 1. `const CSS: &str = ...;`
@@ -398,6 +445,93 @@ def _extract_css_blocks_from_rust(
     return blocks
 
 
+def _extract_css_blocks_from_rust(
+    src: str,
+    const_map: dict[str, str],
+    *,
+    skip_fns: set[str] | frozenset[str] | None = None,
+) -> list[tuple[str, int, str, int, int]]:
+    """Extract CSS string blocks from `const CSS` and `fn *_css(...)` in production Rust code.
+
+    Returns list of (block_name, start_line, expanded_css_text, span_start, span_end).
+    """
+    return _extract_css_blocks_from_prod(strip_cfg_test_items(src), const_map, skip_fns=skip_fns)
+
+
+class _AuditCache:
+    """Per-run cache of parsed Rust sources and extracted CSS blocks under one repo root."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._rs_files: list[Path] | None = None
+        self._rel_paths: dict[Path, str] = {}
+        self._raw: dict[Path, str] = {}
+        self._prod: dict[Path, str] = {}
+        self._prod_code: dict[Path, str] = {}
+        self._theme_consts: dict[str, str] | None = None
+        self._css_blocks: dict[tuple[Path, frozenset[str]], list[tuple[str, int, str, int, int]]] = {}
+
+    def rs_files(self) -> list[Path]:
+        if self._rs_files is None:
+            self._rs_files = _iter_rs_files(self.root / "app" / "src")
+        return self._rs_files
+
+    def rel(self, path: Path) -> str:
+        rel = self._rel_paths.get(path)
+        if rel is None:
+            rel = _rel(self.root, path)
+            self._rel_paths[path] = rel
+        return rel
+
+    def raw(self, path: Path) -> str:
+        text = self._raw.get(path)
+        if text is None:
+            text = path.read_text(encoding="utf-8")
+            self._raw[path] = text
+        return text
+
+    def prod(self, path: Path) -> str:
+        text = self._prod.get(path)
+        if text is None:
+            text = strip_cfg_test_items(self.raw(path))
+            self._prod[path] = text
+        return text
+
+    def prod_code(self, path: Path) -> str:
+        text = self._prod_code.get(path)
+        if text is None:
+            text = strip_comments_and_strings(self.prod(path))
+            self._prod_code[path] = text
+        return text
+
+    def theme_consts(self) -> dict[str, str]:
+        if self._theme_consts is None:
+            theme_rs = self.root / "app" / "src" / "theme.rs"
+            if not theme_rs.is_file():
+                self._theme_consts = {}
+            else:
+                self._theme_consts = {
+                    m.group(1): m.group(2)
+                    for m in PUB_CONST_STR_RE.finditer(self.prod(theme_rs))
+                    if m.group(2).startswith("bilinux-")
+                }
+        return self._theme_consts
+
+    def css_blocks(
+        self,
+        path: Path,
+        skip_fns: set[str] | frozenset[str] | None = None,
+    ) -> list[tuple[str, int, str, int, int]]:
+        key = (path, frozenset(skip_fns or ()))
+        blocks = self._css_blocks.get(key)
+        if blocks is None:
+            blocks = _extract_css_blocks_from_prod(
+                self.prod(path), self.theme_consts(), skip_fns=key[1]
+            )
+            self._css_blocks[key] = blocks
+        return blocks
+
+
 def _split_css_tokens(value: str) -> list[str]:
     """Split a CSS property value on whitespace outside parentheses."""
     tokens: list[str] = []
@@ -436,7 +570,8 @@ def _iter_rs_files(src_dir: Path) -> list[Path]:
 # ---------------------------------------------------------------------------
 
 
-def check_icons(root: Path, report: AuditReport) -> None:
+def check_icons(root: Path, report: AuditReport, cache: _AuditCache | None = None) -> None:
+    cache = cache or _AuditCache(root)
     src_dir = root / "app" / "src"
     icons_rs = src_dir / "icons.rs"
     icons_dir = root / "app" / "assets" / "icons"
@@ -447,7 +582,7 @@ def check_icons(root: Path, report: AuditReport) -> None:
         report.error(_rel(root, icons_rs), f"missing icons registry; see {ICONS_SPEC}")
         return
 
-    icons_prod = strip_cfg_test_items(icons_rs.read_text(encoding="utf-8"))
+    icons_prod = cache.prod(icons_rs)
 
     # Parse RESOURCE_PREFIX and pub const icon constants.
     prefix_match = re.search(r'pub const RESOURCE_PREFIX:\s*&str\s*=\s*"([^"]+)";', icons_prod)
@@ -575,32 +710,34 @@ def check_icons(root: Path, report: AuditReport) -> None:
     icon_qualified_re = re.compile(r"\bicons::([A-Z0-9_]+)\b")
     icon_use_group_re = re.compile(r"\buse\s+[^;]*\bicons::\{([^}]+)\}")
 
-    for rs_path in _iter_rs_files(src_dir):
+    for rs_path in cache.rs_files():
         if rs_path == icons_rs:
             continue
-        text = rs_path.read_text(encoding="utf-8")
-        rel_path = _rel(root, rs_path)
+        text = cache.raw(rs_path)
+        rel_path = cache.rel(rs_path)
 
         # Raw `-symbolic` check on whole file (matches icons.rs unit test).
-        for line_no, lit, _ in extract_string_literals(text):
-            if "-symbolic" in lit:
-                report.error(
-                    f"{rel_path}:{line_no}",
-                    f"raw `-symbolic` string literal `{lit}` outside icons.rs; use `crate::icons::*`",
-                )
+        if "-symbolic" in text:
+            for line_no, lit, _ in extract_string_literals(text):
+                if "-symbolic" in lit:
+                    report.error(
+                        f"{rel_path}:{line_no}",
+                        f"raw `-symbolic` string literal `{lit}` outside icons.rs; use `crate::icons::*`",
+                    )
 
         # Iconless `add_titled(` check (matches icons.rs unit test).
-        code = strip_comments_and_strings(text)
-        for m in re.finditer(r"(?:\.|::)\s*add_titled\s*(?:\(|::<)", code):
-            line_no = code.count("\n", 0, m.start()) + 1
-            report.error(
-                f"{rel_path}:{line_no}",
-                "iconless `add_titled(` call; use `add_titled_with_icon` with `crate::icons::*`",
-            )
+        if "add_titled" in text:
+            code = strip_comments_and_strings(text)
+            for m in re.finditer(r"(?:\.|::)\s*add_titled\s*(?:\(|::<)", code):
+                line_no = code.count("\n", 0, m.start()) + 1
+                report.error(
+                    f"{rel_path}:{line_no}",
+                    "iconless `add_titled(` call; use `add_titled_with_icon` with `crate::icons::*`",
+                )
 
         # Production usage of icon constants (must reference `icons::<CONST>` or import from `icons::`).
-        if rs_path.name != "tests.rs" and const_map:
-            prod_code = strip_comments_and_strings(strip_cfg_test_items(text))
+        if rs_path.name != "tests.rs" and const_map and "icons::" in text:
+            prod_code = cache.prod_code(rs_path)
             for m in icon_qualified_re.finditer(prod_code):
                 name = m.group(1)
                 if name in const_map:
@@ -623,16 +760,21 @@ def check_icons(root: Path, report: AuditReport) -> None:
 # ---------------------------------------------------------------------------
 
 
-def check_provider_priorities(root: Path, report: AuditReport) -> None:
-    src_dir = root / "app" / "src"
-    theme_rs = src_dir / "theme.rs"
+def check_provider_priorities(
+    root: Path, report: AuditReport, cache: _AuditCache | None = None
+) -> None:
+    cache = cache or _AuditCache(root)
+    theme_rs = root / "app" / "src" / "theme.rs"
 
-    for rs_path in _iter_rs_files(src_dir):
+    for rs_path in cache.rs_files():
         if rs_path.name == "tests.rs":
             continue
-        prod = strip_cfg_test_items(rs_path.read_text(encoding="utf-8"))
-        code = strip_comments_and_strings(prod)
-        rel_path = _rel(root, rs_path)
+        raw = cache.raw(rs_path)
+        if "STYLE_PROVIDER_PRIORITY" not in raw and "add_provider_for_display" not in raw:
+            continue
+        prod = cache.prod(rs_path)
+        code = cache.prod_code(rs_path)
+        rel_path = cache.rel(rs_path)
 
         # 1. `STYLE_PROVIDER_PRIORITY` only allowed on PALETTE/APP constants in theme.rs
         for m in re.finditer(r"\bSTYLE_PROVIDER_PRIORITY(?:_[A-Z0-9_]+)?\b", code):
@@ -668,14 +810,16 @@ def check_provider_priorities(root: Path, report: AuditReport) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _iter_css_source_files(root: Path, *, include_player: bool) -> list[tuple[Path, str, set[str]]]:
+def _iter_css_source_files(
+    root: Path, *, include_player: bool, cache: _AuditCache | None = None
+) -> list[tuple[Path, str, set[str]]]:
     """Return `(path, rel_path, skip_fns)` for every production Rust file in `app/src/`."""
-    src_dir = root / "app" / "src"
+    cache = cache or _AuditCache(root)
     out: list[tuple[Path, str, set[str]]] = []
-    for path in _iter_rs_files(src_dir):
+    for path in cache.rs_files():
         if path.name == "tests.rs":
             continue
-        rel_path = _rel(root, path)
+        rel_path = cache.rel(path)
         if not include_player and rel_path == "app/src/pages/player.rs":
             continue
         skip_fns = {"design_palette_css"} if rel_path == "app/src/theme.rs" else set()
@@ -683,16 +827,16 @@ def _iter_css_source_files(root: Path, *, include_player: bool) -> list[tuple[Pa
     return out
 
 
-def check_hardcoded_colors(root: Path, report: AuditReport) -> None:
-    theme_rs = root / "app" / "src" / "theme.rs"
-    const_map = _load_theme_class_consts(theme_rs)
+def check_hardcoded_colors(
+    root: Path, report: AuditReport, cache: _AuditCache | None = None
+) -> None:
+    cache = cache or _AuditCache(root)
 
-    for path, rel_path, skip_fns in _iter_css_source_files(root, include_player=False):
-        text = path.read_text(encoding="utf-8")
+    for path, rel_path, skip_fns in _iter_css_source_files(
+        root, include_player=False, cache=cache
+    ):
         allowed_lines = DOCUMENTED_COLOR_EXCEPTIONS.get(rel_path, set())
-        for block_name, start_line, css_text, _, _ in _extract_css_blocks_from_rust(
-            text, const_map, skip_fns=skip_fns
-        ):
+        for block_name, start_line, css_text, _, _ in cache.css_blocks(path, skip_fns=skip_fns):
             clean = _strip_css_comments(css_text)
             for offset, line in enumerate(clean.splitlines()):
                 trimmed = line.strip()
@@ -711,15 +855,15 @@ def check_hardcoded_colors(root: Path, report: AuditReport) -> None:
 # ---------------------------------------------------------------------------
 
 
-def check_border_radius(root: Path, report: AuditReport) -> None:
-    theme_rs = root / "app" / "src" / "theme.rs"
-    const_map = _load_theme_class_consts(theme_rs)
+def check_border_radius(
+    root: Path, report: AuditReport, cache: _AuditCache | None = None
+) -> None:
+    cache = cache or _AuditCache(root)
 
-    for path, rel_path, skip_fns in _iter_css_source_files(root, include_player=True):
-        text = path.read_text(encoding="utf-8")
-        for block_name, start_line, css_text, _, _ in _extract_css_blocks_from_rust(
-            text, const_map, skip_fns=skip_fns
-        ):
+    for path, rel_path, skip_fns in _iter_css_source_files(
+        root, include_player=True, cache=cache
+    ):
+        for block_name, start_line, css_text, _, _ in cache.css_blocks(path, skip_fns=skip_fns):
             clean = _strip_css_comments(css_text)
             for m in BORDER_RADIUS_RE.finditer(clean):
                 val = m.group(1).strip()
@@ -748,20 +892,22 @@ def _load_theme_class_consts(theme_rs: Path) -> dict[str, str]:
     }
 
 
-def check_css_classes(root: Path, report: AuditReport) -> None:
+def check_css_classes(
+    root: Path, report: AuditReport, cache: _AuditCache | None = None
+) -> None:
+    cache = cache or _AuditCache(root)
     src_dir = root / "app" / "src"
     theme_rs = src_dir / "theme.rs"
-    const_map = _load_theme_class_consts(theme_rs)
+    const_map = cache.theme_consts()
 
     # 1. Collect all `.bilinux-*` classes defined in production CSS blocks across app/src/.
     defined: dict[str, str] = {}
     css_spans_by_file: dict[Path, list[tuple[int, int]]] = {}
-    for path, rel_path, skip_fns in _iter_css_source_files(root, include_player=True):
-        text = path.read_text(encoding="utf-8")
+    for path, rel_path, skip_fns in _iter_css_source_files(
+        root, include_player=True, cache=cache
+    ):
         spans: list[tuple[int, int]] = []
-        for _, _, css_text, span_start, span_end in _extract_css_blocks_from_rust(
-            text, const_map, skip_fns=skip_fns
-        ):
+        for _, _, css_text, span_start, span_end in cache.css_blocks(path, skip_fns=skip_fns):
             spans.append((span_start, span_end))
             clean = _strip_css_comments(css_text)
             for m in CSS_CLASS_DEF_RE.finditer(clean):
@@ -778,12 +924,11 @@ def check_css_classes(root: Path, report: AuditReport) -> None:
         else None
     )
 
-    for rs_path in _iter_rs_files(src_dir):
+    for rs_path in cache.rs_files():
         if rs_path.name == "tests.rs" or rs_path == src_dir / "icons.rs":
             continue
-        raw_text = rs_path.read_text(encoding="utf-8")
-        prod = strip_cfg_test_items(raw_text)
-        rel_path = _rel(root, rs_path)
+        prod = cache.prod(rs_path)
+        rel_path = cache.rel(rs_path)
 
         # Mask out CSS blocks (and const defs in theme.rs) so definitions do not self-count as usages.
         masked = prod
@@ -801,19 +946,20 @@ def check_css_classes(root: Path, report: AuditReport) -> None:
             masked = "".join(chars)
 
         # Direct string literals and dynamic format prefixes.
-        for _, lit, _ in extract_string_literals(masked):
-            for m in re.finditer(r"\b(bilinux-[a-z0-9-]+)\b", lit):
-                cls = m.group(1)
-                if not cls.endswith("-symbolic"):
-                    used_anywhere.add(cls)
-            for m in re.finditer(r"\b(bilinux-[a-z0-9-]+)\{", lit):
-                prefix = m.group(1)
-                for d in defined:
-                    if d.startswith(prefix):
-                        used_anywhere.add(d)
+        if "bilinux-" in masked:
+            for _, lit, _ in extract_string_literals(masked):
+                for m in re.finditer(r"\b(bilinux-[a-z0-9-]+)\b", lit):
+                    cls = m.group(1)
+                    if not cls.endswith("-symbolic"):
+                        used_anywhere.add(cls)
+                for m in re.finditer(r"\b(bilinux-[a-z0-9-]+)\{", lit):
+                    prefix = m.group(1)
+                    for d in defined:
+                        if d.startswith(prefix):
+                            used_anywhere.add(d)
 
         # Constant identifier references in code.
-        code = strip_comments_and_strings(masked)
+        code = cache.prod_code(rs_path) if not spans else strip_comments_and_strings(masked)
         if const_ident_re is not None:
             for m in const_ident_re.finditer(code):
                 used_anywhere.add(const_map[m.group(1)])
@@ -859,7 +1005,7 @@ def check_css_classes(root: Path, report: AuditReport) -> None:
 
     # 3. Every top-level `*_css()` function in theme.rs must be documented in `docs/ui/`.
     if theme_rs.is_file():
-        theme_prod = strip_cfg_test_items(theme_rs.read_text(encoding="utf-8"))
+        theme_prod = cache.prod(theme_rs)
         spec_ui_dir = root / "docs" / "ui"
         if not spec_ui_dir.is_dir():
             report.error("docs/ui", "missing UI spec directory for `*_css()` registration check")
@@ -882,17 +1028,21 @@ def check_css_classes(root: Path, report: AuditReport) -> None:
 # ---------------------------------------------------------------------------
 
 
-def check_status_pages(root: Path, report: AuditReport) -> None:
-    src_dir = root / "app" / "src"
+def check_status_pages(
+    root: Path, report: AuditReport, cache: _AuditCache | None = None
+) -> None:
+    cache = cache or _AuditCache(root)
 
-    for rs_path in _iter_rs_files(src_dir):
+    for rs_path in cache.rs_files():
         if rs_path.name == "tests.rs":
             continue
-        prod = strip_cfg_test_items(rs_path.read_text(encoding="utf-8"))
-        code = strip_comments_and_strings(prod)
+        if "StatusPage" not in cache.raw(rs_path):
+            continue
+        prod = cache.prod(rs_path)
+        code = cache.prod_code(rs_path)
         raw_lines = prod.splitlines()
         code_lines = code.splitlines()
-        rel_path = _rel(root, rs_path)
+        rel_path = cache.rel(rs_path)
 
         matches = list(STATUS_PAGE_RE.finditer(code))
         for idx, m in enumerate(matches):
@@ -934,16 +1084,19 @@ def check_status_pages(root: Path, report: AuditReport) -> None:
 # ---------------------------------------------------------------------------
 
 
-def check_menu_buttons(root: Path, report: AuditReport) -> None:
-    src_dir = root / "app" / "src"
-    theme_rs = src_dir / "theme.rs"
+def check_menu_buttons(
+    root: Path, report: AuditReport, cache: _AuditCache | None = None
+) -> None:
+    cache = cache or _AuditCache(root)
+    theme_rs = root / "app" / "src" / "theme.rs"
 
-    for rs_path in _iter_rs_files(src_dir):
+    for rs_path in cache.rs_files():
         if rs_path.name == "tests.rs" or rs_path == theme_rs:
             continue
-        prod = strip_cfg_test_items(rs_path.read_text(encoding="utf-8"))
-        code = strip_comments_and_strings(prod)
-        rel_path = _rel(root, rs_path)
+        if "menu_model" not in cache.raw(rs_path):
+            continue
+        code = cache.prod_code(rs_path)
+        rel_path = cache.rel(rs_path)
 
         for m in MENU_MODEL_CALL_RE.finditer(code):
             open_paren = m.end() - 1
@@ -969,16 +1122,21 @@ def check_menu_buttons(root: Path, report: AuditReport) -> None:
 # ---------------------------------------------------------------------------
 
 
-def check_interact_base_class(root: Path, report: AuditReport) -> None:
-    src_dir = root / "app" / "src"
-    theme_rs = src_dir / "theme.rs"
+def check_interact_base_class(
+    root: Path, report: AuditReport, cache: _AuditCache | None = None
+) -> None:
+    cache = cache or _AuditCache(root)
+    theme_rs = root / "app" / "src" / "theme.rs"
 
-    for rs_path in _iter_rs_files(src_dir):
+    for rs_path in cache.rs_files():
         if rs_path.name == "tests.rs" or rs_path == theme_rs:
             continue
-        prod = strip_cfg_test_items(rs_path.read_text(encoding="utf-8"))
-        code = strip_comments_and_strings(prod)
-        rel_path = _rel(root, rs_path)
+        raw = cache.raw(rs_path)
+        if "INTERACT_DONE" not in raw and "bilinux-interact-done" not in raw:
+            continue
+        prod = cache.prod(rs_path)
+        code = cache.prod_code(rs_path)
+        rel_path = cache.rel(rs_path)
 
         done_match = re.search(r"\bINTERACT_DONE\b", code)
         done_lit_line = next(
@@ -1008,7 +1166,10 @@ def check_interact_base_class(root: Path, report: AuditReport) -> None:
 # ---------------------------------------------------------------------------
 
 
-def check_pc_desktop_design(root: Path, report: AuditReport) -> None:
+def check_pc_desktop_design(
+    root: Path, report: AuditReport, cache: _AuditCache | None = None
+) -> None:
+    cache = cache or _AuditCache(root)
     spec_path = root / PC_DESKTOP_SPEC
     if not spec_path.is_file():
         report.error(PC_DESKTOP_SPEC, "missing PC desktop design principles spec")
@@ -1061,7 +1222,7 @@ def check_pc_desktop_design(root: Path, report: AuditReport) -> None:
         target = root / rel_path
         if not target.is_file():
             continue
-        code = strip_comments_and_strings(strip_cfg_test_items(target.read_text(encoding="utf-8")))
+        code = cache.prod_code(target)
         m = pattern.search(code)
         if m is not None:
             line_no = code.count("\n", 0, m.start()) + 1
@@ -1073,7 +1234,7 @@ def check_pc_desktop_design(root: Path, report: AuditReport) -> None:
         target = root / rel_path
         if not target.is_file():
             continue
-        code = strip_comments_and_strings(strip_cfg_test_items(target.read_text(encoding="utf-8")))
+        code = cache.prod_code(target)
         m = paused_label_re.search(code)
         if m is not None:
             line_no = code.count("\n", 0, m.start()) + 1
@@ -1084,11 +1245,9 @@ def check_pc_desktop_design(root: Path, report: AuditReport) -> None:
 
     player_rs = root / "app" / "src" / "pages" / "player.rs"
     if player_rs.is_file():
-        theme_consts = _load_theme_class_consts(root / "app" / "src" / "theme.rs")
         val_sel_re = re.compile(r"\.bilinux-osd-val\s*>\s*button\s*$")
         osd_fill_re = re.compile(r"\bbackground(?:-color)?\s*:\s*var\(--osd-fill\)")
-        player_text = player_rs.read_text(encoding="utf-8")
-        for _, start_line, css_text, _, _ in _extract_css_blocks_from_rust(player_text, theme_consts):
+        for _, start_line, css_text, _, _ in cache.css_blocks(player_rs):
             clean = _strip_css_comments(css_text)
             for rule in re.finditer(r"([^{}]+)\{([^{}]*)\}", clean):
                 selectors = rule.group(1)
@@ -1104,9 +1263,7 @@ def check_pc_desktop_design(root: Path, report: AuditReport) -> None:
     # D4 anti-regression guards (each skipped if absent in minimal fixtures).
     dyn_action_row_rs = root / "app" / "src" / "widgets" / "dyn_action_row.rs"
     if dyn_action_row_rs.is_file():
-        code = strip_comments_and_strings(
-            strip_cfg_test_items(dyn_action_row_rs.read_text(encoding="utf-8"))
-        )
+        code = cache.prod_code(dyn_action_row_rs)
         m_cell = re.search(r"\bfn\s+claiming_cell\s*\(", code)
         if m_cell is not None:
             brace = code.find("{", m_cell.end())
@@ -1133,9 +1290,7 @@ def check_pc_desktop_design(root: Path, report: AuditReport) -> None:
 
     theme_rs = root / "app" / "src" / "theme.rs"
     if theme_rs.is_file():
-        code = strip_comments_and_strings(
-            strip_cfg_test_items(theme_rs.read_text(encoding="utf-8"))
-        )
+        code = cache.prod_code(theme_rs)
         for const_name in ("CARD_SHADOWS_DARK", "CARD_SHADOWS_LIGHT"):
             m_const = re.search(
                 rf"\bpub\s+const\s+{const_name}\s*:\s*CardShadows\s*=\s*CardShadows\s*\{{",
@@ -1171,11 +1326,9 @@ def check_pc_desktop_design(root: Path, report: AuditReport) -> None:
 
     home_rs = root / "app" / "src" / "pages" / "home.rs"
     if home_rs.is_file():
-        theme_consts = _load_theme_class_consts(root / "app" / "src" / "theme.rs")
         feed_card_sel_re = re.compile(r"^\.bilinux-feed-card\s*$")
         padding_re = re.compile(r"\bpadding(?:-(?:top|bottom|left|right))?\s*:")
-        home_text = home_rs.read_text(encoding="utf-8")
-        for _, start_line, css_text, _, _ in _extract_css_blocks_from_rust(home_text, theme_consts):
+        for _, start_line, css_text, _, _ in cache.css_blocks(home_rs):
             clean = _strip_css_comments(css_text)
             for rule in re.finditer(r"([^{}]+)\{([^{}]*)\}", clean):
                 selectors = rule.group(1)
@@ -1191,9 +1344,7 @@ def check_pc_desktop_design(root: Path, report: AuditReport) -> None:
     # Dynamics card shadowless flat guard & UP strip borderless guard.
     dyn_card_rs = root / "app" / "src" / "widgets" / "dyn_card.rs"
     if dyn_card_rs.is_file():
-        code = strip_comments_and_strings(
-            strip_cfg_test_items(dyn_card_rs.read_text(encoding="utf-8"))
-        )
+        code = cache.prod_code(dyn_card_rs)
         m_shadow = re.search(r"\bsnapshot_card\s*\(", code)
         if m_shadow is not None:
             line_no = code.count("\n", 0, m_shadow.start()) + 1
@@ -1203,12 +1354,10 @@ def check_pc_desktop_design(root: Path, report: AuditReport) -> None:
             )
 
     if theme_rs.is_file():
-        theme_consts = _load_theme_class_consts(theme_rs)
         up_strip_sel_re = re.compile(r"^\.bilinux-up-strip\s*$")
         border_bottom_re = re.compile(r"\bborder-bottom\s*:")
-        theme_text = theme_rs.read_text(encoding="utf-8")
-        for _, start_line, css_text, _, _ in _extract_css_blocks_from_rust(
-            theme_text, theme_consts, skip_fns={"design_palette_css"}
+        for _, start_line, css_text, _, _ in cache.css_blocks(
+            theme_rs, skip_fns={"design_palette_css"}
         ):
             clean = _strip_css_comments(css_text)
             for rule in re.finditer(r"([^{}]+)\{([^{}]*)\}", clean):
@@ -1224,13 +1373,16 @@ def check_pc_desktop_design(root: Path, report: AuditReport) -> None:
 
 
 # Shared action menus: native context-menu metrics and full-width hit targets.
-def check_popup_menus(root: Path, report: AuditReport) -> None:
+def check_popup_menus(
+    root: Path, report: AuditReport, cache: _AuditCache | None = None
+) -> None:
+    cache = cache or _AuditCache(root)
     helper_path = root / "app/src/widgets/popup_menu.rs"
     if not helper_path.is_file():
         return  # Minimal fixture or an older tree without the shared primitive.
 
-    helper_text = helper_path.read_text(encoding="utf-8")
-    code = strip_comments_and_strings(strip_cfg_test_items(helper_text))
+    helper_text = cache.raw(helper_path)
+    code = cache.prod_code(helper_path)
 
     def function_body(name: str) -> str:
         match = re.search(r"\bpub\s+fn\s+" + name + r"\b[^{}]*\{", code)
@@ -1260,10 +1412,8 @@ def check_popup_menus(root: Path, report: AuditReport) -> None:
     if not theme_path.is_file():
         report.error("app/src/theme.rs", "missing shared menu CSS")
         return
-    theme_text = theme_path.read_text(encoding="utf-8")
-    consts = _load_theme_class_consts(theme_path)
     rules: list[tuple[set[str], dict[str, str]]] = []
-    for _, _, css, _, _ in _extract_css_blocks_from_rust(theme_text, consts):
+    for _, _, css, _, _ in cache.css_blocks(theme_path):
         for rule in re.finditer(r"([^{}]+)\{([^{}]*)\}", _strip_css_comments(css)):
             selectors = {" ".join(sel.split()) for sel in rule.group(1).split(",")}
             props = {key.strip(): " ".join(value.split()) for key, value in re.findall(r"([a-z-]+)\s*:\s*([^;]+);", rule.group(2))}
@@ -1298,7 +1448,7 @@ def check_popup_menus(root: Path, report: AuditReport) -> None:
 
     account_path = root / "app/src/pages/account.rs"
     if account_path.is_file():
-        account_code = strip_comments_and_strings(strip_cfg_test_items(account_path.read_text(encoding="utf-8")))
+        account_code = cache.prod_code(account_path)
         if re.search(r"\blet\s+add_btn\s*=\s*(?:crate::widgets::)?popup_menu::icon_button\s*\(", account_code) is None:
             report.error(_rel(root, account_path), "account add action must use the full-width shared `popup_menu::icon_button`")
         if re.search(r"\badd_btn\.add_css_class\(theme::MENU_AVATAR_ACTION_ROW\)", account_code) is None:
@@ -1314,16 +1464,17 @@ def check_popup_menus(root: Path, report: AuditReport) -> None:
 
 def audit(root: Path) -> AuditReport:
     report = AuditReport()
-    check_icons(root, report)
-    check_provider_priorities(root, report)
-    check_hardcoded_colors(root, report)
-    check_border_radius(root, report)
-    check_css_classes(root, report)
-    check_status_pages(root, report)
-    check_menu_buttons(root, report)
-    check_interact_base_class(root, report)
-    check_pc_desktop_design(root, report)
-    check_popup_menus(root, report)
+    cache = _AuditCache(root)
+    check_icons(root, report, cache)
+    check_provider_priorities(root, report, cache)
+    check_hardcoded_colors(root, report, cache)
+    check_border_radius(root, report, cache)
+    check_css_classes(root, report, cache)
+    check_status_pages(root, report, cache)
+    check_menu_buttons(root, report, cache)
+    check_interact_base_class(root, report, cache)
+    check_pc_desktop_design(root, report, cache)
+    check_popup_menus(root, report, cache)
     return report
 
 
