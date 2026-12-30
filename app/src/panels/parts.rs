@@ -60,6 +60,8 @@ pub struct PartsPanel {
     shown_season: Cell<Option<SeasonSub>>,
     /// Keeps the `Interactions` subscription alive (it holds a weak one).
     season_watch: RefCell<Option<Rc<Subscriber>>>,
+    /// Pending one-shot idle that scrolls to the current entry when mapped.
+    auto_locate_idle: RefCell<Option<glib::SourceId>>,
 }
 
 /// Row index of queue item `pos` (row 0 is the queue header).
@@ -336,6 +338,23 @@ impl PartsPanel {
             season_row: Cell::new(None),
             shown_season: Cell::new(None),
             season_watch: RefCell::new(None),
+            auto_locate_idle: RefCell::new(None),
+        });
+        this.widget.connect_map({
+            let weak = Rc::downgrade(&this);
+            move |_| {
+                if let Some(panel) = weak.upgrade() {
+                    panel.schedule_auto_locate();
+                }
+            }
+        });
+        this.widget.connect_unmap({
+            let weak = Rc::downgrade(&this);
+            move |_| {
+                if let Some(panel) = weak.upgrade() {
+                    panel.cancel_auto_locate();
+                }
+            }
         });
         this.scroll.vadjustment().connect_value_changed({
             let weak = Rc::downgrade(&this);
@@ -370,6 +389,33 @@ impl PartsPanel {
         this.ctx.interactions.subscribe(&watch);
         *this.season_watch.borrow_mut() = Some(watch);
         this
+    }
+
+    fn schedule_auto_locate(self: &Rc<Self>) {
+        self.cancel_auto_locate();
+        let weak = Rc::downgrade(self);
+        let id = glib::idle_add_local_once(move || {
+            let Some(panel) = weak.upgrade() else {
+                return;
+            };
+            panel.auto_locate_idle.borrow_mut().take();
+            if !panel.widget.is_mapped() || !panel.list.is_mapped() {
+                return;
+            }
+            if let Some(target) = panel.current_target_row() {
+                panel
+                    .list
+                    .scroll_to(target, gtk4::ListScrollFlags::NONE, None);
+                panel.update_floating_locate();
+            }
+        });
+        *self.auto_locate_idle.borrow_mut() = Some(id);
+    }
+
+    fn cancel_auto_locate(&self) {
+        if let Some(id) = self.auto_locate_idle.borrow_mut().take() {
+            id.remove();
+        }
     }
 
     fn refresh_target_cache(&self) {
@@ -928,7 +974,9 @@ impl Panel for PartsPanel {
         self.refresh_queue_pos();
     }
 
-    fn teardown(&self) {}
+    fn teardown(&self) {
+        self.cancel_auto_locate();
+    }
 }
 
 #[cfg(test)]
@@ -1483,6 +1531,82 @@ mod tests {
             ctx.current_cid.set(9999);
             panel.scroll.vadjustment().set_value(1000.0);
             assert!(!panel.floating_locate.is_visible());
+            window.destroy();
+        });
+    }
+
+    #[test]
+    #[ignore = "needs a display; run under Xvfb + GDK_BACKEND=x11 --test-threads=1"]
+    fn parts_auto_locate_on_open_widget_checks() {
+        gtk4::test_synced(|| {
+            gtk4::init().expect("display");
+            let _ = libadwaita::init();
+            let mut info = season_info();
+            let page = info.pages[0].clone();
+            info.pages = (0..100)
+                .map(|i| bili_api::VideoPage {
+                    cid: 9 + i,
+                    page: (i + 1) as u32,
+                    part: format!("分P {i}"),
+                    ..page.clone()
+                })
+                .collect();
+            let ctx = test_ctx(info, None);
+            ctx.current_cid.set(79); // P71 (row 71)
+            let panel = PartsPanel::new(Rc::clone(&ctx));
+            let stack = libadwaita::ViewStack::new();
+            let other = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+            stack.add_titled_with_icon(&other, Some("intro"), "简介", crate::icons::INFO);
+            stack.add_titled_with_icon(
+                &panel.widget(),
+                Some("parts"),
+                "分P",
+                crate::icons::PLAYLIST,
+            );
+            stack.set_visible_child(&other);
+            let window = gtk4::Window::builder()
+                .default_width(400)
+                .default_height(400)
+                .child(&stack)
+                .build();
+            window.present();
+            pump(|| other.is_mapped());
+            assert!(!panel.widget().is_mapped());
+
+            // First time opening the Parts tab: auto-scrolls to P71.
+            stack.set_visible_child(&panel.widget());
+            pump(|| {
+                panel.scroll.vadjustment().value() > 500.0
+                    && bound_rows(&panel.widget())
+                        .iter()
+                        .any(|(t, cur, _, _)| t == "P71 分P 70" && *cur)
+            });
+            assert!(panel.scroll.vadjustment().value() > 500.0);
+            assert!(
+                bound_rows(&panel.widget())
+                    .iter()
+                    .any(|(t, cur, _, _)| t == "P71 分P 70" && *cur)
+            );
+
+            // User manually scrolls away, switches tabs, then reopens Parts:
+            // auto-scrolls back to the current video.
+            panel.scroll.vadjustment().set_value(0.0);
+            pump(|| panel.scroll.vadjustment().value() < 10.0);
+            stack.set_visible_child(&other);
+            pump(|| !panel.widget().is_mapped());
+            stack.set_visible_child(&panel.widget());
+            pump(|| {
+                panel.scroll.vadjustment().value() > 500.0
+                    && bound_rows(&panel.widget())
+                        .iter()
+                        .any(|(t, cur, _, _)| t == "P71 分P 70" && *cur)
+            });
+            assert!(panel.scroll.vadjustment().value() > 500.0);
+
+            // Switching away immediately cancels any pending auto-locate idle.
+            stack.set_visible_child(&other);
+            assert!(panel.auto_locate_idle.borrow().is_none());
+            panel.teardown();
             window.destroy();
         });
     }
