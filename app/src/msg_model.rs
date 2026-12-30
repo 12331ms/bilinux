@@ -30,6 +30,17 @@ pub enum MsgTab {
 }
 
 impl MsgTab {
+    /// Shared by the page stack and the notification action target.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Reply => "reply",
+            Self::At => "at",
+            Self::Like => "like",
+            Self::SysMsg => "sys_msg",
+            Self::Whisper => "whisper",
+        }
+    }
+
     pub const ALL: [MsgTab; 5] = [
         MsgTab::Reply,
         MsgTab::At,

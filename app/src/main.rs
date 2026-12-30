@@ -655,13 +655,20 @@ fn run() -> Result<glib::ExitCode> {
 fn run_home(hwdec: String, video_path: VideoPath) -> Result<glib::ExitCode> {
     init_tracing();
     let qr_ttl = qr_ttl_from_env();
-    let app = adw::Application::builder()
-        .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::NON_UNIQUE)
-        .build();
+    // Own the application bus name so desktop notification actions reach
+    // the running Home session, even when only its player remains open.
+    let app = adw::Application::builder().application_id(APP_ID).build();
+    let coordinator =
+        std::cell::RefCell::new(std::rc::Weak::<app_coordinator::AppCoordinator>::new());
     app.connect_activate(move |app| {
+        if let Some(existing) = coordinator.borrow().upgrade() {
+            existing.focus_main_window();
+            return;
+        }
         gtk4::Window::set_default_icon_name(APP_ID);
-        let _ = app_window::AppWindow::present(app, qr_ttl, hwdec.clone(), video_path);
+        if let Some(main) = app_window::AppWindow::present(app, qr_ttl, hwdec.clone(), video_path) {
+            coordinator.replace(main.coordinator());
+        }
     });
     let code = app.run_with_args(&["bilinux"]);
     drop(app);

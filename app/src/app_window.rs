@@ -26,6 +26,7 @@ use crate::appearance::AppearanceState;
 use crate::layout_config::{NavId, NavLayout};
 use crate::link_open::{LinkFn, LinkHooks, LinkRouter, RichLink};
 use crate::msg_alert::MsgBadge;
+use crate::msg_model::MsgTab;
 use crate::pages::account::{self, LoginState};
 use crate::pages::article::{self as article_page, ArticleHooks, ArticlePage};
 use crate::pages::article_list::{ArticleListHooks, ArticleListPage};
@@ -82,7 +83,7 @@ pub struct AppWindow {
     rail: Rail,
     /// Rail 动态 unread badge (no timer; see `dyn_alert`).
     dyn_badge: Rc<crate::dyn_alert::DynBadge>,
-    /// Rail 消息 unread badge and per-tab counts (no timer; see `msg_alert`).
+    /// Shared message counts and desktop notifications (see `msg_alert`).
     msg_badge: Rc<MsgBadge>,
     visible_dest: Cell<NavId>,
     toasts: adw::ToastOverlay,
@@ -211,12 +212,7 @@ impl AppWindow {
             &rail,
             AppearanceState::get().dyn_rail_badge(),
         );
-        let msg_badge = MsgBadge::new(
-            client,
-            &rail,
-            AppearanceState::get().msg_rail_badge(),
-            visible.contains(&NavId::Messages),
-        );
+        let msg_badge = Rc::clone(coordinator.msg_badge());
         let shell = gtk4::Box::new(position.shell_orientation(), 0);
         page_chrome::apply_shell_side(&shell, position);
         if position.rail_first() {
@@ -360,6 +356,8 @@ impl AppWindow {
                 }));
         }
 
+        this.msg_badge
+            .attach_window(&this, &this.rail, visible.contains(&NavId::Messages));
         // Apply the coordinator's current login state before showing the first
         // destination (essential when recreating a closed browsing window).
         let login = this.coordinator.login_state();
@@ -374,8 +372,7 @@ impl AppWindow {
 
         {
             // Window focus: the badge's throttled re-check and the dynamics
-            // page's in-page check both follow it (no timers of their own
-            // while the window is inactive).
+            // page's in-page check both follow it.
             let weak = Rc::downgrade(&this);
             window.connect_notify_local(Some("is-active"), move |w, _| {
                 let Some(this) = weak.upgrade() else {
@@ -395,14 +392,6 @@ impl AppWindow {
             AppearanceState::get().connect_dyn_rail_badge_while(&window, move |_, on| {
                 if let Some(this) = weak.upgrade() {
                     this.dyn_badge.set_enabled(on);
-                }
-            });
-        }
-        {
-            let weak = Rc::downgrade(&this);
-            AppearanceState::get().connect_msg_rail_badge_while(&window, move |_, on| {
-                if let Some(this) = weak.upgrade() {
-                    this.msg_badge.set_enabled(on);
                 }
             });
         }
@@ -517,6 +506,10 @@ impl AppWindow {
         this
     }
 
+    pub(crate) fn coordinator(&self) -> std::rc::Weak<AppCoordinator> {
+        Rc::downgrade(&self.coordinator)
+    }
+
     pub(crate) fn present_window(&self) {
         if let Some(window) = self.window.upgrade() {
             window.present();
@@ -531,6 +524,7 @@ impl AppWindow {
     }
 
     fn teardown_on_destroy(&self) {
+        self.msg_badge.detach_window();
         if let Some(id) = self.paint_report.borrow_mut().take() {
             id.remove();
         }
@@ -1167,6 +1161,34 @@ impl AppWindow {
         }
     }
 
+    pub(crate) fn focused_message_tab(&self) -> Option<MsgTab> {
+        if self.external_active.get()
+            || self.visible_dest.get() != NavId::Messages
+            || !self.window.upgrade()?.is_active()
+        {
+            return None;
+        }
+        self.messages.borrow().as_ref()?.visible_tab()
+    }
+
+    pub(crate) fn open_messages(self: &Rc<Self>, tab: MsgTab) {
+        let nav = self.nav_for(NavId::Messages);
+        let messages = self.messages.borrow().clone().expect("mounted messages");
+        messages.select_tab(tab);
+        let _ = nav.pop_to_page(messages.nav_page());
+        self.show_dest(NavId::Messages);
+        if !self
+            .coordinator
+            .layout()
+            .current()
+            .nav
+            .visible_ids()
+            .contains(&NavId::Messages)
+        {
+            self.rail.clear_selection();
+        }
+    }
+
     fn show_dest(self: &Rc<Self>, dest: NavId) {
         let _ = self.nav_for(dest);
         // Leaving a destination closes any space page's picture viewer
@@ -1262,7 +1284,6 @@ impl AppWindow {
         self.rail.set_login(state, self.coordinator.cover_cache());
         // Guest mode reports `LoggedOut` too.
         self.dyn_badge.set_logged_in(logged_in);
-        self.msg_badge.set_logged_in(logged_in);
         let messages = self.messages.borrow().clone();
         if let Some(messages) = messages {
             messages.set_logged_in(logged_in);
@@ -2580,6 +2601,19 @@ mod tests {
             weak_main.upgrade().is_none(),
             "AppWindow must drop cleanly after using the external stack"
         );
+        // A notification can recreate the browsing window while the
+        // coordinator is still alive, then switch tabs in that same window.
+        for tab in [MsgTab::Like, MsgTab::At] {
+            app.activate_action("open-messages", Some(&tab.key().to_variant()));
+            let reopened = coord.ensure_main_window();
+            assert_eq!(reopened.visible_dest.get(), NavId::Messages);
+            assert_eq!(
+                reopened.messages.borrow().as_ref().unwrap().visible_tab(),
+                Some(tab)
+            );
+        }
+        coord.ensure_main_window().close_for_test();
+        pump();
         drop(coord);
         pump();
         assert!(

@@ -177,6 +177,9 @@ pub struct AppearanceSettings {
     /// Rail "消息" item shows the unread message count.
     #[serde(default = "default_true", deserialize_with = "lenient_bool_on")]
     pub msg_rail_badge: bool,
+    /// Send desktop notifications for newly arrived messages.
+    #[serde(default = "default_true", deserialize_with = "lenient_bool_on")]
+    pub msg_desktop_notify: bool,
     /// Standalone player window vertical tab bar collapsed to the 64 px strip.
     #[serde(default, deserialize_with = "lenient_bool_off")]
     pub player_tabs_collapsed: bool,
@@ -266,6 +269,7 @@ impl Default for AppearanceSettings {
             dyn_page_hint: true,
             dyn_live_sidebar: true,
             msg_rail_badge: true,
+            msg_desktop_notify: true,
             player_tabs_collapsed: false,
             search_auto_focus: true,
             fav_view_mode: FavViewMode::default(),
@@ -453,6 +457,13 @@ pub fn save_msg_rail_badge(path: &Path, on: bool) -> std::io::Result<()> {
     save(path, &settings)
 }
 
+/// Read-modify-write of only `msg_desktop_notify`.
+pub fn save_msg_desktop_notify(path: &Path, on: bool) -> std::io::Result<()> {
+    let mut settings = load(path);
+    settings.msg_desktop_notify = on;
+    save(path, &settings)
+}
+
 /// Read-modify-write of only `player_tabs_collapsed`.
 pub fn save_player_tabs_collapsed(path: &Path, collapsed: bool) -> std::io::Result<()> {
     let mut settings = load(path);
@@ -505,6 +516,7 @@ mod state {
         pub(super) dyn_page_hint: Cell<bool>,
         pub(super) dyn_live_sidebar: Cell<bool>,
         pub(super) msg_rail_badge: Cell<bool>,
+        pub(super) msg_desktop_notify: Cell<bool>,
         pub(super) search_auto_focus: Cell<bool>,
         pub(super) fav_view_mode: Cell<FavViewMode>,
         pub(super) experimental_features: Cell<bool>,
@@ -542,6 +554,10 @@ mod state {
                         .default_value(true)
                         .read_only()
                         .build(),
+                    glib::ParamSpecBoolean::builder("msg-desktop-notify")
+                        .default_value(true)
+                        .read_only()
+                        .build(),
                     glib::ParamSpecBoolean::builder("search-auto-focus")
                         .default_value(true)
                         .read_only()
@@ -571,6 +587,7 @@ mod state {
                 "dyn-page-hint" => self.dyn_page_hint.get().to_value(),
                 "dyn-live-sidebar" => self.dyn_live_sidebar.get().to_value(),
                 "msg-rail-badge" => self.msg_rail_badge.get().to_value(),
+                "msg-desktop-notify" => self.msg_desktop_notify.get().to_value(),
                 "search-auto-focus" => self.search_auto_focus.get().to_value(),
                 "fav-view-mode" => self.fav_view_mode.get().wire().to_value(),
                 "experimental-features" => self.experimental_features.get().to_value(),
@@ -604,6 +621,10 @@ impl AppearanceState {
             state.imp().dyn_page_hint.set(settings.dyn_page_hint);
             state.imp().dyn_live_sidebar.set(settings.dyn_live_sidebar);
             state.imp().msg_rail_badge.set(settings.msg_rail_badge);
+            state
+                .imp()
+                .msg_desktop_notify
+                .set(settings.msg_desktop_notify);
             state
                 .imp()
                 .search_auto_focus
@@ -649,6 +670,10 @@ impl AppearanceState {
 
     pub fn msg_rail_badge(&self) -> bool {
         self.imp().msg_rail_badge.get()
+    }
+
+    pub fn msg_desktop_notify(&self) -> bool {
+        self.imp().msg_desktop_notify.get()
     }
 
     pub fn search_auto_focus(&self) -> bool {
@@ -717,6 +742,28 @@ impl AppearanceState {
         self.connect_notify_local(Some("msg-rail-badge"), move |state, _| {
             if let Some(owner) = weak.upgrade() {
                 f(&owner, state.msg_rail_badge());
+            }
+        })
+    }
+
+    /// Store and notify `msg-desktop-notify`; an unchanged value does nothing.
+    pub fn set_msg_desktop_notify(&self, on: bool) {
+        if self.imp().msg_desktop_notify.replace(on) != on {
+            self.notify("msg-desktop-notify");
+        }
+    }
+
+    /// Call `f` with the new `msg-desktop-notify` on each change while `owner`
+    /// is alive (weak reference).
+    pub fn connect_msg_desktop_notify_while<W, F>(&self, owner: &W, f: F) -> glib::SignalHandlerId
+    where
+        W: IsA<glib::Object>,
+        F: Fn(&W, bool) + 'static,
+    {
+        let weak = owner.downgrade();
+        self.connect_notify_local(Some("msg-desktop-notify"), move |state, _| {
+            if let Some(owner) = weak.upgrade() {
+                f(&owner, state.msg_desktop_notify());
             }
         })
     }
@@ -1187,6 +1234,46 @@ mod tests {
         state.set_dyn_rail_badge(false);
         assert_eq!(*seen.borrow(), [false]);
         assert!(!state.property::<bool>("msg-rail-badge"));
+    }
+
+    #[test]
+    fn msg_desktop_notify_switch_defaults_on_and_saves_only_its_field() {
+        assert!(AppearanceSettings::default().msg_desktop_notify);
+        assert!(parse("{}").msg_desktop_notify);
+        assert!(parse(r#"{"msg_desktop_notify":"x"}"#).msg_desktop_notify);
+        assert!(!parse(r#"{"msg_desktop_notify":false}"#).msg_desktop_notify);
+        let (dir, path) = tmp_json();
+        save_msg_rail_badge(&path, false).unwrap();
+        save_msg_desktop_notify(&path, false).unwrap();
+        let loaded = load(&path);
+        assert!(!loaded.msg_desktop_notify && !loaded.msg_rail_badge);
+        assert!(loaded.dyn_page_hint, "other switch kept");
+        save_msg_desktop_notify(&path, true).unwrap();
+        let loaded = load(&path);
+        assert!(loaded.msg_desktop_notify && !loaded.msg_rail_badge);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn msg_desktop_notify_state_notifies_once_per_change() {
+        let state: AppearanceState = glib::Object::new();
+        let owner: AppearanceState = glib::Object::new();
+        let seen = std::rc::Rc::new(RefCell::new(Vec::new()));
+        {
+            let seen = std::rc::Rc::clone(&seen);
+            state.connect_msg_desktop_notify_while(&owner, move |_, on| seen.borrow_mut().push(on));
+        }
+        state.imp().msg_desktop_notify.set(true);
+        state.set_msg_desktop_notify(true);
+        state.set_msg_desktop_notify(false);
+        state.set_msg_desktop_notify(false);
+        state.set_msg_rail_badge(false);
+        assert_eq!(*seen.borrow(), [false]);
+        assert!(!state.property::<bool>("msg-desktop-notify"));
+        state.set_msg_desktop_notify(true);
+        drop(owner);
+        state.set_msg_desktop_notify(false);
+        assert_eq!(*seen.borrow(), [false, true]);
     }
 
     #[test]

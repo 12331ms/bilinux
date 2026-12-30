@@ -99,7 +99,7 @@ pub struct MessagesPage {
     current: Cell<MsgTab>,
     shown: Cell<bool>,
     logged_in: Cell<bool>,
-    pending_whisper_tab: Cell<bool>,
+    pending_tab: Cell<Option<MsgTab>>,
 }
 
 fn kind_index(kind: MsgKind) -> usize {
@@ -115,16 +115,6 @@ fn tab_of(kind: MsgKind) -> MsgTab {
         MsgKind::Reply => MsgTab::Reply,
         MsgKind::At => MsgTab::At,
         MsgKind::Like => MsgTab::Like,
-    }
-}
-
-fn stack_name(tab: MsgTab) -> &'static str {
-    match tab {
-        MsgTab::Reply => "reply",
-        MsgTab::At => "at",
-        MsgTab::Like => "like",
-        MsgTab::SysMsg => "sys_msg",
-        MsgTab::Whisper => "whisper",
     }
 }
 
@@ -192,10 +182,10 @@ impl MessagesPage {
         outer.set_transition_type(gtk4::StackTransitionType::None);
         let tabs = MsgKind::ALL.map(|kind| build_tab(kind, &cache, &handlers));
         for tab in &tabs {
-            outer.add_named(&tab.stack, Some(stack_name(tab_of(tab.kind))));
+            outer.add_named(&tab.stack, Some(tab_of(tab.kind).key()));
         }
         let sys_tab = build_sys_tab(&handlers);
-        outer.add_named(&sys_tab.stack, Some(stack_name(MsgTab::SysMsg)));
+        outer.add_named(&sys_tab.stack, Some(MsgTab::SysMsg.key()));
         let whisper = WhisperView::new(
             client.clone(),
             Rc::clone(&cache),
@@ -203,7 +193,7 @@ impl MessagesPage {
             Rc::clone(&badge),
             logged_in,
         );
-        outer.add_named(whisper.widget(), Some(stack_name(MsgTab::Whisper)));
+        outer.add_named(whisper.widget(), Some(MsgTab::Whisper.key()));
 
         let login_btn = gtk4::Button::builder()
             .label("登录")
@@ -245,7 +235,7 @@ impl MessagesPage {
             current: Cell::new(MsgTab::Reply),
             shown: Cell::new(false),
             logged_in: Cell::new(logged_in),
-            pending_whisper_tab: Cell::new(false),
+            pending_tab: Cell::new(None),
         });
         this.bind_widgets();
         this.sync_login_view();
@@ -494,6 +484,11 @@ impl MessagesPage {
         }
     }
 
+    pub fn visible_tab(&self) -> Option<MsgTab> {
+        let tab = self.current.get();
+        self.active(tab).then_some(tab)
+    }
+
     fn active(&self, tab: MsgTab) -> bool {
         self.logged_in.get()
             && self.shown.get()
@@ -613,11 +608,20 @@ impl MessagesPage {
             }
             return;
         }
-        let tab = if self.pending_whisper_tab.replace(false) {
-            MsgTab::Whisper
-        } else {
-            self.badge.unread().default_tab()
-        };
+        let tab = self
+            .pending_tab
+            .take()
+            .unwrap_or_else(|| self.badge.unread().default_tab());
+        self.select_tab(tab);
+        self.sync_spinners();
+    }
+
+    /// Select before showing the destination so its default tab isn't read first.
+    pub fn select_tab(self: &Rc<Self>, tab: MsgTab) {
+        if !self.shown.get() {
+            self.pending_tab.set(Some(tab));
+            return;
+        }
         let chip = &self.chips[tab.index()];
         if chip.is_active() {
             self.on_tab(tab);
@@ -625,7 +629,6 @@ impl MessagesPage {
             // `toggled` runs `on_tab`.
             chip.set_active(true);
         }
-        self.sync_spinners();
     }
 
     /// Switch to the Whisper tab and open (or create ephemeral) conversation
@@ -635,7 +638,7 @@ impl MessagesPage {
             return;
         }
         if !self.shown.get() {
-            self.pending_whisper_tab.set(true);
+            self.pending_tab.set(Some(MsgTab::Whisper));
         }
         let chip = &self.chips[MsgTab::Whisper.index()];
         if chip.is_active() {
@@ -651,7 +654,7 @@ impl MessagesPage {
     pub fn set_logged_in(self: &Rc<Self>, logged_in: bool) {
         self.stop_activity();
         self.logged_in.set(logged_in);
-        self.pending_whisper_tab.set(false);
+        self.pending_tab.set(None);
         for tab in &self.tabs {
             tab.unread_limit.set(0);
             tab.list_end.set_end(false, false);
@@ -682,8 +685,7 @@ impl MessagesPage {
         }
         self.refresh_btn.set_sensitive(logged_in);
         if logged_in {
-            self.outer
-                .set_visible_child_name(stack_name(self.current.get()));
+            self.outer.set_visible_child_name(self.current.get().key());
         } else {
             self.outer.set_visible_child_name("login");
         }
@@ -701,7 +703,7 @@ impl MessagesPage {
         if !self.logged_in.get() {
             return;
         }
-        self.outer.set_visible_child_name(stack_name(tab));
+        self.outer.set_visible_child_name(tab.key());
         if !self.active(tab) {
             return;
         }
@@ -1324,8 +1326,6 @@ fn build_sys_list(items: &gio::ListStore, handlers: &Rc<RefCell<Handlers>>) -> g
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout_config::RailSide;
-    use crate::widgets::rail::Rail;
     use bili_api::{
         ClientConfig, MsgCounts, MsgSubject, MsgUser, WhisperAccountInfo, WhisperBody, WhisperMsg,
         WhisperMsgPage, WhisperSession, WhisperSessionPage, parse_sys_msg_content,
@@ -1536,8 +1536,7 @@ mod tests {
             ack,
         );
         let client = server.logged_in_client();
-        let rail = Rail::new_preview(&[NavId::Messages], RailSide::Left);
-        let badge = MsgBadge::new(client.clone(), &rail, false, false);
+        let badge = MsgBadge::new(client.clone(), false);
         let toasts = adw::ToastOverlay::new();
         let page = MessagesPage::new(
             client.clone(),
@@ -1560,7 +1559,7 @@ mod tests {
             9001,
             run(client.whisper_messages(9001, bili_api::WhisperFetchCursor::Initial, 20)).unwrap(),
         );
-        page.pending_whisper_tab.set(true);
+        page.select_tab(MsgTab::Whisper);
         page.set_shown(true);
         window.present();
         let wait = |ready: &dyn Fn() -> bool| {
@@ -1580,7 +1579,7 @@ mod tests {
         assert_eq!(row().session().unread_count, 0);
         let initial = view.msg_store().item(0).unwrap();
         page.set_shown(false);
-        page.pending_whisper_tab.set(true);
+        page.select_tab(MsgTab::Whisper);
         page.set_shown(true);
         wait(&|| view.msg_store().n_items() == 2 && row().session().unread_count == 1);
         assert!(row().selected());
@@ -1646,8 +1645,7 @@ mod tests {
         })
         .unwrap();
         let cache = CoverCache::new(client.clone());
-        let rail = Rail::new_preview(&[NavId::Messages], RailSide::Left);
-        let badge = MsgBadge::new(client.clone(), &rail, false, false);
+        let badge = MsgBadge::new(client.clone(), false);
         let toasts = adw::ToastOverlay::new();
         let noop_link: LinkFn = Rc::new(|_| {});
         let page = MessagesPage::new(
@@ -2327,8 +2325,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-            let idle_rail = Rail::new_preview(&[NavId::Messages], RailSide::Left);
-            let idle_badge = MsgBadge::new(idle_client.clone(), &idle_rail, false, false);
+            let idle_badge = MsgBadge::new(idle_client.clone(), false);
             let idle_whisper = WhisperView::new(
                 idle_client,
                 cache.clone(),

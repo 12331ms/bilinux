@@ -906,24 +906,38 @@ fn search_group(toast: Rc<dyn Fn(&str)>) -> adw::PreferencesGroup {
     group
 }
 
-/// 「消息」: the rail unread-message badge. Applies at once (the state
-/// broadcast hides / shows the badge; unread checks continue either way),
-/// then saves only its own field; a failed save only toasts.
+/// Independent rail and desktop notification settings, applied immediately.
 fn messages_group(toast: Rc<dyn Fn(&str)>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title("消息").build();
     let badge = adw::SwitchRow::builder()
         .title("轨上显示未读消息数")
         .active(AppearanceState::get().msg_rail_badge())
         .build();
+    let badge_toast = Rc::clone(&toast);
     badge.connect_active_notify(move |row| {
         let on = row.is_active();
         AppearanceState::get().set_msg_rail_badge(on);
         if let Err(e) = appearance::save_msg_rail_badge(&appearance::settings_path(), on) {
             tracing::warn!(error = %e, "cannot save message badge switch");
-            toast(&format!("无法保存外观设置：{e}"));
+            badge_toast(&format!("无法保存外观设置：{e}"));
         }
     });
     group.add(&badge);
+
+    let notify = adw::SwitchRow::builder()
+        .title("桌面消息通知")
+        .subtitle("收到新回复、@、点赞、系统通知或私信时推送系统通知")
+        .active(AppearanceState::get().msg_desktop_notify())
+        .build();
+    notify.connect_active_notify(move |row| {
+        let on = row.is_active();
+        AppearanceState::get().set_msg_desktop_notify(on);
+        if let Err(e) = appearance::save_msg_desktop_notify(&appearance::settings_path(), on) {
+            tracing::warn!(error = %e, "cannot save desktop message notification switch");
+            toast(&format!("无法保存外观设置：{e}"));
+        }
+    });
+    group.add(&notify);
     group
 }
 

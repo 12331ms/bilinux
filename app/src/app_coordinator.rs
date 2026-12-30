@@ -17,14 +17,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bili_api::{ArticleRef, Client, ClientConfig, ThreadAnchor};
-use gtk4::{gdk, glib, prelude::*};
+use gtk4::{gdk, gio, glib, prelude::*};
 use libadwaita as adw;
 
 use crate::app_window::AppWindow;
+use crate::appearance::AppearanceState;
 use crate::cover_cache::CoverCache;
 use crate::dyn_interact::DynStateStore;
 use crate::layout_config::{self, LayoutStore, LoadSource};
 use crate::live::LiveSession;
+use crate::msg_alert::MsgBadge;
+use crate::msg_model::MsgTab;
 use crate::pages::account::{self, IdentitySwitchKind, LoginState};
 use crate::pgc_follow::PgcFollowStore;
 use crate::player_tabs::{BackgroundOutcome, TabKey, TabSpec};
@@ -73,6 +76,7 @@ pub struct AppCoordinator {
     cover_cache: Rc<CoverCache>,
     dyn_store: Rc<DynStateStore>,
     pgc_follow: Rc<PgcFollowStore>,
+    msg_badge: Rc<MsgBadge>,
     login: RefCell<LoginState>,
     boot_nav: RefCell<Option<bili_api::NavInfo>>,
     session_booted: Cell<bool>,
@@ -130,6 +134,7 @@ impl AppCoordinator {
 
         let this = Rc::new(Self {
             app: app.clone(),
+            msg_badge: MsgBadge::new(client.clone(), AppearanceState::get().msg_rail_badge()),
             client,
             args,
             stats,
@@ -152,8 +157,44 @@ impl AppCoordinator {
             signals: RefCell::new(Vec::new()),
         });
 
+        this.register_messages();
         this.register_unix_signals();
         Some(this)
+    }
+
+    pub fn msg_badge(&self) -> &Rc<MsgBadge> {
+        &self.msg_badge
+    }
+
+    fn register_messages(self: &Rc<Self>) {
+        let appearance = AppearanceState::get();
+        self.msg_badge
+            .bind_application(&self.app, appearance.msg_desktop_notify());
+        let badge = Rc::downgrade(&self.msg_badge);
+        appearance.connect_msg_rail_badge_while(&self.app, move |_, on| {
+            if let Some(badge) = badge.upgrade() {
+                badge.set_enabled(on);
+            }
+        });
+        let badge = Rc::downgrade(&self.msg_badge);
+        appearance.connect_msg_desktop_notify_while(&self.app, move |_, on| {
+            if let Some(badge) = badge.upgrade() {
+                badge.set_desktop_notify(on);
+            }
+        });
+
+        let action = gio::SimpleAction::new("open-messages", Some(glib::VariantTy::STRING));
+        let weak = Rc::downgrade(self);
+        action.connect_activate(move |_, target| {
+            if let Some(this) = weak.upgrade()
+                && this.is_logged_in()
+                && let Some(key) = target.and_then(glib::Variant::str)
+                && let Some(tab) = MsgTab::ALL.into_iter().find(|tab| tab.key() == key)
+            {
+                this.ensure_main_window().open_messages(tab);
+            }
+        });
+        self.app.add_action(&action);
     }
 
     fn register_unix_signals(self: &Rc<Self>) {
@@ -402,6 +443,7 @@ impl AppCoordinator {
             LoginState::LoggedOut => (false, 0),
         };
         self.pgc_follow.reset_identity(logged_in, mid);
+        self.msg_badge.set_logged_in(logged_in);
     }
 
     /// Identity switch (account, logout or guest mode): discard uncommitted
@@ -412,6 +454,7 @@ impl AppCoordinator {
         *self.boot_nav.borrow_mut() = None;
         self.dyn_store.reset_for_identity();
         self.pgc_follow.reset_identity(false, 0);
+        self.msg_badge.set_logged_in(false);
         self.pending_background_tabs.borrow_mut().clear();
         self.close_player_window();
         let main = self.main_window.borrow().upgrade();
@@ -659,6 +702,8 @@ impl AppCoordinator {
 
 impl Drop for AppCoordinator {
     fn drop(&mut self) {
+        self.msg_badge.shutdown();
+        self.app.remove_action("open-messages");
         for id in self.signals.borrow_mut().drain(..) {
             id.remove();
         }
