@@ -2,13 +2,16 @@
 //! `PlayerWindow`.
 //!
 //! Layout & performance contracts:
-//! - Owns the collapse/expand icon button (exposed via [`VerticalTabBar::collapse_button`]
-//!   so `PlayerWindow` packs it into the full-width fused `HeaderBar` at a fixed
-//!   top-left coordinate across collapsed (80 px), expanded (272 px), and
-//!   intermediate animation frames); no internal header bar, no "标签页" text
-//!   heading, and no right border seam (the adjacent `PLAYER_SURFACE` draws the
-//!   continuous L-shaped 1 px line).
-//! - Expanded (272 px) ↔ collapsed (80 px thumbnail strip) uses a one-shot
+//! - Owns both compact corner action buttons (`collapse_btn` packed by
+//!   `PlayerWindow` into the full-width `HeaderBar` with `PLAYER_TABS_HEADER`
+//!   at exact 8 px left/top margins, and `home_btn` in `PLAYER_TABS_BOTTOM` at
+//!   exact 8 px left/bottom margins). Both share the same 36 px height, 20 px
+//!   icon, and width-independent expansion: 36×36 icon-only when collapsed
+//!   (`x = 8..44`) and compactly hugging icon + 5-char label ("收起标签栏" /
+//!   "返回主窗口") when expanded, never stretching across 200..420 px.
+//! - The trailing resize handle fits invisibly inside the trailing gutter right
+//!   beside `PLAYER_SURFACE`'s crisp right-angle 1 px border.
+//! - Expanded (default 272 px) ↔ collapsed (80 px thumbnail strip) uses a one-shot
 //!   `adw::TimedAnimation` (200 ms `EaseInOutCubic`, supporting mid-flight
 //!   reversal and obeying `gtk-enable-animations`); zero CSS transitions,
 //!   `GtkRevealer`, glib timers, or custom `tick_callback`s (0 idle frames at
@@ -20,7 +23,7 @@
 //!   (snapping once to the grid on completion).
 //! - `Overflow::Hidden` is applied ONLY to `VerticalTabBar::root` (never to
 //!   `content_host` or any video ancestor); `ScrolledWindow` uses
-//!   `PolicyType::External` horizontally so intermediate widths (80..272 px)
+//!   `PolicyType::External` horizontally so intermediate widths (80..420 px)
 //!   are never clamped by expanded row minimum width.
 //! - Fullscreen hides the sidebar completely (0 px), cancels any in-flight
 //!   animation, and snaps cleanly without mutating the persisted preference.
@@ -36,13 +39,29 @@ use gtk4::{gdk, gio, glib, pango, prelude::*};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use crate::appearance::{DEFAULT_EXPANDED_WIDTH, MAX_TABS_WIDTH, MIN_TABS_WIDTH};
 use crate::cover_cache::CoverCache;
 use crate::icons;
 use crate::player_tabs::{TabEntry, TabId};
 use crate::theme;
 use crate::widgets::cover_picture::CoverPicture;
 
-pub const EXPANDED_WIDTH: i32 = 272;
+const GRAB_WIDTH: i32 = 7;
+const MIN_HOST_WIDTH: i32 = crate::layout_fit::VIDEO_MIN_EDGE as i32;
+const ACTION_EDGE_MARGIN: i32 = 8;
+const ACTION_COLLAPSED_WIDTH: i32 = 36;
+
+fn drag_width(raw: f64, available: i32, quantum: f64) -> i32 {
+    let upper = available.clamp(MIN_TABS_WIDTH, MAX_TABS_WIDTH);
+    let q = (quantum as i32).max(1);
+    let lo = (MIN_TABS_WIDTH + q - 1) / q * q;
+    let hi = upper / q * q;
+    if hi < lo {
+        return MIN_TABS_WIDTH;
+    }
+    (crate::layout_fit::snap_to_q(raw, quantum) as i32).clamp(lo, hi)
+}
+
 pub const COLLAPSED_WIDTH: i32 = 80;
 
 const TRANSITION_MS: u32 = 200;
@@ -135,6 +154,7 @@ pub struct TabBarCallbacks {
     pub on_close_below: Rc<dyn Fn(TabId)>,
     pub on_toggle_collapsed: Rc<dyn Fn(bool)>,
     pub on_transition_changed: Rc<dyn Fn(bool, i32)>,
+    pub on_width_saved: Rc<dyn Fn(i32)>,
     pub on_width_step: Rc<dyn Fn(i32)>,
     pub on_focus_main: Rc<dyn Fn()>,
 }
@@ -275,20 +295,127 @@ impl TabRow {
     }
 }
 
+struct ActionButton {
+    button: gtk4::Button,
+    label: gtk4::Label,
+    label_clip: gtk4::ScrolledWindow,
+}
+
+impl ActionButton {
+    fn new(icon_name: &'static str, label_text: &'static str, tooltip: Option<&str>) -> Self {
+        let icon = gtk4::Image::builder()
+            .icon_name(icon_name)
+            .pixel_size(20)
+            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Center)
+            .build();
+        let label = gtk4::Label::builder()
+            .label(label_text)
+            .single_line_mode(true)
+            .xalign(0.0)
+            .halign(gtk4::Align::Start)
+            .valign(gtk4::Align::Center)
+            .margin_start(8)
+            .margin_end(4)
+            .build();
+        let label_clip = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::External)
+            .vscrollbar_policy(gtk4::PolicyType::Never)
+            .propagate_natural_width(false)
+            .propagate_natural_height(true)
+            .kinetic_scrolling(false)
+            .hexpand(false)
+            .valign(gtk4::Align::Center)
+            .can_target(false)
+            .can_focus(false)
+            .focusable(false)
+            .child(&label)
+            .build();
+        label_clip.hadjustment().connect_value_changed(|adj| {
+            if adj.value() != 0.0 {
+                adj.set_value(0.0);
+            }
+        });
+        let content = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(0)
+            .halign(gtk4::Align::Start)
+            .valign(gtk4::Align::Fill)
+            .build();
+        content.append(&icon);
+        content.append(&label_clip);
+        let mut builder = gtk4::Button::builder()
+            .child(&content)
+            .halign(gtk4::Align::Start)
+            .valign(gtk4::Align::Center)
+            .hexpand(false)
+            .focusable(false)
+            .focus_on_click(false)
+            .css_classes(["flat", theme::PLAYER_TABS_ACTION]);
+        if let Some(tip) = tooltip {
+            builder = builder.tooltip_text(tip);
+        }
+        let button = builder.build();
+        button.set_can_focus(false);
+        Self {
+            button,
+            label,
+            label_clip,
+        }
+    }
+
+    fn apply_progress(&self, t: f64, sidebar_width: i32) {
+        let hadj = self.label_clip.hadjustment();
+        if hadj.value() != 0.0 {
+            hadj.set_value(0.0);
+        }
+        if t <= COLLAPSED_EPS {
+            self.label_clip.set_visible(false);
+            self.label_clip.set_propagate_natural_width(false);
+            self.label_clip.set_width_request(0);
+            self.label.set_opacity(0.0);
+        } else if t >= 1.0 - COLLAPSED_EPS {
+            self.label_clip.set_visible(true);
+            self.label_clip.set_width_request(-1);
+            self.label_clip.set_propagate_natural_width(true);
+            self.label.set_opacity(1.0);
+        } else {
+            // `measure()` already includes `label`'s start/end margins (8 + 4 px).
+            let (_, nat, _, _) = self.label.measure(gtk4::Orientation::Horizontal, -1);
+            let max_clip = (sidebar_width - ACTION_EDGE_MARGIN * 2 - ACTION_COLLAPSED_WIDTH).max(0);
+            let cur = lerp_i32(0, nat, t).min(max_clip);
+            self.label_clip.set_propagate_natural_width(false);
+            self.label_clip.set_visible(cur > 0);
+            self.label_clip.set_width_request(cur);
+            self.label.set_opacity(content_opacity_for(t));
+        }
+    }
+
+    #[cfg(test)]
+    fn icon(&self) -> gtk4::Image {
+        self.button
+            .child()
+            .and_then(|c| c.first_child())
+            .and_downcast::<gtk4::Image>()
+            .expect("action icon")
+    }
+}
+
 pub struct VerticalTabBar {
-    root: gtk4::Box,
-    collapse_btn: gtk4::Button,
+    root: gtk4::Overlay,
+    splitter: gtk4::Box,
+    expanded_width: Cell<i32>,
+    drag_origin: Cell<Option<i32>>,
+    collapse_action: ActionButton,
     collapse_click_id: RefCell<Option<glib::SignalHandlerId>>,
-    home_btn: gtk4::Button,
-    home_label: gtk4::Label,
-    home_label_clip: gtk4::ScrolledWindow,
+    home_action: ActionButton,
     home_click_id: RefCell<Option<glib::SignalHandlerId>>,
     scroll: gtk4::ScrolledWindow,
     list: gtk4::Box,
     cache: Rc<CoverCache>,
     /// Logical target collapsed state (updates immediately on toggle).
     collapsed: Cell<bool>,
-    /// Current visual expansion progress in `[0.0, 1.0]` (`0.0` = 80 px, `1.0` = 272 px).
+    /// Current visual expansion progress in `[0.0, 1.0]` (`0.0` = 80 px, `1.0` = preferred width).
     progress: Cell<f64>,
     /// Current number of tabs shown in the collapse button tooltip.
     tab_count: Cell<usize>,
@@ -310,26 +437,19 @@ impl VerticalTabBar {
     pub fn new(
         cache: Rc<CoverCache>,
         initial_collapsed: bool,
+        expanded_width: i32,
         callbacks: TabBarCallbacks,
     ) -> Rc<Self> {
-        let root = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(0)
+        let column = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        let root = gtk4::Overlay::builder()
+            .child(&column)
             .hexpand(false)
             .vexpand(true)
             .overflow(gtk4::Overflow::Hidden)
             .css_classes([theme::PLAYER_TABS])
             .build();
 
-        let collapse_btn = gtk4::Button::builder()
-            .icon_name(icons::SIDEBAR)
-            .halign(gtk4::Align::Start)
-            .valign(gtk4::Align::Center)
-            .focusable(false)
-            .focus_on_click(false)
-            .css_classes(["flat", theme::ICON_BTN])
-            .build();
-        collapse_btn.set_can_focus(false);
+        let collapse_action = ActionButton::new(icons::SIDEBAR, "收起标签栏", None);
 
         let list = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -343,7 +463,7 @@ impl VerticalTabBar {
             .build();
 
         // `PolicyType::External` keeps horizontal minimum width at 0 px (so
-        // intermediate widths 80..272 px are never clamped by expanded rows)
+        // intermediate widths 80..420 px are never clamped by expanded rows)
         // without displaying a horizontal scrollbar. Pin `hadjustment` to 0 so
         // horizontal touchpad / Shift+wheel input can never pan rows sideways.
         let scroll = gtk4::ScrolledWindow::builder()
@@ -359,75 +479,34 @@ impl VerticalTabBar {
             }
         });
 
-        let home_icon = gtk4::Image::builder()
-            .icon_name(icons::HOME)
-            .pixel_size(20)
-            .halign(gtk4::Align::Start)
-            .valign(gtk4::Align::Center)
-            .build();
-        let home_label = gtk4::Label::builder()
-            .label("返回主窗口")
-            .single_line_mode(true)
-            .xalign(0.0)
-            .valign(gtk4::Align::Center)
-            .margin_start(8)
-            .build();
-        // Zero-min-width clip viewport keeps `home_label` permanently visible
-        // with fixed height so the icon never jumps horizontally or vertically
-        // and intermediate sidebar widths are never clamped.
-        let home_label_clip = gtk4::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk4::PolicyType::External)
-            .vscrollbar_policy(gtk4::PolicyType::Never)
-            .propagate_natural_width(false)
-            .propagate_natural_height(true)
-            .kinetic_scrolling(false)
-            .hexpand(true)
-            .can_target(false)
-            .can_focus(false)
-            .focusable(false)
-            .child(&home_label)
-            .build();
-        home_label_clip.hadjustment().connect_value_changed(|adj| {
-            if adj.value() != 0.0 {
-                adj.set_value(0.0);
-            }
-        });
-        let home_content = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(0)
-            .halign(gtk4::Align::Fill)
-            .valign(gtk4::Align::Center)
-            .build();
-        home_content.append(&home_icon);
-        home_content.append(&home_label_clip);
-        let home_btn = gtk4::Button::builder()
-            .child(&home_content)
-            .hexpand(true)
-            .tooltip_text("返回主窗口")
-            .focusable(false)
-            .focus_on_click(false)
-            .css_classes(["flat", theme::PLAYER_TABS_HOME])
-            .build();
-        home_btn.set_can_focus(false);
+        let home_action = ActionButton::new(icons::HOME, "返回主窗口", Some("返回主窗口"));
         let bottom_bar = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(0)
             .hexpand(true)
             .css_classes([theme::PLAYER_TABS_BOTTOM])
             .build();
-        bottom_bar.append(&home_btn);
+        bottom_bar.append(&home_action.button);
 
-        root.append(&scroll);
-        root.append(&bottom_bar);
+        column.append(&scroll);
+        column.append(&bottom_bar);
+        // The handle occupies the existing gutter, never the video subtree.
+        let splitter = gtk4::Box::builder()
+            .halign(gtk4::Align::End)
+            .width_request(GRAB_WIDTH)
+            .css_classes([theme::PLAYER_TABS_SPLITTER])
+            .build();
+        root.add_overlay(&splitter);
 
         let initial_progress = if initial_collapsed { 0.0 } else { 1.0 };
         let this = Rc::new(Self {
             root,
-            collapse_btn,
+            splitter,
+            expanded_width: Cell::new(expanded_width.clamp(MIN_TABS_WIDTH, MAX_TABS_WIDTH)),
+            drag_origin: Cell::new(None),
+            collapse_action,
             collapse_click_id: RefCell::new(None),
-            home_btn,
-            home_label,
-            home_label_clip,
+            home_action,
             home_click_id: RefCell::new(None),
             scroll,
             list,
@@ -446,6 +525,7 @@ impl VerticalTabBar {
         });
 
         // Initial preference snaps directly without an entrance animation.
+        this.install_splitter();
         this.apply_progress(initial_progress);
         this.update_collapse_tooltip();
 
@@ -461,7 +541,7 @@ impl VerticalTabBar {
         }
 
         let weak = Rc::downgrade(&this);
-        let click_id = this.collapse_btn.connect_clicked(move |_| {
+        let click_id = this.collapse_action.button.connect_clicked(move |_| {
             let Some(this) = weak.upgrade() else {
                 return;
             };
@@ -479,7 +559,7 @@ impl VerticalTabBar {
         *this.collapse_click_id.borrow_mut() = Some(click_id);
 
         let weak_home = Rc::downgrade(&this);
-        let home_click_id = this.home_btn.connect_clicked(move |_| {
+        let home_click_id = this.home_action.button.connect_clicked(move |_| {
             let Some(this) = weak_home.upgrade() else {
                 return;
             };
@@ -497,14 +577,119 @@ impl VerticalTabBar {
         this
     }
 
-    pub fn widget(&self) -> &gtk4::Box {
+    fn install_splitter(self: &Rc<Self>) {
+        // Keep gesture coordinates relative to the fixed left edge. A controller
+        // on the moving handle would feed the last allocation back into dx.
+        let drag = gtk4::GestureDrag::new();
+        drag.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        drag.connect_drag_begin(move |gesture, x, _| {
+            if !weak.upgrade().is_some_and(|bar| bar.begin_resize(x)) {
+                gesture.set_state(gtk4::EventSequenceState::Denied);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        drag.connect_drag_update(move |_, dx, _| {
+            if let Some(bar) = weak.upgrade() {
+                bar.resize_by(dx);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        drag.connect_drag_end(move |_, _, _| {
+            if let Some(bar) = weak.upgrade() {
+                bar.finish_resize();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        drag.connect_cancel(move |_, _| {
+            if let Some(bar) = weak.upgrade() {
+                bar.finish_resize();
+            }
+        });
+        self.root.add_controller(drag);
+
+        let click = gtk4::GestureClick::new();
+        let weak = Rc::downgrade(self);
+        click.connect_pressed(move |_, n, _, _| {
+            if n == 2
+                && let Some(bar) = weak.upgrade()
+            {
+                bar.reset_width();
+            }
+        });
+        self.splitter.add_controller(click);
+    }
+
+    fn begin_resize(&self, x: f64) -> bool {
+        if self.collapsed.get()
+            || self.fullscreen_hidden.get()
+            || self.is_transitioning()
+            || x < f64::from(self.root.width() - GRAB_WIDTH)
+        {
+            return false;
+        }
+        self.drag_origin.set(Some(self.expanded_width.get()));
+        self.set_in_transition(true);
+        true
+    }
+
+    fn resize_by(&self, dx: f64) {
+        let Some(start) = self.drag_origin.get() else {
+            return;
+        };
+        let Some(body) = self.root.parent() else {
+            return;
+        };
+        let min = self
+            .root
+            .next_sibling()
+            .map_or(0, |host| host.measure(gtk4::Orientation::Horizontal, -1).0)
+            .max(MIN_HOST_WIDTH);
+        let width = drag_width(
+            f64::from(start) + dx,
+            body.width() - min,
+            self.surface_quantum(),
+        );
+        // The row geometry stays fully expanded throughout a drag.
+        self.expanded_width.set(width);
+        self.apply_width(width);
+    }
+
+    fn finish_resize(&self) {
+        if let Some(start) = self.drag_origin.take() {
+            self.set_in_transition(false);
+            if start != self.expanded_width.get() {
+                self.save_width();
+            }
+        }
+    }
+
+    fn reset_width(&self) {
+        if self.collapsed.get() || self.fullscreen_hidden.get() || self.anim.borrow().is_some() {
+            return;
+        }
+        self.drag_origin.set(None);
+        self.set_in_transition(true);
+        self.expanded_width.set(DEFAULT_EXPANDED_WIDTH);
+        self.apply_width(DEFAULT_EXPANDED_WIDTH);
+        self.set_in_transition(false);
+        self.save_width();
+    }
+
+    fn save_width(&self) {
+        if let Some(cb) = self.callbacks.borrow().as_ref() {
+            (cb.on_width_saved)(self.expanded_width.get());
+        }
+    }
+
+    pub fn widget(&self) -> &gtk4::Overlay {
         &self.root
     }
 
-    /// Collapse/expand icon button to be packed at the start of `PlayerWindow`'s
-    /// full-width fused `HeaderBar`.
+    /// Collapse/expand button meant to be packed into the window's
+    /// full-width `HeaderBar`.
     pub fn collapse_button(&self) -> &gtk4::Button {
-        &self.collapse_btn
+        &self.collapse_action.button
     }
 
     pub fn is_collapsed(&self) -> bool {
@@ -520,12 +705,20 @@ impl VerticalTabBar {
     }
 
     fn update_collapse_tooltip(&self) {
+        let action = if self.collapsed.get() {
+            "展开标签栏"
+        } else {
+            "收起标签栏"
+        };
+        self.collapse_action
+            .button
+            .update_property(&[gtk4::accessible::Property::Label(action)]);
         let chord = crate::shortcuts::with(|s| {
             s.binding(crate::shortcuts::ShortcutAction::ToggleTabSidebar)
         });
         let tip = collapse_tooltip_with(self.collapsed.get(), self.tab_count.get(), chord);
-        if self.collapse_btn.tooltip_text().as_deref() != Some(tip.as_str()) {
-            self.collapse_btn.set_tooltip_text(Some(&tip));
+        if self.collapse_action.button.tooltip_text().as_deref() != Some(tip.as_str()) {
+            self.collapse_action.button.set_tooltip_text(Some(&tip));
         }
     }
 
@@ -535,8 +728,10 @@ impl VerticalTabBar {
             self.tab_count.get(),
             settings.binding(crate::shortcuts::ShortcutAction::ToggleTabSidebar),
         );
-        if self.collapse_btn.tooltip_text().as_deref() != Some(collapse_tip.as_str()) {
-            self.collapse_btn.set_tooltip_text(Some(&collapse_tip));
+        if self.collapse_action.button.tooltip_text().as_deref() != Some(collapse_tip.as_str()) {
+            self.collapse_action
+                .button
+                .set_tooltip_text(Some(&collapse_tip));
         }
         let close_tip =
             close_tab_tooltip_with(settings.binding(crate::shortcuts::ShortcutAction::CloseTab));
@@ -574,12 +769,17 @@ impl VerticalTabBar {
         let t = raw_t.clamp(0.0, 1.0);
         self.progress.set(t);
         let q = self.surface_quantum();
-        let width = snap_width_to_quantum(COLLAPSED_WIDTH, EXPANDED_WIDTH, t, q);
-        let width_changed = self.root.width_request() != width;
-        if width_changed {
-            self.root.set_width_request(width);
-        }
+        let width = snap_width_to_quantum(COLLAPSED_WIDTH, self.expanded_width.get(), t, q);
         let at_collapsed = t <= COLLAPSED_EPS;
+        let enabled = !self.collapsed.get() && t >= 1.0 - COLLAPSED_EPS;
+        if self.splitter.can_target() != enabled || self.splitter.cursor().is_none() {
+            self.splitter.set_can_target(enabled);
+            self.splitter.set_cursor_from_name(Some(if enabled {
+                "col-resize"
+            } else {
+                "default"
+            }));
+        }
         if at_collapsed {
             if !self.root.has_css_class(theme::PLAYER_TABS_COLLAPSED) {
                 self.root.add_css_class(theme::PLAYER_TABS_COLLAPSED);
@@ -591,19 +791,20 @@ impl VerticalTabBar {
         if hadj.value() != 0.0 {
             hadj.set_value(0.0);
         }
-        let home_hadj = self.home_label_clip.hadjustment();
-        if home_hadj.value() != 0.0 {
-            home_hadj.set_value(0.0);
-        }
-        self.home_label.set_opacity(if at_collapsed {
-            0.0
-        } else {
-            content_opacity_for(t)
-        });
+        self.collapse_action.apply_progress(t, width);
+        self.home_action.apply_progress(t, width);
         for row in self.rows.borrow().iter() {
             row.apply_progress(t);
         }
-        if width_changed && self.in_transition.get() {
+        self.apply_width(width);
+    }
+
+    fn apply_width(&self, width: i32) {
+        if self.root.width_request() == width {
+            return;
+        }
+        self.root.set_width_request(width);
+        if self.in_transition.get() {
             let cb = self
                 .callbacks
                 .borrow()
@@ -628,13 +829,14 @@ impl VerticalTabBar {
         self.set_in_transition(false);
     }
 
-    /// Toggle between 272 px expanded and 80 px collapsed with a one-shot
+    /// Toggle between the last expanded width and 80 px collapsed with a one-shot
     /// `adw::TimedAnimation` (200 ms `EaseInOutCubic`). Supports mid-flight
     /// reversal without jumping; snaps immediately if hidden or unmapped.
     pub fn set_collapsed(self: &Rc<Self>, collapsed: bool) {
         if self.collapsed.replace(collapsed) == collapsed {
             return;
         }
+        self.finish_resize();
         self.update_collapse_tooltip();
         let target = if collapsed { 0.0 } else { 1.0 };
 
@@ -695,7 +897,9 @@ impl VerticalTabBar {
         if self.fullscreen_hidden.replace(hidden) == hidden {
             return;
         }
+        self.splitter.set_visible(!hidden);
         if hidden {
+            self.finish_resize();
             self.dismiss_popover();
             let target = if self.collapsed.get() { 0.0 } else { 1.0 };
             self.stop_animation_and_snap(target);
@@ -1118,14 +1322,15 @@ impl VerticalTabBar {
     /// external collapse button handler, break callback references, and
     /// unparent any open menu on window close.
     pub fn teardown(&self) {
+        self.finish_resize();
         self.stop_animation_only();
         self.set_in_transition(false);
         self.dismiss_popover();
         if let Some(id) = self.collapse_click_id.borrow_mut().take() {
-            self.collapse_btn.disconnect(id);
+            self.collapse_action.button.disconnect(id);
         }
         if let Some(id) = self.home_click_id.borrow_mut().take() {
-            self.home_btn.disconnect(id);
+            self.home_action.button.disconnect(id);
         }
         *self.callbacks.borrow_mut() = None;
         *self.shortcut_listener.borrow_mut() = None;
@@ -1142,41 +1347,61 @@ impl VerticalTabBar {
 
     #[cfg(test)]
     pub(crate) fn test_click_collapse(&self) {
-        self.collapse_btn.emit_clicked();
+        self.collapse_action.button.emit_clicked();
     }
 
     #[cfg(test)]
-    pub(crate) fn test_collapse_btn(&self) -> &gtk4::Button {
-        &self.collapse_btn
+    pub(crate) fn test_collapse_icon(&self) -> gtk4::Image {
+        self.collapse_action.icon()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_collapse_label(&self) -> &gtk4::Label {
+        &self.collapse_action.label
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_collapse_label_clip(&self) -> &gtk4::ScrolledWindow {
+        &self.collapse_action.label_clip
     }
 
     #[cfg(test)]
     pub(crate) fn test_home_btn(&self) -> &gtk4::Button {
-        &self.home_btn
+        &self.home_action.button
     }
 
     #[cfg(test)]
     pub(crate) fn test_home_icon(&self) -> gtk4::Image {
-        self.home_btn
-            .child()
-            .and_then(|c| c.first_child())
-            .and_downcast::<gtk4::Image>()
-            .expect("home icon")
+        self.home_action.icon()
     }
 
     #[cfg(test)]
     pub(crate) fn test_home_label(&self) -> &gtk4::Label {
-        &self.home_label
+        &self.home_action.label
     }
 
     #[cfg(test)]
     pub(crate) fn test_home_label_clip(&self) -> &gtk4::ScrolledWindow {
-        &self.home_label_clip
+        &self.home_action.label_clip
     }
 
     #[cfg(test)]
     pub(crate) fn test_scroll(&self) -> &gtk4::ScrolledWindow {
         &self.scroll
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_drag(&self, dx: f64) {
+        let drag = self
+            .root
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .filter_map(Result::ok)
+            .find_map(|c| c.downcast::<gtk4::GestureDrag>().ok())
+            .unwrap();
+        drag.emit_by_name::<()>("drag-begin", &[&f64::from(self.root.width() - 2), &20.0f64]);
+        drag.emit_by_name::<()>("drag-update", &[&dx, &0.0f64]);
+        drag.emit_by_name::<()>("drag-end", &[&dx, &0.0f64]);
     }
 
     #[cfg(test)]
@@ -1219,11 +1444,11 @@ mod tests {
 
     #[test]
     fn interpolation_and_tooltip_helpers() {
-        assert_eq!(lerp_i32(COLLAPSED_WIDTH, EXPANDED_WIDTH, 0.0), 80);
-        assert_eq!(lerp_i32(COLLAPSED_WIDTH, EXPANDED_WIDTH, 0.5), 176);
-        assert_eq!(lerp_i32(COLLAPSED_WIDTH, EXPANDED_WIDTH, 1.0), 272);
-        assert_eq!(lerp_i32(COLLAPSED_WIDTH, EXPANDED_WIDTH, -0.5), 80);
-        assert_eq!(lerp_i32(COLLAPSED_WIDTH, EXPANDED_WIDTH, 1.5), 272);
+        assert_eq!(lerp_i32(COLLAPSED_WIDTH, DEFAULT_EXPANDED_WIDTH, 0.0), 80);
+        assert_eq!(lerp_i32(COLLAPSED_WIDTH, DEFAULT_EXPANDED_WIDTH, 0.5), 176);
+        assert_eq!(lerp_i32(COLLAPSED_WIDTH, DEFAULT_EXPANDED_WIDTH, 1.0), 272);
+        assert_eq!(lerp_i32(COLLAPSED_WIDTH, DEFAULT_EXPANDED_WIDTH, -0.5), 80);
+        assert_eq!(lerp_i32(COLLAPSED_WIDTH, DEFAULT_EXPANDED_WIDTH, 1.5), 272);
 
         assert_eq!(content_opacity_for(0.0), 0.0);
         assert_eq!(content_opacity_for(0.2), 0.0);
@@ -1256,20 +1481,20 @@ mod tests {
         for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
             let q = snap_quantum(scale);
             assert_eq!(
-                snap_width_to_quantum(COLLAPSED_WIDTH, EXPANDED_WIDTH, 0.0, q),
+                snap_width_to_quantum(COLLAPSED_WIDTH, DEFAULT_EXPANDED_WIDTH, 0.0, q),
                 COLLAPSED_WIDTH
             );
             assert_eq!(
-                snap_width_to_quantum(COLLAPSED_WIDTH, EXPANDED_WIDTH, 1.0, q),
-                EXPANDED_WIDTH
+                snap_width_to_quantum(COLLAPSED_WIDTH, DEFAULT_EXPANDED_WIDTH, 1.0, q),
+                DEFAULT_EXPANDED_WIDTH
             );
             assert_eq!(
-                snap_width_to_quantum(COLLAPSED_WIDTH, EXPANDED_WIDTH, -0.25, q),
+                snap_width_to_quantum(COLLAPSED_WIDTH, DEFAULT_EXPANDED_WIDTH, -0.25, q),
                 COLLAPSED_WIDTH
             );
             assert_eq!(
-                snap_width_to_quantum(COLLAPSED_WIDTH, EXPANDED_WIDTH, 1.25, q),
-                EXPANDED_WIDTH
+                snap_width_to_quantum(COLLAPSED_WIDTH, DEFAULT_EXPANDED_WIDTH, 1.25, q),
+                DEFAULT_EXPANDED_WIDTH
             );
         }
 
@@ -1280,13 +1505,13 @@ mod tests {
         let mut prev = COLLAPSED_WIDTH;
         for step in 0..=200 {
             let t = f64::from(step) / 200.0;
-            let w = snap_width_to_quantum(COLLAPSED_WIDTH, EXPANDED_WIDTH, t, q15);
+            let w = snap_width_to_quantum(COLLAPSED_WIDTH, DEFAULT_EXPANDED_WIDTH, t, q15);
             assert_eq!(w % 2, 0, "width {w} at t={t} must be even for scale=1.5");
-            assert!((COLLAPSED_WIDTH..=EXPANDED_WIDTH).contains(&w));
+            assert!((COLLAPSED_WIDTH..=DEFAULT_EXPANDED_WIDTH).contains(&w));
             assert!(w >= prev, "width regressed from {prev} to {w} at t={t}");
             prev = w;
         }
-        assert_eq!(prev, EXPANDED_WIDTH);
+        assert_eq!(prev, DEFAULT_EXPANDED_WIDTH);
 
         // Scale 1.25 (q = 4): every single intermediate step must be a multiple of 4.
         let q125 = snap_quantum(1.25);
@@ -1294,27 +1519,35 @@ mod tests {
         let mut prev = COLLAPSED_WIDTH;
         for step in 0..=200 {
             let t = f64::from(step) / 200.0;
-            let w = snap_width_to_quantum(COLLAPSED_WIDTH, EXPANDED_WIDTH, t, q125);
+            let w = snap_width_to_quantum(COLLAPSED_WIDTH, DEFAULT_EXPANDED_WIDTH, t, q125);
             assert_eq!(
                 w % 4,
                 0,
                 "width {w} at t={t} must be a multiple of 4 for scale=1.25"
             );
-            assert!((COLLAPSED_WIDTH..=EXPANDED_WIDTH).contains(&w));
+            assert!((COLLAPSED_WIDTH..=DEFAULT_EXPANDED_WIDTH).contains(&w));
             assert!(w >= prev, "width regressed from {prev} to {w} at t={t}");
             prev = w;
         }
-        assert_eq!(prev, EXPANDED_WIDTH);
+        assert_eq!(prev, DEFAULT_EXPANDED_WIDTH);
 
         // Non-finite t / degenerate q fall back safely without panicking.
         assert_eq!(
-            snap_width_to_quantum(COLLAPSED_WIDTH, EXPANDED_WIDTH, f64::NAN, 2.0),
+            snap_width_to_quantum(COLLAPSED_WIDTH, DEFAULT_EXPANDED_WIDTH, f64::NAN, 2.0),
             COLLAPSED_WIDTH
         );
         assert_eq!(
-            snap_width_to_quantum(COLLAPSED_WIDTH, EXPANDED_WIDTH, 0.5, 0.0),
+            snap_width_to_quantum(COLLAPSED_WIDTH, DEFAULT_EXPANDED_WIDTH, 0.5, 0.0),
             176
         );
+    }
+
+    #[test]
+    fn drag_limits_keep_surface_alignment_and_host_minimum() {
+        assert_eq!(drag_width(321.0, 420, 4.0), 320);
+        assert_eq!(drag_width(999.0, 319, 4.0), 316);
+        assert_eq!(drag_width(100.0, 420, 2.0), 200);
+        assert_eq!(drag_width(1000.0, 800, 2.0), 420);
     }
 
     fn sample_spec(bvid: &str, title: &str, is_live: bool) -> TabSpec {
@@ -1400,7 +1633,7 @@ mod tests {
     }
 
     fn assert_rows_top_aligned(bar: &VerticalTabBar, t: f64) {
-        let mut expected_y = 6.0;
+        let mut expected_y = bar.scroll.compute_bounds(bar.widget()).unwrap().y() + 6.0;
         for (i, row) in bar.rows.borrow().iter().enumerate() {
             let card = row.card.compute_bounds(bar.widget()).expect("card bounds");
             assert!(
@@ -1485,10 +1718,16 @@ mod tests {
         let toggled: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(Vec::new()));
         let transitions: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(Vec::new()));
         let focus_main_clicks: Rc<Cell<u32>> = Rc::new(Cell::new(0));
+        let saved_width = Rc::new(Cell::new(0));
         let bar = VerticalTabBar::new(
             cache,
             false,
+            DEFAULT_EXPANDED_WIDTH,
             TabBarCallbacks {
+                on_width_saved: {
+                    let saved_width = Rc::clone(&saved_width);
+                    Rc::new(move |width| saved_width.set(width))
+                },
                 on_activate: Rc::new(|_| {}),
                 on_close: Rc::new(|_| {}),
                 on_close_others: Rc::new(|_| {}),
@@ -1518,28 +1757,27 @@ mod tests {
         let mut store = TabStore::new();
         store.open_foreground(sample_spec(
             "BV1a",
-            "这是一个非常非常非常长的视频标题用来测试水平省略号裁剪与无横向滚动条",
+            &"这是一个非常非常非常长的视频标题用来测试水平省略号裁剪与无横向滚动条".repeat(3),
             false,
         ));
         store.open_background(sample_spec("", "直播 B", true));
         bar.sync_tabs(store.tabs(), store.active_id());
         assert_eq!(bar.test_row_count(), 2);
-        assert_eq!(bar.widget().width_request(), EXPANDED_WIDTH);
+        assert_eq!(bar.widget().width_request(), DEFAULT_EXPANDED_WIDTH);
         assert!(!bar.widget().has_css_class(theme::PLAYER_TABS_COLLAPSED));
         assert!(
             !contains_label_text(bar.widget().upcast_ref(), "标签页"),
             "tab bar must not contain a '标签页' title label"
         );
         assert_eq!(
-            bar.test_collapse_btn().tooltip_text().as_deref(),
+            bar.collapse_button().tooltip_text().as_deref(),
             Some("折叠标签栏 · 2 个（Ctrl+B）")
         );
 
         let header = crate::widgets::page_chrome::player_header_bar();
+        header.add_css_class(theme::PLAYER_TABS_HEADER);
         header.set_show_back_button(false);
-        let collapse_btn = bar.collapse_button();
-        collapse_btn.set_margin_start(18);
-        header.pack_start(collapse_btn);
+        header.pack_start(bar.collapse_button());
 
         let body = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
@@ -1586,75 +1824,236 @@ mod tests {
                 .round() as i32
         };
 
-        let expanded_btn_pos = widget_origin_in(bar.collapse_button(), &shell);
+        let expanded_collapse_icon_pos = widget_origin_in(&bar.test_collapse_icon(), &shell);
         let expanded_home_icon_pos = widget_origin_in(&bar.test_home_icon(), &shell);
-        let assert_collapse_centered = |ctx_label: &str| {
-            let b = bar
+        let expanded_collapse_bounds = bar
+            .collapse_button()
+            .compute_bounds(&shell)
+            .expect("expanded collapse bounds");
+        let expanded_home_bounds = bar
+            .test_home_btn()
+            .compute_bounds(bar.widget())
+            .expect("expanded home bounds");
+        assert!(
+            (expanded_collapse_bounds.width() - expanded_home_bounds.width()).abs() <= 1.0,
+            "expanded top/bottom 5-char buttons should match width: collapse={expanded_collapse_bounds:?} home={expanded_home_bounds:?}"
+        );
+        let assert_actions_compact = |ctx_label: &str, collapsed: bool| {
+            let width = bar_outer_width() as f32;
+            let bar_h = bar.widget().height() as f32;
+            let shell_h = shell.height() as f32;
+            let splitter = bar.splitter.compute_bounds(bar.widget()).unwrap();
+            assert_eq!(splitter.x(), width - GRAB_WIDTH as f32);
+
+            let cb = bar
                 .collapse_button()
                 .compute_bounds(&shell)
                 .expect("collapse bounds");
-            let center_x = b.x() + b.width() * 0.5;
-            assert!(
-                (center_x - 40.0).abs() <= 2.0,
-                "{ctx_label}: collapse_btn center_x={center_x} should center over 80px"
-            );
-            assert!(
-                b.x() + b.width() < 80.0,
-                "{ctx_label}: collapse_btn right edge {} must not cross x=80",
-                b.x() + b.width()
-            );
-        };
-        let assert_home_inside_bar = |ctx_label: &str| {
-            let bar_w = bar_outer_width() as f32;
+            let cib = bar
+                .test_collapse_icon()
+                .compute_bounds(&shell)
+                .expect("collapse icon bounds");
             let hb = bar
                 .test_home_btn()
+                .compute_bounds(&shell)
+                .expect("home bounds in shell");
+            let hb_in_bar = bar
+                .test_home_btn()
                 .compute_bounds(bar.widget())
-                .expect("home bounds inside bar");
-            assert!(
-                hb.x() >= 0.0 && hb.x() + hb.width() <= bar_w + 0.5,
-                "{ctx_label}: home_btn {hb:?} must stay within bar width {bar_w}"
-            );
-            assert!(
-                hb.height() >= 40.0,
-                "{ctx_label}: home_btn height {} must be >= 40",
-                hb.height()
-            );
-            assert_eq!(hb.width(), bar_w - 16.0, "{ctx_label}: home button width");
-            let icon = bar.test_home_icon();
-            assert_eq!(icon.pixel_size(), 20);
-            let icon_bounds = icon.compute_bounds(bar.widget()).expect("home icon bounds");
+                .expect("home bounds in bar");
+            let hib = bar
+                .test_home_icon()
+                .compute_bounds(&shell)
+                .expect("home icon bounds");
+
+            // Equal 8 px corner margins from app left/top and left/bottom edges.
+            assert_eq!(cb.x(), 8.0, "{ctx_label}: collapse left margin");
+            assert_eq!(cb.y(), 8.0, "{ctx_label}: collapse top margin");
+            assert_eq!(cb.height(), 36.0, "{ctx_label}: collapse height");
+            assert_eq!(hb.x(), 8.0, "{ctx_label}: home left margin");
             assert_eq!(
-                icon_bounds.x() + icon_bounds.width() * 0.5,
-                40.0,
-                "{ctx_label}: home icon must center over the 80px collapsed bar"
+                shell_h - (hb.y() + hb.height()),
+                8.0,
+                "{ctx_label}: home bottom margin"
             );
+            assert_eq!(hb.height(), 36.0, "{ctx_label}: home height");
+            assert_eq!(
+                hb_in_bar.y(),
+                bar_h - 44.0,
+                "{ctx_label}: home bottom in bar"
+            );
+            assert_eq!(cib.x(), 16.0, "{ctx_label}: collapse icon x");
+            assert_eq!(cib.y(), 16.0, "{ctx_label}: collapse icon y");
+            assert_eq!(hib.x(), 16.0, "{ctx_label}: home icon x");
+            assert_eq!(
+                shell_h - (hib.y() + hib.height()),
+                16.0,
+                "{ctx_label}: home icon bottom"
+            );
+            assert!(
+                cb.x() + cb.width() <= width - ACTION_EDGE_MARGIN as f32 + 0.5,
+                "{ctx_label}: collapse button {cb:?} must not cross sidebar seam ({width})"
+            );
+            assert!(
+                hb_in_bar.x() + hb_in_bar.width() < splitter.x(),
+                "{ctx_label}: home button {hb_in_bar:?} must not overlap splitter {splitter:?}"
+            );
+            if collapsed {
+                assert_eq!(
+                    cb.width(),
+                    36.0,
+                    "{ctx_label}: collapsed collapse hugs icon"
+                );
+                assert_eq!(hb.width(), 36.0, "{ctx_label}: collapsed home hugs icon");
+            } else if bar.progress.get() >= 1.0 - COLLAPSED_EPS {
+                assert_eq!(
+                    cb.width(),
+                    expanded_collapse_bounds.width(),
+                    "{ctx_label}: expanded collapse width must stay invariant across sidebar widths"
+                );
+                assert_eq!(
+                    hb.width(),
+                    expanded_home_bounds.width(),
+                    "{ctx_label}: expanded home width must stay invariant across sidebar widths"
+                );
+                assert!(
+                    cb.width() < 160.0 && hb.width() < 160.0,
+                    "{ctx_label}: expanded buttons must hug text, got collapse={cb:?} home={hb:?}"
+                );
+            }
         };
-        assert_eq!(bar_outer_width(), EXPANDED_WIDTH);
-        assert_collapse_centered("expanded");
-        assert_home_inside_bar("expanded");
+        assert_eq!(bar_outer_width(), DEFAULT_EXPANDED_WIDTH);
+        assert_actions_compact("expanded", false);
+        assert_eq!(bar.test_collapse_label().opacity(), 1.0);
+        assert!(bar.test_collapse_label_clip().width() > 60);
         assert_eq!(bar.test_home_label().opacity(), 1.0);
         assert!(bar.test_home_label_clip().width() > 60);
         assert!(
             bar.test_scroll().hadjustment().upper()
                 <= bar.test_scroll().hadjustment().page_size() + 1.0,
-            "expanded list must fit within {EXPANDED_WIDTH}px without horizontal overflow"
+            "expanded list must fit within {DEFAULT_EXPANDED_WIDTH}px without horizontal overflow"
         );
 
+        assert_eq!(bar.splitter.width(), GRAB_WIDTH);
+        assert!(bar.splitter.can_target());
+        assert_eq!(
+            bar.splitter.cursor().unwrap().name().as_deref(),
+            Some("col-resize")
+        );
+        assert!(!bar.begin_resize(40.0));
+        for width in [200, 420, 324] {
+            bar.test_drag(f64::from(width - bar_outer_width()));
+            pump_for(60);
+            assert_eq!(bar_outer_width(), width);
+            assert_eq!(saved_width.get(), width);
+            assert_eq!(placeholder.width(), body.width() - width - 1);
+            assert_actions_compact(&format!("resize-{width}"), false);
+            assert_rows_top_aligned(&bar, 1.0);
+            for row in bar.rows.borrow().iter() {
+                assert!(row.text_clip.width() > 0);
+                for adj in [
+                    row.text_clip.hadjustment(),
+                    bar.scroll.hadjustment(),
+                    bar.collapse_action.label_clip.hadjustment(),
+                    bar.home_action.label_clip.hadjustment(),
+                ] {
+                    assert!(adj.upper() <= adj.page_size() + 1.0, "overflow at {width}");
+                }
+            }
+            assert!(bar.rows.borrow()[0].title_label.layout().is_ellipsized());
+        }
+        assert_eq!(
+            *transitions.borrow(),
+            [true, false, true, false, true, false]
+        );
+        bar.set_collapsed(true);
+        wait_transition_idle(&bar, 800);
+        assert_eq!(bar_outer_width(), 80);
+        assert!(!bar.splitter.can_target());
+        assert!(!bar.begin_resize(78.0));
+        bar.set_collapsed(false);
+        wait_transition_idle(&bar, 800);
+        assert_eq!(bar_outer_width(), 324);
+        assert!(bar.begin_resize(321.0));
+        bar.resize_by(-24.0);
+        bar.set_fullscreen_hidden(true);
+        assert!(!bar.is_transitioning() && !bar.splitter.get_visible());
+        assert_eq!(saved_width.get(), 300);
+        bar.set_fullscreen_hidden(false);
+        bar.splitter
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .filter_map(Result::ok)
+            .find_map(|c| c.downcast::<gtk4::GestureClick>().ok())
+            .unwrap()
+            .emit_by_name::<()>("pressed", &[&2i32, &3.0f64, &40.0f64]);
+        pump_for(60);
+        assert_eq!(saved_width.get(), 272);
+        pump_for(1200);
+        let paints = Rc::new(Cell::new(0));
+        let count = paints.clone();
+        let clock = win.frame_clock().unwrap();
+        let id = clock.connect_after_paint(move |_| count.set(count.get() + 1));
+        pump_for(500);
+        clock.disconnect(id);
+        assert_eq!(paints.get(), 0, "idle splitter must not redraw");
+        assert_eq!(bar_outer_width(), 272);
+        transitions.borrow_mut().clear();
+
         // Exercise both one-row and two-row lists in both directions, including
-        // text visibility changes and the final interpolation step.
+        // text visibility changes and strict monotonic button widths (zero snap-back
+        // twitch at the final interpolation frame t = 0.99 -> 1.0).
         for count in [1, 2] {
             bar.sync_tabs(&store.tabs()[..count], store.active_id());
             assert_eq!(bar.test_row_count(), count);
-            for samples in [
-                vec![1.0, 0.99, 0.75, 0.5, 0.26, 0.21, 0.2, 0.05, 0.01, 0.0],
-                vec![0.0, 0.01, 0.05, 0.2, 0.21, 0.26, 0.5, 0.75, 0.99, 1.0],
+            for (expanding, samples) in [
+                (
+                    false,
+                    vec![
+                        1.0, 0.995, 0.99, 0.75, 0.5, 0.26, 0.21, 0.2, 0.05, 0.01, 0.0,
+                    ],
+                ),
+                (
+                    true,
+                    vec![
+                        0.0, 0.01, 0.05, 0.2, 0.21, 0.26, 0.5, 0.75, 0.99, 0.995, 1.0,
+                    ],
+                ),
             ] {
+                let mut prev_cw: Option<f32> = None;
+                let mut prev_hw: Option<f32> = None;
                 for t in samples {
                     bar.test_apply_progress(t);
                     pump_for(30);
                     assert_rows_top_aligned(&bar, t);
-                    assert_collapse_centered("row packing");
-                    assert_home_inside_bar("row packing");
+                    assert_actions_compact("row packing", t <= COLLAPSED_EPS);
+                    let cw = bar
+                        .collapse_button()
+                        .compute_bounds(&shell)
+                        .unwrap()
+                        .width();
+                    let hw = bar.test_home_btn().compute_bounds(&shell).unwrap().width();
+                    if let (Some(pc), Some(ph)) = (prev_cw, prev_hw) {
+                        if expanding {
+                            assert!(
+                                cw >= pc && hw >= ph,
+                                "expanding button width snapped backward at t={t}: collapse {pc}->{cw}, home {ph}->{hw}"
+                            );
+                        } else {
+                            assert!(
+                                cw <= pc && hw <= ph,
+                                "collapsing button width snapped outward at t={t}: collapse {pc}->{cw}, home {ph}->{hw}"
+                            );
+                        }
+                        if t == 1.0 {
+                            assert!(
+                                (cw - pc) <= 2.0 && (hw - ph) <= 2.0,
+                                "end-of-expansion jump too large: collapse {pc}->{cw}, home {ph}->{hw}"
+                            );
+                        }
+                    }
+                    prev_cw = Some(cw);
+                    prev_hw = Some(hw);
                 }
             }
         }
@@ -1693,7 +2092,7 @@ mod tests {
         }
 
         // Intermediate progress widths must NOT be clamped by GTK min-width,
-        // horizontal scroll attempts must stay pinned at 0, header/home icons
+        // horizontal scroll attempts must stay pinned at 0, top/bottom icons
         // must stay fixed at 0 px offset, and row height must decrease smoothly
         // and monotonically from EXPANDED_ROW_H (58 px) to COLLAPSED_ROW_H (40 px)
         // with no last-frame snap.
@@ -1702,16 +2101,16 @@ mod tests {
             bar.test_apply_progress(sample_t);
             pump_for(30);
             assert_eq!(
-                widget_origin_in(bar.collapse_button(), &shell),
-                expanded_btn_pos,
-                "collapse button shifted at t={sample_t}"
+                widget_origin_in(&bar.test_collapse_icon(), &shell),
+                expanded_collapse_icon_pos,
+                "collapse icon shifted at t={sample_t}"
             );
             assert_eq!(
                 widget_origin_in(&bar.test_home_icon(), &shell),
                 expanded_home_icon_pos,
                 "home icon shifted at t={sample_t}"
             );
-            assert_home_inside_bar(&format!("t={sample_t}"));
+            assert_actions_compact(&format!("t={sample_t}"), false);
             let want_h = lerp_i32(COLLAPSED_ROW_H, EXPANDED_ROW_H, sample_t) as f32;
             let sample_geom = bar.test_row_geometry();
             for (i, (card, _)) in sample_geom.iter().enumerate() {
@@ -1732,7 +2131,7 @@ mod tests {
 
         for target_w in [110, 140, 180] {
             let mid_t = (f64::from(target_w) - f64::from(COLLAPSED_WIDTH))
-                / f64::from(EXPANDED_WIDTH - COLLAPSED_WIDTH);
+                / f64::from(DEFAULT_EXPANDED_WIDTH - COLLAPSED_WIDTH);
             bar.test_apply_progress(mid_t);
             pump_for(30);
             assert_eq!(bar.widget().width_request(), target_w);
@@ -1742,16 +2141,16 @@ mod tests {
                 "intermediate transition width {target_w} must not be clamped"
             );
             assert_eq!(
-                widget_origin_in(bar.collapse_button(), &shell),
-                expanded_btn_pos,
-                "collapse button must not shift at width {target_w}"
+                widget_origin_in(&bar.test_collapse_icon(), &shell),
+                expanded_collapse_icon_pos,
+                "collapse icon must not shift at width {target_w}"
             );
             assert_eq!(
                 widget_origin_in(&bar.test_home_icon(), &shell),
                 expanded_home_icon_pos,
                 "home icon must not shift at width {target_w}"
             );
-            assert_home_inside_bar(&format!("{target_w}px"));
+            assert_actions_compact(&format!("{target_w}px"), false);
         }
         bar.test_scroll().hadjustment().set_value(20.0);
         assert_eq!(
@@ -1766,7 +2165,7 @@ mod tests {
         bar.test_click_collapse();
         assert!(bar.is_collapsed());
         assert_eq!(
-            bar.test_collapse_btn().tooltip_text().as_deref(),
+            bar.collapse_button().tooltip_text().as_deref(),
             Some("展开标签栏 · 2 个（Ctrl+B）")
         );
         wait_transition_idle(&bar, 1000);
@@ -1778,19 +2177,20 @@ mod tests {
         );
         assert!(bar.widget().has_css_class(theme::PLAYER_TABS_COLLAPSED));
         assert_eq!(
-            widget_origin_in(bar.collapse_button(), &shell),
-            expanded_btn_pos,
-            "collapse button (x, y) must be identical in collapsed and expanded states"
+            widget_origin_in(&bar.test_collapse_icon(), &shell),
+            expanded_collapse_icon_pos,
+            "collapse icon (x, y) must be identical in collapsed and expanded states"
         );
-        assert_collapse_centered("collapsed");
-        assert_home_inside_bar("collapsed");
+        assert_actions_compact("collapsed", true);
         assert_eq!(
             widget_origin_in(&bar.test_home_icon(), &shell),
             expanded_home_icon_pos,
             "home icon must stay stationary when collapsed"
         );
+        assert_eq!(bar.test_collapse_label().opacity(), 0.0);
+        assert!(!bar.test_collapse_label_clip().is_visible());
         assert_eq!(bar.test_home_label().opacity(), 0.0);
-        assert_eq!(bar.test_home_label_clip().width(), 0);
+        assert!(!bar.test_home_label_clip().is_visible());
         bar.test_home_btn().emit_clicked();
         assert_eq!(focus_main_clicks.get(), 1);
         assert_rows_top_aligned(&bar, 0.0);
@@ -1842,7 +2242,11 @@ mod tests {
         // Mid-flight reversal: start expanding, reverse halfway back to collapsed.
         transitions.borrow_mut().clear();
         bar.set_collapsed(false);
-        pump_for(40);
+        // Drive the actual animation target to its midpoint before dispatching
+        // the next frame. A loaded main loop can skip past a wall-time delay.
+        assert!(bar.is_transitioning() && bar.test_has_active_anim());
+        bar.test_apply_progress(0.5);
+        assert_eq!(bar.current_width_request(), 176);
         bar.set_collapsed(true);
         wait_transition_idle(&bar, 1000);
         assert!(bar.is_collapsed());
@@ -1871,19 +2275,19 @@ mod tests {
             assert!(!bar.is_collapsed());
             assert!(!bar.is_transitioning());
             assert!(!bar.test_has_active_anim());
-            assert_eq!(bar.widget().width_request(), EXPANDED_WIDTH);
+            assert_eq!(bar.widget().width_request(), DEFAULT_EXPANDED_WIDTH);
             assert_eq!(*transitions.borrow(), [true, false]);
             pump_for(30);
-            assert_eq!(bar_outer_width(), EXPANDED_WIDTH);
+            assert_eq!(bar_outer_width(), DEFAULT_EXPANDED_WIDTH);
             assert_eq!(
-                widget_origin_in(bar.collapse_button(), &shell),
-                expanded_btn_pos
+                widget_origin_in(&bar.test_collapse_icon(), &shell),
+                expanded_collapse_icon_pos
             );
             assert_eq!(
                 widget_origin_in(&bar.test_home_icon(), &shell),
                 expanded_home_icon_pos
             );
-            assert_home_inside_bar("reduced-motion expanded");
+            assert_actions_compact("reduced-motion expanded", false);
 
             transitions.borrow_mut().clear();
             bar.set_collapsed(true);
@@ -1895,14 +2299,14 @@ mod tests {
             pump_for(30);
             assert_eq!(bar_outer_width(), COLLAPSED_WIDTH);
             assert_eq!(
-                widget_origin_in(bar.collapse_button(), &shell),
-                expanded_btn_pos
+                widget_origin_in(&bar.test_collapse_icon(), &shell),
+                expanded_collapse_icon_pos
             );
             assert_eq!(
                 widget_origin_in(&bar.test_home_icon(), &shell),
                 expanded_home_icon_pos
             );
-            assert_home_inside_bar("reduced-motion collapsed");
+            assert_actions_compact("reduced-motion collapsed", true);
             settings.set_gtk_enable_animations(true);
         }
 
@@ -1912,26 +2316,27 @@ mod tests {
         pump_for(20);
         bar.set_fullscreen_hidden(true);
         assert!(!bar.widget().is_visible());
+        assert!(!bar.splitter.get_visible());
         assert!(!bar.is_collapsed());
         assert!(!bar.is_transitioning());
         assert!(!bar.test_has_active_anim());
-        assert_eq!(bar.widget().width_request(), EXPANDED_WIDTH);
+        assert_eq!(bar.widget().width_request(), DEFAULT_EXPANDED_WIDTH);
         assert_eq!(*transitions.borrow(), [true, false]);
 
         bar.set_fullscreen_hidden(false);
         assert!(bar.widget().is_visible());
         assert!(!bar.is_collapsed());
         pump_for(30);
-        assert_eq!(bar_outer_width(), EXPANDED_WIDTH);
+        assert_eq!(bar_outer_width(), DEFAULT_EXPANDED_WIDTH);
         assert_eq!(
-            widget_origin_in(bar.collapse_button(), &shell),
-            expanded_btn_pos
+            widget_origin_in(&bar.test_collapse_icon(), &shell),
+            expanded_collapse_icon_pos
         );
         assert_eq!(
             widget_origin_in(&bar.test_home_icon(), &shell),
             expanded_home_icon_pos
         );
-        assert_home_inside_bar("post-fullscreen");
+        assert_actions_compact("post-fullscreen", false);
 
         // Teardown mid-animation cleanly notifies transition end and drops with zero Rc cycles.
         transitions.borrow_mut().clear();

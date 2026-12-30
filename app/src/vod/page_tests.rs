@@ -668,6 +668,8 @@ fn pgc_p3_history_paused_failure_paused_logged_out_and_cli_skip_cloud_and_report
         stat: Default::default(),
         season: None,
         copyright: 1,
+        no_reprint: false,
+        argue_msg: String::new(),
     };
     let ugc = run(assemble_from_info(
         archive_server.logged_in_client(),
@@ -884,6 +886,8 @@ fn archive_chapters_load_logged_out_without_resume_or_heartbeat_and_skip_cli() {
         stat: Default::default(),
         season: None,
         copyright: 1,
+        no_reprint: false,
+        argue_msg: String::new(),
     };
     let v2_body = serde_json::json!({
         "code": 0,

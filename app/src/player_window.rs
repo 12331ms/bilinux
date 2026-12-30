@@ -126,6 +126,7 @@ impl PlayerWindow {
         crate::theme::install();
         let toasts = adw::ToastOverlay::new();
         let window_header = crate::widgets::page_chrome::player_header_bar();
+        window_header.add_css_class(crate::theme::PLAYER_TABS_HEADER);
         window_header.set_show_back_button(false);
 
         let content_host = gtk4::Box::builder()
@@ -155,12 +156,20 @@ impl PlayerWindow {
         // Deferred weak slot so `VerticalTabBar` callbacks hold only a
         // `Weak<PlayerWindow>` without forming an `Rc` cycle.
         let self_weak: Rc<RefCell<Weak<Self>>> = Rc::new(RefCell::new(Weak::new()));
-        let initial_collapsed =
-            crate::appearance::load(&crate::appearance::settings_path()).player_tabs_collapsed;
+        let settings = crate::appearance::load(&crate::appearance::settings_path());
         let tab_bar = VerticalTabBar::new(
             Rc::clone(coordinator.cover_cache()),
-            initial_collapsed,
+            settings.player_tabs_collapsed,
+            settings.player_tabs_width,
             TabBarCallbacks {
+                on_width_saved: Rc::new(|width| {
+                    if let Err(e) = crate::appearance::save_player_tabs_width(
+                        &crate::appearance::settings_path(),
+                        width,
+                    ) {
+                        tracing::warn!(error = %e, "cannot save player_tabs_width");
+                    }
+                }),
                 on_activate: {
                     let weak = Rc::clone(&self_weak);
                     Rc::new(move |id| {
@@ -228,9 +237,7 @@ impl PlayerWindow {
             },
         );
 
-        let collapse_btn = tab_bar.collapse_button();
-        collapse_btn.set_margin_start(18);
-        window_header.pack_start(collapse_btn);
+        window_header.pack_start(tab_bar.collapse_button());
 
         body.append(tab_bar.widget());
         body.append(&content_host);
@@ -264,8 +271,7 @@ impl PlayerWindow {
         *self_weak.borrow_mut() = Rc::downgrade(&this);
 
         // Fullscreen hides the full-width header bar, hides the vertical tab
-        // bar (0 px without mutating collapsed preference), and clears the
-        // 1 px L-shaped surface border synchronously (zero animation/frames).
+        // bar synchronously without mutating the collapsed preference.
         {
             let weak = Rc::downgrade(&this);
             let fs_id = window.connect_notify_local(Some("fullscreened"), move |w, _| {
@@ -1686,22 +1692,41 @@ mod tests {
             (pt.x(), pt.y())
         };
 
-        // Full-width fused header controls & centered title must stay at 0 px offset
-        // across expanded (t = 1.0), mid-transition (t = 0.5), and collapsed (t = 0.0).
-        let exp_collapse = origin_in_shell(pw.tab_bar.collapse_button().upcast_ref());
+        // Full-width fused header controls & centered title stay anchored across
+        // expanded (t = 1.0), mid-transition (t = 0.5), and collapsed (t = 0.0),
+        // with matching 8 px corner margins on both collapse and home buttons.
+        let collapse = pw.tab_bar.collapse_button();
+        let collapse_icon = pw.tab_bar.test_collapse_icon();
+        let home_icon = pw.tab_bar.test_home_icon();
+        let exp_collapse_icon = origin_in_shell(collapse_icon.upcast_ref());
+        let exp_home_icon = origin_in_shell(home_icon.upcast_ref());
         let exp_title = origin_in_shell(title_label.upcast_ref());
-        let collapse_bounds = pw
+        assert!(collapse.is_ancestor(&pw.window_header));
+        let header_bounds = pw.window_header.compute_bounds(&shell).unwrap();
+        assert_eq!(header_bounds.width(), shell.width() as f32);
+        let collapse_bounds = collapse.compute_bounds(&shell).expect("collapse bounds");
+        let home_bounds = pw
             .tab_bar
-            .collapse_button()
+            .test_home_btn()
             .compute_bounds(&shell)
-            .expect("collapse bounds");
-        let collapse_cx = collapse_bounds.x() + collapse_bounds.width() * 0.5;
-        assert!(
-            (collapse_cx - 40.0).abs() <= 2.0
-                && collapse_bounds.x() + collapse_bounds.width() < 80.0,
-            "collapse button must center over 80px sidebar without crossing seam: {collapse_bounds:?}"
+            .expect("home bounds");
+        assert_eq!(
+            (
+                collapse_bounds.x(),
+                collapse_bounds.y(),
+                collapse_bounds.height()
+            ),
+            (8.0, 8.0, 36.0)
         );
-        // `content_host` draws continuous 1 px top + 1 px left L-border.
+        assert_eq!(
+            (
+                home_bounds.x(),
+                shell.height() as f32 - (home_bounds.y() + home_bounds.height()),
+                home_bounds.height(),
+            ),
+            (8.0, 8.0, 36.0)
+        );
+        // `content_host` draws continuous 1 px top + 1 px left right-angle L-border.
         let surface_bounds = pw
             .content_host
             .compute_bounds(&shell)
@@ -1716,9 +1741,14 @@ mod tests {
             pw.tab_bar.test_apply_progress(t);
             pump();
             assert_eq!(
-                origin_in_shell(pw.tab_bar.collapse_button().upcast_ref()),
-                exp_collapse,
-                "collapse button moved at t={t}"
+                origin_in_shell(collapse_icon.upcast_ref()),
+                exp_collapse_icon,
+                "collapse icon moved at t={t}"
+            );
+            assert_eq!(
+                origin_in_shell(home_icon.upcast_ref()),
+                exp_home_icon,
+                "home icon moved at t={t}"
             );
             assert_eq!(
                 origin_in_shell(title_label.upcast_ref()),
@@ -1731,13 +1761,18 @@ mod tests {
                 .compute_bounds(&shell)
                 .expect("bar bounds")
                 .width();
+            let cb = collapse.compute_bounds(&shell).expect("collapse bounds");
             let hb = pw
                 .tab_bar
                 .test_home_btn()
                 .compute_bounds(pw.tab_bar.widget())
                 .expect("home bounds");
             assert!(
-                hb.x() >= 0.0 && hb.x() + hb.width() <= bar_w + 0.5,
+                cb.x() == 8.0 && cb.y() == 8.0 && cb.x() + cb.width() <= bar_w - 8.0 + 0.5,
+                "collapse button {cb:?} must stay aligned inside tab bar ({bar_w}) at t={t}"
+            );
+            assert!(
+                hb.x() == 8.0 && hb.x() + hb.width() <= bar_w + 0.5,
                 "home button {hb:?} must stay inside tab bar ({bar_w}) at t={t}"
             );
         }
@@ -1752,7 +1787,14 @@ mod tests {
             "long title inflated full-width player header min width: {min_header_w}"
         );
 
-        // Ctrl+B toggles sidebar collapsed state (272 <-> 80) and persists to appearance.json.
+        pw.tab_bar.test_drag(60.0);
+        pump();
+        assert_eq!(pw.tab_bar.current_width_request(), 332);
+        assert_eq!(
+            crate::appearance::load(&crate::appearance::settings_path()).player_tabs_width,
+            332
+        );
+        // Ctrl+B keeps the resized width across a reversal.
         assert!(!pw.tab_bar.is_collapsed());
         assert_eq!(
             pw.handle_tab_shortcut(gdk::Key::b, gdk::ModifierType::CONTROL_MASK),
@@ -1778,6 +1820,7 @@ mod tests {
         }
         assert!(!pw.tab_bar.is_transitioning());
 
+        assert_eq!(pw.tab_bar.current_width_request(), 332);
         // Ctrl+Tab cycles forward t1 -> t2; Ctrl+Shift+ISO_Left_Tab cycles back t2 -> t1.
         assert_eq!(
             pw.handle_tab_shortcut(gdk::Key::Tab, gdk::ModifierType::CONTROL_MASK),
@@ -1794,15 +1837,16 @@ mod tests {
         assert_eq!(pw.tabs.borrow().active_id(), Some(t1));
         pw.cancel_pending_switch();
 
-        // Fullscreen hides full-width header + sidebar (0 px) and removes 1 px L-border;
-        // exit restores all three synchronously.
+        // Fullscreen hides full-width header + sidebar and clears 1 px L-border synchronously.
         pw.apply_expanded_chrome(true);
         assert!(!pw.window_header.is_visible());
         assert!(!pw.tab_bar.widget().is_visible());
+        assert!(!pw.tab_bar.test_home_btn().is_visible());
         assert!(
             pw.content_host
                 .has_css_class(crate::theme::PLAYER_SURFACE_FULLSCREEN)
         );
+        assert_eq!(pw.content_host.overflow(), gtk4::Overflow::Visible);
         pump();
         let fs_bounds = pw.content_host.compute_bounds(&shell).expect("fs bounds");
         assert_eq!(fs_bounds.x(), 0.0);
@@ -1817,6 +1861,7 @@ mod tests {
             !pw.content_host
                 .has_css_class(crate::theme::PLAYER_SURFACE_FULLSCREEN)
         );
+        assert_eq!(pw.content_host.overflow(), gtk4::Overflow::Visible);
         pump();
         let restored_bounds = pw
             .content_host

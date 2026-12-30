@@ -10,8 +10,7 @@
 //! expanded; size request, CSS min size / padding / border 0). Everything
 //! is drawn from the allocation: the circle's centre is the allocation's
 //! centre (the capsule's left circle the same point), and the glyph's two
-//! arms cross exactly there, with equal arms and the same 1 px stroke as
-//! the outline. `SIZE` is odd so that centre is a half pixel: a 1 px
+//! arms cross exactly there, with equal arms and a 1 px stroke. `SIZE` is odd so that centre is a half pixel: a 1 px
 //! stroke through it fills whole device pixels at scale 1 and 2 (and the
 //! row's guide line, also centred on a half pixel, goes through the same
 //! point; see `reply_row::toggle_margins`). At fractional scales nothing
@@ -22,8 +21,8 @@
 //! does not take focus on click: a focus grab inside the `ListView` makes
 //! GTK scroll the row fully into view first (`set_focus_child`), which
 //! moved a partly visible row for a frame before the panel re-anchored.
-//! The outline and glyph are stroked in `snapshot` from `widget.color()`;
-//! the hover tint is the flat button's CSS background, rounded by
+//! The glyph is stroked in `snapshot` from `widget.color()`;
+//! the tonal fill is the flat button's CSS background, rounded by
 //! `theme::REPLY_TOGGLE`.
 
 use std::cell::Cell;
@@ -31,16 +30,14 @@ use std::cell::Cell;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
-use gtk4::{gdk, graphene, gsk};
+use gtk4::{gdk, gsk};
 
 use crate::theme;
 
 /// Circle diameter and capsule height (px); odd, see the module docs.
 pub const SIZE: i32 = 21;
-/// Outline and glyph stroke (px).
+/// Glyph stroke (px).
 const STROKE: f32 = 1.0;
-/// Outline: 1 px, a bit stronger than the guides (25 %).
-const OUTLINE_ALPHA: f32 = 0.45;
 const GLYPH_ALPHA: f32 = 0.75;
 /// Half length of the minus / plus arms (px).
 const GLYPH_ARM: f32 = 4.5;
@@ -104,16 +101,6 @@ mod imp {
             let tint =
                 |alpha: f32| gdk::RGBA::new(fg.red(), fg.green(), fg.blue(), fg.alpha() * alpha);
             let stroke = gsk::Stroke::new(STROKE);
-            // Outline inset half a stroke: it covers exactly the
-            // allocation's outer ring, so guide ends at the top / bottom
-            // edge meet it.
-            let half = STROKE / 2.0;
-            let outline = gsk::PathBuilder::new();
-            outline.add_rounded_rect(&gsk::RoundedRect::from_rect(
-                graphene::Rect::new(half, half, w - STROKE, h - STROKE),
-                h / 2.0 - half,
-            ));
-            snapshot.append_stroke(&outline.to_path(), &stroke, &tint(OUTLINE_ALPHA));
             // Glyph: arms crossing at the (left) circle's centre.
             let (cx, cy) = glyph_centre(w, h);
             let glyph = gsk::PathBuilder::new();

@@ -2,7 +2,7 @@
 """Audit bilinux UI visual consistency guardrails.
 
 Checks nine invariants across `app/src/`, `app/assets/icons/`, and `docs/ui/`:
-  1. Bundled icon integrity (0 raw `-symbolic` outside icons.rs, 0 iconless
+  1. Bundled icon integrity (0 raw `-symbolic` outside icons.rs, no empty icon names, 0 iconless
      `ViewStack::add_titled(`, 4-way 1:1 sync across icons.rs / ALL / XML / SVGs,
      normalized SVG attributes, no duplicate SVG content, no unused icon constants).
   2. CSS provider priority control (`STYLE_PROVIDER_PRIORITY` only in theme.rs
@@ -21,7 +21,7 @@ Checks nine invariants across `app/src/`, `app/assets/icons/`, and `docs/ui/`:
   8. Interaction base class consistency (every production file outside `theme.rs`
      using `theme::INTERACT_DONE` must also reference `theme::INTERACT_BTN`).
   9. PC desktop design principles integrity (`docs/ui/pc-desktop-design.md`
-     exists with all 6 principle anchors, is routed in `ui/index.md` and
+     exists with all 7 principle anchors, is routed in `ui/index.md` and
      `design-system.md`, and is anchored in `AGENTS.md`; D2 anti-regression
      checks forbid `panel_header(`/`FlowBox` in `intro.rs`, left-aligned
      `ViewSwitcher` in `layout_build.rs`, and `focus_main_button(` in
@@ -29,7 +29,7 @@ Checks nine invariants across `app/src/`, `app/assets/icons/`, and `docs/ui/`:
      `player.rs` and resting `var(--osd-fill)` on `.bilinux-osd-val > button`;
      D4 guards forbid `Align::Center` in `dyn_action_row.rs` `claiming_cell`/
      `Button::builder` and inset or nonzero-spread layers in `CARD_SHADOWS_*`;
-     shared action menus match native feed context-menu metrics and fill each row).
+     neutral perimeter strokes are forbidden; shared action menus match native feed context-menu metrics and fill each row).
 
 Run from anywhere. Exit codes: 0 (PASS), 1 (FAIL), 2 (CLI usage error).
 Last line: RESULT ui-audit PASS|FAIL errors=N warnings=M
@@ -58,6 +58,7 @@ PC_DESKTOP_REQUIRED_ANCHORS: tuple[str, ...] = (
     "对齐与对称",
     "简约与呼吸感",
     "弹出菜单 / popover 列表",
+    "全局禁止灰线外描边",
 )
 
 # Documented fixed-color exceptions in ordinary-UI CSS files (synced with theme.rs tests).
@@ -117,7 +118,9 @@ MENU_MODEL_CALL_RE = re.compile(r"\.\s*menu_model\s*\(")
 SET_MENU_MODEL_CALL_RE = re.compile(r"(?:\.|::)\s*set_menu_model\s*\(")
 PUB_CONST_STR_RE = re.compile(r'^pub const ([A-Z0-9_]+):\s*&str\s*=\s*"([^"]+)";', re.MULTILINE)
 CSS_FN_DECL_RE = re.compile(r"^(?:pub(?:\(crate\))?\s+)?fn\s+([a-z0-9_]+_css)\s*\(", re.MULTILINE)
-CONST_CSS_DECL_RE = re.compile(r"^(?:pub(?:\(crate\))?\s+)?const\s+CSS\s*:\s*&str\s*=", re.MULTILINE)
+CONST_CSS_DECL_RE = re.compile(
+    r"^[ \t]*(?:pub(?:\(crate\))?\s+)?const\s+(?:[A-Z0-9_]+_)?CSS\s*:\s*&str\s*=", re.MULTILINE
+)
 
 
 @dataclass
@@ -532,8 +535,8 @@ class _AuditCache:
         return blocks
 
 
-def _split_css_tokens(value: str) -> list[str]:
-    """Split a CSS property value on whitespace outside parentheses."""
+def _split_css_tokens(value: str, separator: str | None = None) -> list[str]:
+    """Split a CSS value on whitespace or a delimiter outside parentheses."""
     tokens: list[str] = []
     cur: list[str] = []
     depth = 0
@@ -544,7 +547,7 @@ def _split_css_tokens(value: str) -> list[str]:
         elif ch == ")":
             depth = max(0, depth - 1)
             cur.append(ch)
-        elif ch.isspace() and depth == 0:
+        elif depth == 0 and (ch.isspace() if separator is None else ch == separator):
             if cur:
                 tokens.append("".join(cur))
                 cur = []
@@ -568,6 +571,32 @@ def _iter_rs_files(src_dir: Path) -> list[Path]:
 # ---------------------------------------------------------------------------
 # Check 1: Icons
 # ---------------------------------------------------------------------------
+
+
+ICON_CALL_RE = re.compile(
+    r"\b((?:set_|from_|set_from_|set_default_)?icon_name|add_titled_with_icon)\s*\("
+)
+
+
+def check_icon_arguments(text: str, path: str, report: AuditReport) -> None:
+    if "icon_name" not in text and "add_titled_with_icon" not in text:
+        return
+    code = strip_comments_and_strings(text)
+    for call in ICON_CALL_RE.finditer(code):
+        end = _find_matching_delimiter(text, call.end() - 1, "(", ")")
+        arg = text[call.end():end]
+        if call[1] == "add_titled_with_icon":
+            # The title and optional page name may legitimately be empty.
+            arg = arg.rstrip().removesuffix(",").rsplit(",", 1)[-1]
+        invalid = any(
+            not value.strip() or value == "image-missing"
+            for _, value, _ in extract_string_literals(arg)
+        )
+        if invalid or re.search(
+            r"\b(?:unwrap_or_default|String::new)\s*\(\s*\)", strip_comments_and_strings(arg)
+        ):
+            line = text.count("\n", 0, call.start()) + 1
+            report.error(f"{path}:{line}", f"empty icon name in `{call[1]}`; see {ICONS_SPEC}")
 
 
 def check_icons(root: Path, report: AuditReport, cache: _AuditCache | None = None) -> None:
@@ -711,10 +740,11 @@ def check_icons(root: Path, report: AuditReport, cache: _AuditCache | None = Non
     icon_use_group_re = re.compile(r"\buse\s+[^;]*\bicons::\{([^}]+)\}")
 
     for rs_path in cache.rs_files():
-        if rs_path == icons_rs:
-            continue
         text = cache.raw(rs_path)
         rel_path = cache.rel(rs_path)
+        check_icon_arguments(text, rel_path, report)
+        if rs_path == icons_rs:
+            continue
 
         # Raw `-symbolic` check on whole file (matches icons.rs unit test).
         if "-symbolic" in text:
@@ -1166,6 +1196,105 @@ def check_interact_base_class(
 # ---------------------------------------------------------------------------
 
 
+# Only the rail facing side and fused L-surfaces own structural chrome seams.
+# A card or companion selector must never inherit the exception.
+CHROME_DIVIDERS = {
+    ".bilinux-rail-left": "border-right",
+    ".bilinux-rail-right": "border-left",
+    ".bilinux-rail-top": "border-bottom",
+    ".bilinux-rail-bottom": "border-top",
+}
+FUSED_L_SURFACES = {".bilinux-page-surface", ".bilinux-player-surface"}
+
+EDGELESS_RE = re.compile(
+    r"\.bilinux-(?:rail(?:-left|-right|-top|-bottom)?|shell-\w+|page-(?:toolbar|header|surface)"
+    r"|player-(?:surface|tabs(?:-bottom)?)|parts-row(?:-first|-last)?)\b|\.(?:boxed-list|card)\b"
+    r"|^button\b|^contents\b|\.bilinux-whisper-bubble-\w+\b"
+)
+STROKE_RE = re.compile(
+    r"\b(border(?:-(?:top|bottom|left|right))?(?:-(?:width|color))?|outline(?:-width)?|box-shadow)\s*:\s*([^;}]+)",
+    re.I,
+)
+HARD_RING_RE = re.compile(r"(?<![\w.-])(?:0(?:px)?\s+){3}1(?:\.0+)?px\b", re.I)
+
+
+def check_borderless_surfaces(root: Path, report: AuditReport, cache: _AuditCache) -> None:
+    # Explicitly cancel native 1px shadow rings, even when our own CSS never
+    # sets a border. A search for new strokes alone misses deleted overrides.
+    required = {".boxed-list", ".card", "popover > contents"}
+
+    def inspect(path: str, line: int, css: str) -> None:
+        clean = _strip_css_comments(css)
+        for rule in re.finditer(r"([^{}]+)\{([^{}]*)\}", clean):
+            selector, body = rule.groups()
+            if path == "app/src/theme.rs":
+                props = {m[1]: m[2].strip() for m in STROKE_RE.finditer(body)}
+                if props.get("border") in ("0", "none") and "box-shadow" in props:
+                    required.difference_update(s.strip() for s in selector.split(","))
+            if path == "app/src/theme/widget-style.css":
+                # The generator writes one rule per line. Preserve native
+                # high-contrast controls and the menu radio indicator.
+                start = clean.rfind("\n", 0, rule.start()) + 1
+                high_contrast = clean.startswith("@media (prefers-contrast: more)", start)
+                if selector.strip() == "popover.menu radio" or (
+                    high_contrast and "button" in selector and ".card" not in selector
+                ):
+                    continue
+            # Only the dedicated drag handle may paint the player seam.
+            # Never exempt a parent surface or a comma-separated companion.
+            subjects = [re.split(r"[\s>+~]+", part.strip())[-1] for part in selector.split(",")]
+            edgeless = any(EDGELESS_RE.search(node) for node in subjects)
+            if ("--bilinux-line" in body and edgeless
+                    and re.search(r"background-size\s*:[^;}]*\b1px\b", body)
+                    and any(EDGELESS_RE.search(node) and node != ".bilinux-player-tabs-splitter"
+                            for node in subjects)):
+                number = line + clean.count("\n", 0, rule.start(2))
+                report.error(f"{path}:{number}", f"gray perimeter stroke in background; see {PC_DESKTOP_SPEC}")
+            sides = set()
+            for decl in STROKE_RE.finditer(body):
+                prop, value = decl[1].lower(), decl[2].lower()
+                if prop == "box-shadow":
+                    # Inspect layers independently, including inset and multiline rings.
+                    bad = any(
+                        HARD_RING_RE.search(layer)
+                        and "--accent-" not in layer
+                        and "--bilinux-focus-ring" not in layer
+                        for layer in _split_css_tokens(value, ",")
+                    )
+                else:
+                    if "var(--osd-line)" in value and path == "app/src/pages/player.rs":
+                        continue
+                    if "--accent-" in value or "--bilinux-focus-ring" in value:
+                        continue
+                    if subjects and all(node in FUSED_L_SURFACES for node in subjects):
+                        if (prop == "border-color" and value.strip() == "var(--bilinux-line)") or (
+                            prop == "border-top-width" and value.strip() == "1px"
+                        ):
+                            continue
+                    bad = bool(re.search(r"(?<![\w.-])1(?:\.0+)?px\b", value))
+                    if prop.endswith("-color") and "--bilinux-line" in value:
+                        bad = True
+                    side = prop.removesuffix("-width").removesuffix("-color")
+                    if bad and side in ("border-top", "border-bottom", "border-left", "border-right"):
+                        sides.add(side)
+                        structural = (
+                            value.strip() == "1px solid var(--bilinux-line)"
+                            and all(CHROME_DIVIDERS.get(node) == prop for node in subjects)
+                        )
+                        bad = len(sides) > 1 or (edgeless and not structural)
+                if bad:
+                    number = line + clean.count("\n", 0, rule.start(2) + decl.start())
+                    report.error(f"{path}:{number}", f"gray perimeter stroke `{decl[0]}`; see {PC_DESKTOP_SPEC}")
+
+    for path, rel, skip in _iter_css_source_files(root, include_player=True, cache=cache):
+        for _, start, css, _, _ in cache.css_blocks(path, skip_fns=skip):
+            inspect(rel, start, css)
+    for path in sorted((root / "app" / "src").rglob("*.css")):
+        inspect(cache.rel(path), 1, cache.raw(path))
+    for selector in sorted(required):
+        report.error("app/src/theme.rs", f"missing native perimeter reset for `{selector}`")
+
+
 def check_pc_desktop_design(
     root: Path, report: AuditReport, cache: _AuditCache | None = None
 ) -> None:
@@ -1473,6 +1602,7 @@ def audit(root: Path) -> AuditReport:
     check_status_pages(root, report, cache)
     check_menu_buttons(root, report, cache)
     check_interact_base_class(root, report, cache)
+    check_borderless_surfaces(root, report, cache)
     check_pc_desktop_design(root, report, cache)
     check_popup_menus(root, report, cache)
     return report

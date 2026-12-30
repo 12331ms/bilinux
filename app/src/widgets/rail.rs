@@ -806,7 +806,9 @@ fn install_css() {
 pub(crate) const CSS: &str = r"
 .bilinux-rail {
   padding: 0;
-  background-color: var(--sidebar-bg-color);
+  border: 0;
+  box-shadow: none;
+  background-color: var(--window-bg-color);
   color: var(--window-fg-color);
 }
 .bilinux-rail-vertical { min-width: 80px; }
@@ -903,7 +905,7 @@ button.bilinux-rail-btn:checked image {
   border-radius: var(--bilinux-radius-pill);
   outline: 0 solid transparent;
   outline-offset: 2px;
-  background-color: var(--sidebar-bg-color);
+  background-color: var(--window-bg-color);
   transition: border-color 140ms ease-in;
 }
 button.bilinux-rail-acct:hover .bilinux-rail-acct-ring {
@@ -1121,6 +1123,16 @@ mod tests {
                 .build();
             window.present();
             pump_for(std::time::Duration::from_millis(150));
+            let edge = match side {
+                RailSide::Left => "right",
+                RailSide::Right => "left",
+                RailSide::Top => "bottom",
+                RailSide::Bottom => "top",
+            };
+            assert!(CSS.contains(&format!(
+                ".bilinux-rail-{} {{ border-{edge}: 1px solid var(--bilinux-line); }}",
+                side.as_str()
+            )));
             assert_eq!(rail.orientation(), side.orientation());
             assert!(rail.has_css_class(&format!("bilinux-rail-{}", side.as_str())));
             assert_eq!(rail.imp().selected.get(), Some(NavId::Messages));

@@ -1459,6 +1459,8 @@ mod tests {
                     .collect(),
             }),
             copyright: 1,
+            no_reprint: false,
+            argue_msg: String::new(),
         }
     }
 

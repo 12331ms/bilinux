@@ -171,6 +171,8 @@ fn pgc_detail_page_reuses_player_tree_and_rebinds_capabilities_widget_checks() {
         stat: Default::default(),
         season: None,
         copyright: 1,
+        no_reprint: false,
+        argue_msg: String::new(),
     };
     let archive = || {
         let mut prepared = run(vod::prepare_cid(
@@ -461,6 +463,8 @@ fn orientation_info(bvid: &str, aid: u64, cid: u64, w: u32, h: u32) -> bili_api:
         stat: Default::default(),
         season: None,
         copyright: 1,
+        no_reprint: false,
+        argue_msg: String::new(),
     }
 }
 
@@ -1252,6 +1256,8 @@ fn pgc_autoplay_menu_downgrade_abort_queue_and_guest_teardown_widget_checks() {
         stat: Default::default(),
         season: None,
         copyright: 1,
+        no_reprint: false,
+        argue_msg: String::new(),
     };
     let mut ugc_prepared = run(vod::prepare_cid(
         q_client.clone(),
@@ -2270,6 +2276,8 @@ fn pgc_interactions_danmaku_comments_share_and_up_info_widget_checks() {
         stat: Default::default(),
         season: None,
         copyright: 1,
+        no_reprint: false,
+        argue_msg: String::new(),
     };
     let ugc_prepared = run(vod::prepare_cid(
         server.logged_in_client(),
@@ -2331,6 +2339,8 @@ fn orientation_helpers_handle_missing_dims_and_dar_boundary() {
             stat: Default::default(),
             season: None,
             copyright: 1,
+            no_reprint: false,
+            argue_msg: String::new(),
         })
     };
     assert_eq!(
@@ -2744,6 +2754,8 @@ fn autoplay_switch_edge_cases_widget_checks() {
         stat: Default::default(),
         season: None,
         copyright: 1,
+        no_reprint: false,
+        argue_msg: String::new(),
     };
 
     playback_mode::set(PlaybackMode::PauseAtEnd).expect("seed PauseAtEnd");
@@ -3159,6 +3171,8 @@ fn player_focus_parking_click_recovery_and_idle_paints_widget_checks() {
         stat: Default::default(),
         season: None,
         copyright: 1,
+        no_reprint: false,
+        argue_msg: String::new(),
     };
     let mut prepared = run(vod::prepare_cid(
         client.clone(),
@@ -3597,6 +3611,8 @@ fn capture_space_pauses_from_button_and_thread_but_yields_to_inputs_and_popovers
         stat: Default::default(),
         season: None,
         copyright: 1,
+        no_reprint: false,
+        argue_msg: String::new(),
     };
     let mut prepared = run(vod::prepare_cid(
         client.clone(),
@@ -3902,6 +3918,8 @@ fn episode_nav_related_and_pgc_chapters_body() {
         stat: Default::default(),
         season: None,
         copyright: 1,
+        no_reprint: false,
+        argue_msg: String::new(),
     };
     let mut initial = run(vod::prepare_cid(
         server.client(),

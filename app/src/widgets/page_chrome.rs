@@ -490,8 +490,7 @@ mod tests {
         assert!(bin.vexpands());
         assert_eq!(bin.child().as_ref(), Some(content.upcast_ref()));
 
-        // Docked Left / Right fusion: rail drops its 1 px border across all pages,
-        // and both page_toolbar and player_toolbar start content at x = 81 px.
+        // Both page_toolbar and player_toolbar start content at x = 81 px.
         let rail = Rail::new(&NavId::CONFIGURABLE, RailSide::Left);
         let stack = gtk4::Stack::new();
         stack.set_transition_type(gtk4::StackTransitionType::None);
@@ -559,7 +558,7 @@ mod tests {
         pump_for(std::time::Duration::from_millis(150));
 
         // Outer Left shell on page_toolbar: rail has no right border -> 80 px outer width;
-        // surface starts at x = 80 and draws its own 1 px left + 1 px top border (content x = 81).
+        // surface starts at x = 80 and draws its own 1 px left + 1 px top L-border (content x = 81).
         assert_eq!(rail.width(), 80);
         assert_eq!(rail.compute_bounds(&shell).unwrap().width(), 80.0);
         assert_eq!(surface.compute_bounds(&shell).unwrap().x(), 80.0);
@@ -568,6 +567,12 @@ mod tests {
         assert_eq!(surface.height() as f32, surface_bounds.height() - 1.0);
         let page_content_x = bin.compute_bounds(&shell).unwrap().x();
         assert_eq!(page_content_x, 81.0);
+        let header_bounds = header.compute_bounds(&shell).unwrap();
+        assert_eq!(header_bounds.x(), 80.0);
+        assert_eq!(
+            header_bounds.y() + header_bounds.height(),
+            surface_bounds.y()
+        );
 
         // Nested Left preview shell also fuses its own 80 px rail and 1 px left surface border.
         assert_eq!(preview_rail.width(), 80);
@@ -622,6 +627,11 @@ mod tests {
         assert_eq!(rail.compute_bounds(&shell).unwrap().width(), 80.0);
         let player_surface_bounds = player_chrome.surface.compute_bounds(&shell).unwrap();
         assert_eq!(player_surface_bounds.x(), 80.0);
+        let header_bounds = player_chrome.header.compute_bounds(&shell).unwrap();
+        assert_eq!(
+            header_bounds.y() + header_bounds.height(),
+            player_surface_bounds.y()
+        );
         assert_eq!(
             player_chrome.surface.width() as f32,
             player_surface_bounds.width() - 1.0
@@ -652,6 +662,7 @@ mod tests {
                 .surface
                 .has_css_class(theme::PLAYER_SURFACE_FULLSCREEN)
         );
+        assert_eq!(player_chrome.surface.overflow(), gtk4::Overflow::Visible);
         pump_for(std::time::Duration::from_millis(80));
         let fs_bounds = player_chrome
             .surface
@@ -669,6 +680,7 @@ mod tests {
                 .surface
                 .has_css_class(theme::PLAYER_SURFACE_FULLSCREEN)
         );
+        assert_eq!(player_chrome.surface.overflow(), gtk4::Overflow::Visible);
         pump_for(std::time::Duration::from_millis(80));
         let restored_bounds = player_chrome.surface.compute_bounds(&shell).unwrap();
         assert_eq!(
@@ -714,11 +726,10 @@ mod tests {
 
         // Standalone PlayerWindow fused full-width chrome:
         // SHELL_LEFT + PAGE_TOOLBAR vertical shell -> full-width `player_header_bar`
-        // + `focus_main_button` above horizontal body [sidebar, `PLAYER_SURFACE`
-        // (`Overflow::Visible`, continuous 1 px L-border, zero radius) ->
+        // above horizontal body [sidebar, `PLAYER_SURFACE`
+        // (`Overflow::Visible`, zero radius) ->
         // external-header `NavigationPage`]. Keeps title buttons even while main
-        // shell hides them (RailSide::Top), propagates title changes, and clears
-        // borders cleanly in fullscreen.
+        // shell hides them (RailSide::Top), and propagates title changes.
         set_show_page_window_controls(false);
         let standalone_header = player_header_bar();
         standalone_header.set_show_back_button(false);
@@ -729,7 +740,7 @@ mod tests {
         });
         assert!(focus_btn.has_css_class("flat"));
         assert!(focus_btn.has_css_class(theme::ICON_BTN));
-        standalone_header.pack_start(&focus_btn);
+        // The standalone header has no sidebar actions.
         let standalone_content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         standalone_content.set_hexpand(true);
         standalone_content.set_vexpand(true);
@@ -789,6 +800,9 @@ mod tests {
         assert!(standalone_header.shows_end_title_buttons());
         assert!(!standalone_header.shows_back_button());
         let host_bounds = content_host.compute_bounds(&player_shell).unwrap();
+        let header_bounds = standalone_header.compute_bounds(&player_shell).unwrap();
+        assert_eq!(header_bounds.width(), player_shell.width() as f32);
+        assert_eq!(header_bounds.y() + header_bounds.height(), host_bounds.y());
         assert_eq!(content_host.width() as f32, host_bounds.width() - 1.0);
         assert_eq!(content_host.height() as f32, host_bounds.height() - 1.0);
         assert_eq!(player_win.title().as_deref(), Some("独立播放窗标题"));

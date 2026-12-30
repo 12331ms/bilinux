@@ -364,7 +364,7 @@ def define_families():
     F = {}
     F["label: color"] = (node_pred(["label"], LABEL_CLASSES), ["color"],
                          "label { color: inherit; }")
-    F["tooltip"] = (node_pred(["tooltip"]), ["background-color", "color", "border-radius", "border"], "")
+    F["tooltip"] = (node_pred(["tooltip"]), ["background-color", "color", "border-radius"], "")
     F["separator"] = (node_pred(["separator"]), ["color", "margin", "padding"],
                       "separator { color: inherit; margin: 0; padding: 0; }")
     F["button: radius / outline"] = (node_pred(["button"], BUTTON_CLASSES), ["border-radius", "outline"], "")
@@ -454,7 +454,14 @@ def restate(path, out_path, only=None):
             msel = [s for s in sels if pred(s)]
             if not msel:
                 continue
+            # The app layer owns card and menu surfaces in every palette.
+            # Do not reintroduce Adwaita's decorative rings when regenerating.
             kd = [(p, v) for p, v in decls if p in rel]
+            if all("card" in subj_classes(s) or ".circular-buttons" in s for s in msel):
+                kd = [(p, v) for p, v in kd if "--accent-" in v or not (
+                    (p == "box-shadow" and re.search(r"\b0 0 0 1px\b", v))
+                    or (p == "outline" and v.startswith("1px "))
+                )]
             if not kd:
                 continue
             body = " ".join(f"{p}: {v};" for p, v in kd)

@@ -86,6 +86,7 @@ def build_clean_repo(root: Path) -> None:
         "  --bilinux-radius-pill: 9999px;\n"
         "  --bilinux-qr-bg: #ffffff;\n"
         "}\n"
+        ".boxed-list, .card, popover > contents { border: 0; box-shadow: none; }\n"
         ".bilinux-status-page {\n"
         "  border-radius: 0;\n"
         "}\n"
@@ -148,7 +149,7 @@ def build_clean_repo(root: Path) -> None:
     )
     (spec_ui / "pc-desktop-design.md").write_text(
         "# PC 桌面端设计\n\n"
-        "1. 大热区\n2. 去冗余\n3. 信息去重\n4. 带单位\n5. 对齐与对称\n6. 简约与呼吸感\n弹出菜单 / popover 列表\n",
+        "1. 大热区\n2. 去冗余\n3. 信息去重\n4. 带单位\n5. 对齐与对称\n6. 简约与呼吸感\n全局禁止灰线外描边\n弹出菜单 / popover 列表\n",
         encoding="utf-8",
     )
     (spec_ui / "index.md").write_text(
@@ -202,6 +203,25 @@ class CleanAndCliTests(FixtureCase):
 
 
 class IconGuardTests(FixtureCase):
+    def test_empty_icon_arguments_and_fallbacks(self):
+        root = self.make_repo()
+        page = root / "app/src/pages/extra.rs"
+        for call in (
+            'btn.set_icon_name("")', 'row.icon_name(" ")', 'status.set_icon_name(Some(""))',
+            'content.set_icon_name(icon.unwrap_or(""))', 'btn.set_icon_name(icon.unwrap_or_default())',
+            'gtk4::Image::from_icon_name(r#""#)', 'stack.add_titled_with_icon(&page, None, "页", "",)',
+            'image.set_from_icon_name(Some("image-missing"))',
+        ):
+            with self.subTest(call=call):
+                page.write_text(f"fn bad() {{ {call}; }}", encoding="utf-8")
+                self.assertTrue(any("empty icon name" in e for e in ui_audit.audit(root).errors))
+        page.write_text(
+            '// btn.set_icon_name("")\nfn ok() { label.set_label(""); image.set_icon_name(None);'
+            ' stack.add_titled_with_icon(&page, None, "", icons::HOME); }',
+            encoding="utf-8",
+        )
+        self.assertEqual(ui_audit.audit(root).errors, [])
+
     def test_raw_symbolic_string_fails_but_comment_passes(self):
         root = self.make_repo()
         page = root / "app" / "src" / "pages" / "extra.rs"
@@ -375,13 +395,112 @@ class BorderRadiusGuardTests(FixtureCase):
             'pub(crate) const CSS: &str = r"\n'
             ".bilinux-rail-left {\n"
             "  border-radius: var(--bilinux-radius-pill);\n"
-            "  border-top-left-radius: var(--bilinux-surface-tl-r, 0px);\n"
-            "  border-bottom-left-radius: var(--bilinux-shell-radius);\n"
+            "  border-top-left-radius: var(--bilinux-radius-md, 0px);\n"
+            "  border-bottom-left-radius: var(--bilinux-radius-2xl);\n"
             "  border-bottom-right-radius: 0;\n"
             "  border-top-right-radius: 2px;\n"
             "}\n"
             '";\n'
             'pub fn apply(side: &str) { w.add_css_class(&format!("bilinux-rail-{side}")); }\n',
+            encoding="utf-8",
+        )
+        self.assertEqual(ui_audit.audit(root).errors, [])
+
+
+class BorderlessTests(FixtureCase):
+    def test_native_shadow_reset_cannot_be_deleted(self):
+        root = self.make_repo()
+        theme = root / "app/src/theme.rs"
+        original = theme.read_text(encoding="utf-8")
+        for selector in (".boxed-list", ".card", "popover > contents"):
+            with self.subTest(selector=selector):
+                theme.write_text(original.replace(selector, ".other"), encoding="utf-8")
+                errors = ui_audit.audit(root).errors
+                self.assertTrue(any(f"missing native perimeter reset for `{selector}`" in e for e in errors))
+
+    def test_rejects_perimeters_in_embedded_and_standalone_styles(self):
+        root = self.make_repo()
+        for selector, decl in (
+            (".boxed-list", "border: 1px solid var(--bilinux-line)"),
+            ("button", "border: solid 1px color-mix(in srgb, currentColor 12%, transparent)"),
+            (".card", "outline: 1px solid gray"),
+            ("popover > contents", "box-shadow: 0 2px 8px gray,\n inset 0 0 0 1px var(--bilinux-line)"),
+            ("label", "box-shadow: 0px 0px 0px 1px currentColor"),
+            (".bilinux-rail-left", "border-left: 1px solid var(--bilinux-line)"),
+            (".bilinux-rail-left", "border-right: 1px solid gray"),
+            (".bilinux-rail-right", "border-right: 1px solid var(--bilinux-line)"),
+            (".bilinux-rail-top", "border-top: 1px solid var(--bilinux-line)"),
+            (".bilinux-rail-bottom", "border-bottom: 1px solid var(--bilinux-line)"),
+            ("headerbar.bilinux-page-header", "border-top: 1px solid var(--bilinux-line)"),
+            ("headerbar.bilinux-page-header", "border-bottom: 1px solid var(--bilinux-line)"),
+            ("headerbar.bilinux-page-header, .card", "border-bottom: 1px solid var(--bilinux-line)"),
+            (".bilinux-page-surface", "border-bottom: 1px solid var(--bilinux-line)"),
+            (".bilinux-page-surface", "border: 1px solid var(--bilinux-line)"),
+            (".bilinux-whisper-bubble-peer", "border-left: 1px solid var(--bilinux-line)"),
+            ("button", "border-right: 1px solid var(--bilinux-line)"),
+            ("popover > contents", "border-bottom: 1px solid var(--bilinux-line)"),
+            (".bilinux-rail-left", "border-right: 1px solid var(--bilinux-line); border-top: 1px solid gray"),
+            (".bilinux-rail-left", "border-right-width: 1px"),
+            (".bilinux-player-surface", "border-top: 1px solid var(--bilinux-line)"),
+            ("box", "border-left: 1px solid gray; border-right: 1px solid gray"),
+            ("box", "border-style: solid; border-width: 1px; border-color: gray"),
+        ):
+            with self.subTest(decl=decl):
+                css = f"{selector} {{ {decl}; }}"
+                page = root / "app/src/widgets/example.rs"
+                page.write_text(f'const EXTRA_CSS: &str = r"{css}";', encoding="utf-8")
+                self.assertTrue(any("gray perimeter stroke" in e for e in ui_audit.audit(root).errors))
+                page.unlink()
+                path = root / "app/src/extra.css"
+                path.write_text(css, encoding="utf-8")
+                self.assertTrue(any("gray perimeter stroke" in e for e in ui_audit.audit(root).errors))
+                path.unlink()
+
+    def test_allows_content_facing_rail_and_fused_l_surface_dividers(self):
+        root = self.make_repo()
+        path = root / "app/src/dividers.css"
+        path.write_text(
+            ".bilinux-rail-left { border-right: 1px solid var(--bilinux-line); }"
+            ".bilinux-rail-right { border-left: 1px solid var(--bilinux-line); }"
+            ".bilinux-rail-top { border-bottom: 1px solid var(--bilinux-line); }"
+            ".bilinux-rail-bottom { border-top: 1px solid var(--bilinux-line); }"
+            ".bilinux-page-surface { border-style: solid; border-color: var(--bilinux-line); "
+            "border-top-width: 1px; border-bottom-width: 0px; "
+            "border-left-width: var(--bilinux-surface-bl-w, 0px); "
+            "border-right-width: var(--bilinux-surface-br-w, 0px); }"
+            ".bilinux-player-surface { border-style: solid; border-color: var(--bilinux-line); "
+            "border-top-width: 1px; border-bottom-width: 0px; "
+            "border-left-width: var(--bilinux-surface-bl-w, 0px); "
+            "border-right-width: var(--bilinux-surface-br-w, 0px); }"
+            "paned.bilinux-panel-paned > separator { background-color: var(--bilinux-line); }"
+            ".bilinux-reply-composer { border-top: 1px solid var(--bilinux-line); }",
+            encoding="utf-8",
+        )
+        self.assertEqual(ui_audit.audit(root).errors, [])
+
+    def test_only_dedicated_handle_can_draw_player_seam(self):
+        root = self.make_repo()
+        path = root / "app/src/handle.css"
+        line = " { background-image: image(var(--bilinux-line)); background-size: 1px 100%; }"
+        handle = ".bilinux-player-tabs-splitter"
+        path.write_text(handle + line, encoding="utf-8")
+        self.assertEqual(ui_audit.audit(root).errors, [])
+        for selector in (".bilinux-player-tabs", ".bilinux-player-surface", ".bilinux-rail-left",
+                         ".card", handle + ", .bilinux-player-surface"):
+            with self.subTest(selector=selector):
+                path.write_text(selector + line, encoding="utf-8")
+                self.assertTrue(any("gray perimeter stroke" in e for e in ui_audit.audit(root).errors))
+        path.write_text(handle + " { border: 1px solid gray; }", encoding="utf-8")
+        self.assertTrue(any("gray perimeter stroke" in e for e in ui_audit.audit(root).errors))
+
+    def test_preserves_dividers_soft_shadows_and_state_feedback(self):
+        root = self.make_repo()
+        (root / "app/src/extra.css").write_text(
+            "/* border: 1px solid gray; */ .card { border: 0; box-shadow: 0 1px 3px gray; }"
+            " .boxed-list > row { border-bottom: 1px solid var(--bilinux-line); }"
+            " button:checked { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }"
+            " button:focus-visible { outline: 2px solid var(--bilinux-focus-ring); }"
+            " avatar:hover { border: 2px solid var(--bilinux-avatar-ring-hover); }",
             encoding="utf-8",
         )
         self.assertEqual(ui_audit.audit(root).errors, [])

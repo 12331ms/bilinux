@@ -10,14 +10,16 @@
 
 ## 必须
 
+- **全局禁止灰线外描边**。卡片、设置组 `.boxed-list`、气泡、容器、按钮及导航边界不得使用 1px 灰线外描边，一律以底色层级、留白或柔和环境影区分。
+
 - 动手前先读下表，能复用就不新增；新语义色先改本表与 `theme.rs`，再加 class。
 - `main.rs` 两条 `connect_activate` 在 `apply_saved_appearance()` 后、建窗前调 `theme::install()`（幂等），同在 `APP_STYLE_PRIORITY` 先装 `derived-tokens`（随 `dark` 重载）再装 `tokens`；独立控件各自调 `install()`。
-- 普通界面颜色走 `theme.rs`，优先级 `APP_STYLE_PRIORITY = STYLE_PROVIDER_PRIORITY_USER + 2`（高于 `gtk.css` 与配色层），`home.rs`/`player.rs`/`rail.rs` 共用；选择器限 `bilinux-*` 与对话框 class。
+- 普通界面颜色走 `theme.rs`，优先级 `APP_STYLE_PRIORITY = STYLE_PROVIDER_PRIORITY_USER + 2`（高于 `gtk.css` 与配色层），`home.rs`/`player.rs`/`rail.rs` 共用；业务选择器限 `bilinux-*` 与对话框 class。全局表面和滚动反馈规则统一在 `theme.rs` 中覆盖原生节点。
 - token 只用 `var(--…)` / `color-mix` / `currentColor`，配色取值只在设计稿颜色层（[配色模式](./palette-mode.md)）；卡片阴影放 `theme.rs` 常量由 `FeedCard::snapshot` 绘制（视觉规范）。
 
 | token | 取值 | 用途 | class / 作用域 |
 |---|---|---|---|
-| `--bilinux-line` | `color-mix(in srgb, var(--window-fg-color) 10%/12%, transparent)`（深/浅） | 1px 分隔线 | `:root, window`（`derived-tokens`） |
+| `--bilinux-line` | `color-mix(in srgb, var(--window-fg-color) 10%/12%, transparent)`（深/浅） | 1px 融合 L 形内容边界线（`PAGE_SURFACE` 内圆角、`PLAYER_SURFACE` 直角）、横排导航单边分隔线、功能性分割条及组内/输入栏分隔线。禁止用于卡片/气泡/按钮外围描边 | `:root, window`（`derived-tokens`） |
 | `--bilinux-fill-hover` | 前景 7%/6% | flat 控件悬停底 | `:root, window` |
 | `--bilinux-fill-press` | 前景 13%/12% | flat 按下底、账户环悬停 | `:root, window` |
 | `--bilinux-fill-select` | 前景 10%/9% | chip 选中中性底、未登录头像圆 | `:root, window` |
@@ -29,7 +31,7 @@
 | `--bilinux-scroll-thumb` | 前景 28%/30% | 直播聊天 8px 常驻滚动条滑块 | `:root, window` |
 | `--bilinux-avatar-ring-hover` / `-press` | 前景 42%/35%、55%/48% | 详情 UP / 直播主播头像环 | `:root, window` |
 | `--bilinux-sc-avatar-bg` | `rgb(255 255 255 / 0.22)`（SC 例外） | SC 卡片头像底 | `.bilinux-sc-card` |
-| `--bilinux-shell-radius` | `var(--bilinux-radius-2xl)` | 融合外壳内圆角（圆角见 [design-system](./design-system.md)） | `:root, window`（`tokens`） |
+| `--bilinux-shell-radius` | `var(--bilinux-radius-2xl)` | 融合外壳非视频页内圆角（圆角见 [design-system](./design-system.md)） | `:root, window`（`tokens`） |
 | `--bilinux-scrim-bar` | `rgb(0 0 0 / 0.45)`（封面叠层例外） | 封面 32px 纯色底栏 | `:root, window`（仅 `.bilinux-dyn-video-bar`） |
 | `--bilinux-destructive-color` | `var(--destructive-color)` | 破坏性**文字**（「删除」） | `.bilinux-destructive-label` / `-item` |
 | `--bilinux-destructive-fill` | `color-mix(..., 70%, var(--window-bg-color))` | 破坏性**按钮背景**（更淡） | `.bilinux-destructive-fill` |

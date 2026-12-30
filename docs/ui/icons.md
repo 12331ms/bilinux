@@ -26,6 +26,8 @@
 
 ## 禁止
 
+- 图标属性不得传空字符串（含 `Some("")`、`unwrap_or("")`）。可选图标用 `None` 清除。无图标按钮改用纯文字子控件。关注按钮加载及不可用态统一显示 `icons::ADD` 和「关注」，拉黑态只显示「已拉黑」。
+
 - 在 `app/src/`（`icons.rs` 之外）裸写任何 `"-symbolic"` 字符串或依赖系统图标主题名（如 `go-home-symbolic`、`view-list-symbolic`）。
 - 对绑定了 `adw::ViewSwitcher` 的 `adw::ViewStack` 调用无图标的 `add_titled`（会导致标签图标槽回退为红框叉 `image-missing`，必须用 `add_titled_with_icon` 传入 `crate::icons::*`）。
 - 复用 Freedesktop / Adwaita 无前缀标准名（会被用户系统主题遮蔽）。

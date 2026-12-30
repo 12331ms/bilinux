@@ -821,7 +821,7 @@ impl ArticlePage {
         row.append(&author_box);
 
         if shows_author_follow(author.mid, self.own_mid) {
-            let content = adw::ButtonContent::builder().label("关注").build();
+            let content = crate::follow_button::follow_content();
             let btn = gtk4::Button::builder()
                 .child(&content)
                 .valign(gtk4::Align::Center)

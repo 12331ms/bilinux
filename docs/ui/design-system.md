@@ -11,6 +11,16 @@
 
 - 竖屏视频格小于 380px 时，OSD 底栏左右各留 4px，六个图标按钮保留 32px 热区，隐藏分隔线与上下集按钮。直播和全屏的弹幕组另起一行，全屏按钮热区保持 42px。
 
+### 表面与边界
+
+- **全局禁止灰线外描边**。卡片、设置组 `.boxed-list`、气泡、容器、按钮及导航边界不得使用 1px 灰线外描边，一律以底色层级、留白或柔和环境影区分。禁止用 `border`、`outline`、零模糊扩散阴影（含 `inset`）、多条单边线或自绘路径模拟外框。保留键盘焦点环、明确的选中强调色、头像交互环、视频 OSD 对比层、功能性分割条及组内分隔线。
+- 主窗口左/右停靠时，导航轨隐藏对接边线，由 `PAGE_SURFACE` 绘制连续 L 形 1px `--bilinux-line` 边界与 14px 内圆角（`--bilinux-shell-radius`），顶/底停靠由导航轨画单边分隔线、表面画平直 1px 顶线。视频页 `PLAYER_SURFACE` 始终保持直角（`border-radius: 0`、`Overflow::Visible`）并绘制连续 L 形 1px 边界，全屏或充满窗口时同步归零。
+- 导航轨、顶栏（含失焦态）、页面背景与播放窗侧栏统一使用 `--window-bg-color`。设置分组及文字容器用 `--card-bg-color`。清除四向 `overshoot`、上下 `undershoot`，保留横向内容渐隐。
+- 评论、私信输入栏采用 `--window-bg-color`，仅在顶部保留单条分隔线。输入框共用 `--bilinux-fill-hover`，评论工具栏展开时底色不变。
+- 独立播放窗的可调标签栏宽 200–420px，默认 272px，折叠宽 80px。右缘保留 7px 透明拖动手柄，贴紧 `PLAYER_SURFACE` 1px 竖边线（不画双线）。顶部「收起标签栏」与底部「返回主窗口」两枚按钮保持角落 8px 等距并独立于侧栏宽度，收起态均为 36×36 图标热区、展开态同步紧凑包裹图标与文字。
+- 视频声明随播放统计流式换行。文字为 14px、行高 20px，图标为 18px，使用 `--bilinux-destructive-color`，避免父级透明度削弱图标。
+- 视频标签为 28px 高的圆角矩形，左右各 10px，按文字自然宽度流式换行，使用 `--bilinux-radius-sm`。
+
 ### 圆角 Token 阶梯
 
 普通界面与 OSD 统一用 `theme.rs`（`tokens` 层 `:root, window`）7 档 token，禁裸写非零像素：
@@ -18,7 +28,7 @@
 | Token | 值 | 归属 |
 |---|---|---|
 | `--bilinux-radius-xs` | `4px` | 多图内格、细滑块、小角标（置顶/标签） |
-| `--bilinux-radius-sm` | `6px` | 浮层/菜单/下拉行、评论小标签/预览/缩略图、分段内钮 |
+| `--bilinux-radius-sm` | `6px` | 视频标签、浮层/菜单/下拉行、评论小标签/预览/缩略图、分段内钮 |
 | `--bilinux-radius-md` | `8px` | `ICON_BTN`、筛选下拉、单行输入/搜索框、热搜行、表情格/标签 |
 | `--bilinux-radius-lg` | `10px` | 卡片内封面（`14 - 4`）、评论/转发输入容器、引用/代码块、转发块 |
 | `--bilinux-radius-xl` | `12px` | 全部 `Popover`/`PopoverMenu` 外框（含 OSD 弹出层）、设置 `.boxed-list`、投币卡、QR 框 |
@@ -30,7 +40,7 @@
 ### 图标阶梯与双态
 
 - **分工**：通用 UI 与 OSD 一律用内置 Material Symbols Rounded（`crate::icons::*`，`bilinux-*-symbolic`，`wght=500`，见 [icons](./icons.md)）；等级和认证见徽章。统计/互动字形用 `StatIcon`（见 card-stats）。
-- **尺寸（px）**：`10`（缩略图删 ×/OSD 单选）、`12`（行内徽章/副标题标）、`14`（`StatIcon` 默认/对勾/新动态横幅）、`16`（按钮/菜单/弹窗/OSD）、`18`（横排 Rail/播放统计/`ArticleBar`/`DynActionRow`）、`20`（全屏 OSD/竖排 Rail 账户占位/播放窗侧栏主页图标）、`24`（竖排 Rail 目的地/投币大标/直播更多/嵌入占位/详情稍后再看与分享）、`28`（`InteractBar` 点赞、投币、收藏）、`32`（扫码/占位）、`64`（`STATUS_PAGE`）。
+- **尺寸（px）**：`10`（缩略图删 ×/OSD 单选）、`12`（行内徽章/副标题标）、`14`（`StatIcon` 默认/对勾/新动态横幅）、`16`（按钮/菜单/弹窗/OSD）、`18`（横排 Rail/播放统计/`ArticleBar`/`DynActionRow`）、`20`（全屏 OSD/竖排 Rail 账户占位/播放窗标签栏折叠与主页按钮图标）、`24`（竖排 Rail 目的地/投币大标/直播更多/嵌入占位/详情稍后再看与分享）、`28`（`InteractBar` 点赞、投币、收藏）、`32`（扫码/占位）、`64`（`STATUS_PAGE`）。
 - **MD3 双态（`FILL=0` ↔ `FILL=1`）**：`Rail` 切线框/`*_FILL`；`InteractBar`、`ArticleBar`、`DynActionRow`、`ReplyRow` 随 `INTERACT_DONE` 调 `StatIcon::set_filled(bool)`（`Like`/`Dislike`/`Coin`/`Star`），仅变更时 `queue_draw()`，无定时器/动画。
 
 ### 间距与同类控件形态
@@ -46,7 +56,7 @@
 ## 禁止
 
 - 普通界面 CSS 裸写非零圆角像素或未登记硬编码色（`#hex`/`rgb`/`rgba`/`hsl`/`@define-color`）。
-- `app/src/`（`icons.rs` 外）裸写 `"-symbolic"`、留置未用图标常量，或调无图标 `add_titled(`。
+- `app/src/`（`icons.rs` 外）传空图标名、裸写 `"-symbolic"`、留置未用图标常量，或调无图标 `add_titled(`。
 - `theme.rs` 常量外用 `STYLE_PROVIDER_PRIORITY`，或残留孤儿/未登记 `.bilinux-*` class。
 - `theme.rs` 外裸调 `.menu_model(...)`/`set_menu_model(...)`，或用 `theme::INTERACT_DONE` 却漏 `theme::INTERACT_BTN`。
 - 构造缺 `theme::STATUS_PAGE` 的 `adw::StatusPage` 或带箭头的列表行菜单。

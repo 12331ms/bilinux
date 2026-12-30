@@ -369,7 +369,7 @@ impl LiveInfoPanel {
         let Ok(mid) = i64::try_from(self.uid) else {
             return;
         };
-        let content = adw::ButtonContent::builder().label("关注").build();
+        let content = crate::follow_button::follow_content();
         let btn = gtk4::Button::builder()
             .child(&content)
             .valign(gtk4::Align::Center)

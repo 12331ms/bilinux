@@ -81,9 +81,11 @@ pub struct VideoInfo {
     pub pubdate: i64,
     pub stat: VideoStat,
     pub season: Option<Season>,
-    /// `1` original, `2` repost, `3` unset; 0 when omitted. Only drives
-    /// the coin limit (repost: 1, otherwise 2).
+    /// `1` original, `2` repost, `3` unset; 0 when omitted.
     pub copyright: u8,
+    pub no_reprint: bool,
+    /// Trimmed platform or author declaration, empty when absent.
+    pub argue_msg: String,
 }
 
 #[derive(Deserialize)]
@@ -107,6 +109,27 @@ struct ViewData {
     ugc_season: Option<UgcSeasonRaw>,
     #[serde(default)]
     copyright: u8,
+    #[serde(default)]
+    rights: Option<RightsRaw>,
+    #[serde(default)]
+    argue_info: Option<ArgueInfoRaw>,
+}
+
+// Only expose the display text. Never forward links to the UI or diagnostics.
+#[derive(Deserialize)]
+struct ArgueInfoRaw {
+    #[serde(default)]
+    argue_msg: Option<String>,
+    #[serde(default, rename = "argue_type")]
+    _kind: Option<i64>,
+    #[serde(default, rename = "argue_link")]
+    _link: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RightsRaw {
+    #[serde(default)]
+    no_reprint: u8,
 }
 
 #[derive(Deserialize, Default)]
@@ -154,6 +177,8 @@ impl DimensionRaw {
 
 #[derive(Deserialize, Default)]
 struct StatRaw {
+    #[serde(default)]
+    argue_msg: Option<String>,
     #[serde(default)]
     view: u64,
     #[serde(default)]
@@ -249,6 +274,16 @@ impl Client {
             desc: data.desc,
             pubdate: data.pubdate,
             copyright: data.copyright,
+            no_reprint: data.rights.is_some_and(|rights| rights.no_reprint == 1),
+            argue_msg: data
+                .argue_info
+                .as_ref()
+                .and_then(|info| info.argue_msg.as_deref())
+                .map(str::trim)
+                .filter(|msg| !msg.is_empty())
+                .or_else(|| data.stat.argue_msg.as_deref().map(str::trim))
+                .unwrap_or_default()
+                .to_owned(),
             stat: VideoStat {
                 view: data.stat.view,
                 danmaku: data.stat.danmaku,
@@ -313,6 +348,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn view_prefers_current_declaration_and_trims_legacy_fallback() {
+        for (argue, legacy, expected) in [
+            (
+                Some(json!({"argue_msg":" 官方声明 ", "argue_type":1, "argue_link":""})),
+                "旧声明",
+                "官方声明",
+            ),
+            (Some(json!(null)), " 旧声明 ", "旧声明"),
+            (Some(json!({})), "旧声明", "旧声明"),
+            (Some(json!({"argue_msg":"   "})), "旧声明", "旧声明"),
+            (Some(json!({"argue_msg":null})), " ", ""),
+            (None, " 旧声明 ", "旧声明"),
+            (None, " ", ""),
+        ] {
+            let server = MockServer::start().await;
+            let mut data = json!({"bvid":"BV1","aid":1,"title":"test","stat":{"argue_msg":legacy}});
+            if let Some(info) = argue {
+                data["argue_info"] = info;
+            }
+            Mock::given(method("GET"))
+                .and(path("/x/web-interface/view"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({"code":0,"data":data})),
+                )
+                .mount(&server)
+                .await;
+            let info = mock_client(&server)
+                .await
+                .view(&VideoId::Aid(1))
+                .await
+                .unwrap();
+            assert_eq!(info.argue_msg, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn view_no_reprint_requires_explicit_flag() {
+        for (rights, expected) in [
+            (json!({"no_reprint":1}), true),
+            (json!({"no_reprint":0}), false),
+            (json!({}), false),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/x/web-interface/view"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "code":0, "data":{"bvid":"BV1", "aid":1, "title":"test", "rights":rights}
+                })))
+                .mount(&server)
+                .await;
+            let info = mock_client(&server)
+                .await
+                .view(&VideoId::Aid(1))
+                .await
+                .unwrap();
+            assert_eq!(info.no_reprint, expected);
+        }
+    }
+
+    #[tokio::test]
     async fn view_pages_from_bvid() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -347,6 +442,8 @@ mod tests {
         assert_eq!(info.pages.len(), 1);
         assert_eq!(info.pages[0].cid, 137649199);
         assert_eq!(info.desc, "");
+        assert!(!info.no_reprint);
+        assert!(info.argue_msg.is_empty());
         assert_eq!(info.pubdate, 0);
         assert_eq!(info.stat, VideoStat::default());
         assert!(info.season.is_none());

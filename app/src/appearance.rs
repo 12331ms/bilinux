@@ -180,9 +180,14 @@ pub struct AppearanceSettings {
     /// Send desktop notifications for newly arrived messages.
     #[serde(default = "default_true", deserialize_with = "lenient_bool_on")]
     pub msg_desktop_notify: bool,
-    /// Standalone player window vertical tab bar collapsed to the 64 px strip.
+    /// Standalone player window vertical tab bar collapsed to the 80 px strip.
     #[serde(default, deserialize_with = "lenient_bool_off")]
     pub player_tabs_collapsed: bool,
+    #[serde(
+        default = "default_tabs_width",
+        deserialize_with = "lenient_tabs_width"
+    )]
+    pub player_tabs_width: i32,
     /// Auto-focus the search entry when navigating to or re-selecting Search.
     #[serde(default = "default_true", deserialize_with = "lenient_bool_on")]
     pub search_auto_focus: bool,
@@ -231,6 +236,21 @@ fn lenient_fav_view_mode<'de, D: Deserializer<'de>>(d: D) -> Result<FavViewMode,
     })
 }
 
+pub const DEFAULT_EXPANDED_WIDTH: i32 = 272;
+pub const MIN_TABS_WIDTH: i32 = 200;
+pub const MAX_TABS_WIDTH: i32 = 420;
+
+const fn default_tabs_width() -> i32 {
+    DEFAULT_EXPANDED_WIDTH
+}
+
+fn lenient_tabs_width<'de, D: Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value.as_i64().map_or(DEFAULT_EXPANDED_WIDTH, |w| {
+        w.clamp(i64::from(MIN_TABS_WIDTH), i64::from(MAX_TABS_WIDTH)) as i32
+    }))
+}
+
 const fn default_true() -> bool {
     true
 }
@@ -271,6 +291,7 @@ impl Default for AppearanceSettings {
             msg_rail_badge: true,
             msg_desktop_notify: true,
             player_tabs_collapsed: false,
+            player_tabs_width: DEFAULT_EXPANDED_WIDTH,
             search_auto_focus: true,
             fav_view_mode: FavViewMode::default(),
             experimental_features: false,
@@ -468,6 +489,12 @@ pub fn save_msg_desktop_notify(path: &Path, on: bool) -> std::io::Result<()> {
 pub fn save_player_tabs_collapsed(path: &Path, collapsed: bool) -> std::io::Result<()> {
     let mut settings = load(path);
     settings.player_tabs_collapsed = collapsed;
+    save(path, &settings)
+}
+
+pub fn save_player_tabs_width(path: &Path, width: i32) -> std::io::Result<()> {
+    let mut settings = load(path);
+    settings.player_tabs_width = width.clamp(MIN_TABS_WIDTH, MAX_TABS_WIDTH);
     save(path, &settings)
 }
 
@@ -1287,6 +1314,31 @@ mod tests {
         let dir_meta = std::fs::metadata(nested.parent().unwrap()).unwrap();
         assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
         assert!(!nested.with_extension("json.tmp").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn player_tabs_width_is_bounded_and_independent_of_collapse() {
+        for (raw, width) in [
+            ("{}", 272),
+            (r#"{"player_tabs_width":null}"#, 272),
+            (r#"{"player_tabs_width":"bad"}"#, 272),
+            (r#"{"player_tabs_width":-5}"#, 200),
+            (r#"{"player_tabs_width":600}"#, 420),
+        ] {
+            assert_eq!(parse(raw).player_tabs_width, width);
+        }
+        let (dir, path) = tmp_json();
+        assert_eq!(load(&path).player_tabs_width, 272);
+        std::fs::write(&path, "{").unwrap();
+        save_player_tabs_width(&path, 500).unwrap();
+        assert_eq!(load(&path).player_tabs_width, 420);
+        save_player_tabs_width(&path, 332).unwrap();
+        save_player_tabs_collapsed(&path, true).unwrap();
+        assert_eq!(load(&path).player_tabs_width, 332);
+        save_player_tabs_width(&path, 0).unwrap();
+        assert!(load(&path).player_tabs_collapsed);
+        assert_eq!(load(&path).player_tabs_width, 200);
         let _ = std::fs::remove_dir_all(dir);
     }
 

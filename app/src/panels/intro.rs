@@ -26,6 +26,30 @@ use crate::widgets::wrap_box::WrapBox;
 
 const COLLAPSED_LINES: i32 = 3;
 const STAT_ICON_PX: i32 = 18;
+const NO_REPRINT_TEXT: &str = "未经作者授权，禁止转载";
+
+fn declaration_item(icon_name: &str, text: &str) -> (gtk4::Box, gtk4::Label) {
+    let item = gtk4::Box::builder()
+        .spacing(4)
+        .valign(gtk4::Align::Center)
+        .visible(false)
+        .build();
+    let icon = gtk4::Image::builder()
+        .icon_name(icon_name)
+        .pixel_size(STAT_ICON_PX)
+        .valign(gtk4::Align::Center)
+        .css_classes([theme::DETAIL_NOTICE_ICON])
+        .build();
+    let label = gtk4::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk4::pango::WrapMode::WordChar)
+        .build();
+    item.append(&icon);
+    item.append(&label);
+    (item, label)
+}
 
 /// Watch-later toggle of the current archive. The initial state is
 /// unknown (no cheap query), so every archive starts as `Idle`.
@@ -60,6 +84,9 @@ pub struct IntroPanel {
     follow_slot: gtk4::Box,
     follow: RefCell<Option<(i64, Rc<FollowButton>)>>,
     stats_col: gtk4::Box,
+    copyright_notice: gtk4::Box,
+    argue_notice: gtk4::Box,
+    argue_label: gtk4::Label,
     bvid_label: gtk4::Label,
     stat_views_box: gtk4::Box,
     stat_danmaku_box: gtk4::Box,
@@ -191,6 +218,10 @@ impl IntroPanel {
         stats_row.append(&danmaku_box);
         stats_row.append(&stat_date_box);
         stats_row.append(&stat_watching_box);
+        let (copyright_notice, _) = declaration_item(crate::icons::BLOCK, NO_REPRINT_TEXT);
+        let (argue_notice, argue_label) = declaration_item(crate::icons::WARNING, "");
+        stats_row.append(&copyright_notice);
+        stats_row.append(&argue_notice);
 
         let bvid_label = gtk4::Label::builder()
             .xalign(0.0)
@@ -325,6 +356,9 @@ impl IntroPanel {
             follow_slot,
             follow: RefCell::new(None),
             stats_col,
+            copyright_notice,
+            argue_notice,
+            argue_label,
             bvid_label,
             stat_views_box: views_box,
             stat_danmaku_box: danmaku_box,
@@ -629,7 +663,7 @@ impl IntroPanel {
                 crate::toasts::show(&toasts, message);
             }
         });
-        let content = adw::ButtonContent::builder().label("关注").build();
+        let content = crate::follow_button::follow_content();
         let btn = gtk4::Button::builder()
             .child(&content)
             .valign(gtk4::Align::Center)
@@ -813,6 +847,11 @@ impl IntroPanel {
 
     fn bind_content(&self, content: &VodContent) {
         self.ctx.park_panel_focus(&self.widget);
+        self.copyright_notice
+            .set_visible(show_copyright_notice(content));
+        let message = declaration_text(content);
+        self.argue_label.set_label(message);
+        self.argue_notice.set_visible(!message.is_empty());
         match content {
             VodContent::Archive(info) => {
                 self.pgc_season_id.set(0);
@@ -888,7 +927,11 @@ impl IntroPanel {
         let has_stats = self.has_stats.get();
         self.stat_views_box.set_visible(has_stats);
         self.stat_danmaku_box.set_visible(has_stats);
-        let show_stats = has_stats || self.stat_watching_box.get_visible();
+        let show_stats = has_stats
+            || self.stat_watching_box.get_visible()
+            || self.stat_date_box.get_visible()
+            || self.copyright_notice.get_visible()
+            || self.argue_notice.get_visible();
         self.stats_col.set_visible(show_stats);
         self.meta_row
             .set_visible(show_stats || self.owner_group.get_visible());
@@ -1091,6 +1134,22 @@ impl Panel for IntroPanel {
     }
 }
 
+fn declaration_text(content: &VodContent) -> &str {
+    let VodContent::Archive(info) = content else {
+        return "";
+    };
+    let message = info.argue_msg.trim();
+    if message == NO_REPRINT_TEXT {
+        ""
+    } else {
+        message
+    }
+}
+
+fn show_copyright_notice(content: &VodContent) -> bool {
+    matches!(content, VodContent::Archive(info) if info.copyright == 1 && info.no_reprint)
+}
+
 fn pgc_phase_text(playback_status: &str) -> String {
     playback_status.to_owned()
 }
@@ -1175,6 +1234,66 @@ mod tests {
             assert_eq!(text, status);
             assert!(!text.contains("追番与稍后再看本阶段未接入"));
         }
+    }
+
+    fn test_archive(copyright: u8, no_reprint: bool, desc: &str) -> VodContent {
+        VodContent::Archive(bili_api::VideoInfo {
+            bvid: "BV1GJ411x7h7".into(),
+            aid: 1,
+            title: "t".into(),
+            pic: String::new(),
+            desc: desc.into(),
+            pubdate: 1_766_660_000,
+            owner_mid: 12345,
+            owner_name: "测试UP主名称".into(),
+            owner_face: String::new(),
+            stat: bili_api::VideoStat {
+                view: 12345,
+                danmaku: 678,
+                ..bili_api::VideoStat::default()
+            },
+            pages: Vec::new(),
+            season: None,
+            copyright,
+            no_reprint,
+            argue_msg: String::new(),
+        })
+    }
+
+    #[test]
+    fn declarations_are_trimmed_and_do_not_repeat_copyright() {
+        let mut content = test_archive(1, true, "");
+        for (raw, expected) in [
+            ("  ", ""),
+            (" 未经作者授权，禁止转载 ", ""),
+            (" 剧情演绎 ", "剧情演绎"),
+        ] {
+            let VodContent::Archive(info) = &mut content else {
+                unreachable!()
+            };
+            info.argue_msg = raw.into();
+            assert_eq!(super::declaration_text(&content), expected);
+        }
+    }
+
+    #[test]
+    fn copyright_notice_only_for_restricted_original_archives() {
+        for (copyright, no_reprint, desc, visible) in [
+            (1, true, "简介", true),
+            (1, false, "简介", false),
+            (2, true, "简介", false),
+            (0, true, "简介", false),
+            (1, true, "", true),
+        ] {
+            let content = test_archive(copyright, no_reprint, desc);
+            assert_eq!(super::show_copyright_notice(&content), visible);
+        }
+        let season = test_season(42290, 1, true);
+        let current = season.episodes[0].clone();
+        assert!(!super::show_copyright_notice(&VodContent::Pgc {
+            season,
+            current
+        }));
     }
 
     fn test_season(season_id: u64, season_type: u64, playable: bool) -> bili_api::PgcSeason {
@@ -1349,25 +1468,13 @@ mod tests {
         assert_eq!(panel.pgc_follow_btn.label().as_deref(), Some("追剧"));
 
         // Archive hides pgc_row.
-        let archive = VodContent::Archive(bili_api::VideoInfo {
-            bvid: "BV1GJ411x7h7".into(),
-            aid: 1,
-            title: "t".into(),
-            pic: String::new(),
-            desc: description.clone(),
-            pubdate: 1_766_660_000,
-            owner_mid: 12345,
-            owner_name: "测试UP主名称".into(),
-            owner_face: String::new(),
-            stat: bili_api::VideoStat {
-                view: 12345,
-                danmaku: 678,
-                ..bili_api::VideoStat::default()
-            },
-            pages: Vec::new(),
-            season: None,
-            copyright: 1,
-        });
+        let archive = test_archive(1, false, &description);
+        assert!(!panel.copyright_notice.is_visible(), "PGC");
+        panel.on_video_changed(&test_archive(1, true, ""));
+        assert!(panel.copyright_notice.is_visible());
+        assert!(!panel.desc_bin.is_visible());
+        panel.on_video_changed(&c_content);
+        assert!(!panel.copyright_notice.is_visible(), "switch back to PGC");
         *ctx.content.borrow_mut() = archive.clone();
         panel.on_video_changed(&archive);
         assert!(!panel.pgc_row.is_visible());
@@ -1676,6 +1783,90 @@ mod tests {
             "empty description hides its top margin"
         );
 
+        let mut declared = test_archive(1, true, "");
+        let VodContent::Archive(info) = &mut declared else {
+            unreachable!()
+        };
+        info.argue_msg =
+            "本视频包含人工智能生成的虚构剧情和专业人员演示的危险动作，请勿模仿".into();
+        panel.on_video_changed(&declared);
+        let stats = panel.stats_col.first_child().unwrap();
+        assert!(stats.has_css_class(crate::theme::DETAIL_STATS));
+        assert!(stats.has_css_class("dim-label"));
+        assert_eq!(panel.desc_bin.margin_top(), 16);
+        assert!(!panel.desc_bin.is_visible());
+        for (item, name) in [
+            (&panel.copyright_notice, crate::icons::BLOCK),
+            (&panel.argue_notice, crate::icons::WARNING),
+        ] {
+            assert_eq!(item.parent().as_ref(), Some(&stats));
+            assert!(item.is_visible());
+            let icon = item.first_child().and_downcast::<gtk4::Image>().unwrap();
+            assert_eq!(icon.icon_name().as_deref(), Some(name));
+            assert!(icon.has_css_class(crate::theme::DETAIL_NOTICE_ICON));
+            assert_eq!(icon.pixel_size(), STAT_ICON_PX);
+            assert_eq!(icon.valign(), gtk4::Align::Center);
+        }
+        use crate::appearance::{ColorScheme, PaletteMode, UiStyle};
+        for (style, palette) in [
+            (UiStyle::System, PaletteMode::System),
+            (UiStyle::Bilinux, PaletteMode::System),
+            (UiStyle::Bilinux, PaletteMode::Design),
+        ] {
+            crate::theme::apply_appearance(style, palette);
+            for scheme in [ColorScheme::Dark, ColorScheme::Light] {
+                crate::theme::apply_color_scheme(scheme);
+                pump(220);
+                for item in [&panel.copyright_notice, &panel.argue_notice] {
+                    let color = item.first_child().unwrap().color();
+                    assert!(
+                        color.red() > color.green() && color.red() > color.blue(),
+                        "expected red icon in {style:?}/{palette:?}/{scheme:?}: {color:?}"
+                    );
+                }
+            }
+        }
+        for w in [360, 1100] {
+            win.set_default_size(w, 500);
+            pump(160);
+            assert!(panel.widget.width() <= w);
+            let bounds = panel.argue_notice.compute_bounds(&panel.meta_row).unwrap();
+            assert!(
+                bounds.x() >= 0.0 && bounds.x() + bounds.width() <= panel.meta_row.width() as f32
+            );
+            assert!(bounds.y() + bounds.height() <= panel.meta_row.height() as f32);
+            assert_eq!(panel.argue_label.layout().line_count() > 1, w == 360);
+            assert!(!panel.argue_label.layout().is_ellipsized());
+            assert_eq!(
+                panel.argue_label.pango_context().font_description(),
+                panel.stat_views.pango_context().font_description()
+            );
+        }
+        let assert_idle = || {
+            // Allow finite theme, scrollbar and window-resize transitions to settle.
+            pump(1200);
+            let paints = Rc::new(Cell::new(0u32));
+            let count = Rc::clone(&paints);
+            let clock = win.surface().expect("surface").frame_clock();
+            let id = clock.connect_paint(move |_| count.set(count.get() + 1));
+            pump(750);
+            clock.disconnect(id);
+            assert_eq!(paints.get(), 0, "settled intro must emit zero paints");
+        };
+        assert_idle();
+        panel.has_stats.set(false);
+        panel.owner_group.set_visible(false);
+        panel.stat_date_box.set_visible(false);
+        panel.copyright_notice.set_visible(false);
+        panel.sync_stats_visibility();
+        assert!(panel.stats_col.is_visible() && panel.meta_row.is_visible());
+        let VodContent::Archive(info) = &mut declared else {
+            unreachable!()
+        };
+        info.argue_msg = super::NO_REPRINT_TEXT.into();
+        panel.on_video_changed(&declared);
+        assert!(panel.copyright_notice.is_visible() && !panel.argue_notice.is_visible());
+        win.set_default_size(360, 400);
         let mut published = content.clone();
         let VodContent::Pgc { season, .. } = &mut published else {
             unreachable!()
@@ -1686,6 +1877,7 @@ mod tests {
             avatar: String::new(),
         });
         panel.on_video_changed(&published);
+        assert!(!panel.copyright_notice.is_visible() && !panel.argue_notice.is_visible());
         assert!(!panel.bvid_label.is_visible());
         assert!(!panel.owner_followers.is_visible());
         pump(160);
@@ -1712,14 +1904,7 @@ mod tests {
         assert!(!panel.expand.is_visible());
         assert!(!panel.expanded.get());
         assert!(!panel.desc_check_pending.get());
-        let paints = Rc::new(Cell::new(0u32));
-        let clock = win.surface().expect("surface").frame_clock();
-        {
-            let paints = Rc::clone(&paints);
-            clock.connect_paint(move |_| paints.set(paints.get() + 1));
-        }
-        pump(300);
-        assert_eq!(paints.get(), 0, "settled intro must emit zero paints");
+        assert_idle();
         win.destroy();
     }
 }

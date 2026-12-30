@@ -115,6 +115,7 @@ pub const PLAYER_SURFACE: &str = "bilinux-player-surface";
 pub const PLAYER_SURFACE_FULLSCREEN: &str = "bilinux-player-surface-fullscreen";
 /// Collapsible browser-style vertical tab bar (`widgets/vertical_tab_bar.rs`).
 pub const PLAYER_TABS: &str = "bilinux-player-tabs";
+pub const PLAYER_TABS_SPLITTER: &str = "bilinux-player-tabs-splitter";
 pub const PLAYER_TABS_COLLAPSED: &str = "bilinux-player-tabs-collapsed";
 pub const PLAYER_TABS_ROW: &str = "bilinux-player-tabs-row";
 pub const PLAYER_TABS_ROW_ACTIVE: &str = "bilinux-player-tabs-row-active";
@@ -125,8 +126,9 @@ pub const PLAYER_TABS_LIVE_DOT: &str = "bilinux-player-tabs-live-dot";
 pub const PLAYER_TABS_ROW_TITLE: &str = "bilinux-player-tabs-row-title";
 pub const PLAYER_TABS_ROW_SUB: &str = "bilinux-player-tabs-row-sub";
 pub const PLAYER_TABS_CLOSE: &str = "bilinux-player-tabs-close";
+pub const PLAYER_TABS_HEADER: &str = "bilinux-player-tabs-header";
 pub const PLAYER_TABS_BOTTOM: &str = "bilinux-player-tabs-bottom";
-pub const PLAYER_TABS_HOME: &str = "bilinux-player-tabs-home";
+pub const PLAYER_TABS_ACTION: &str = "bilinux-player-tabs-action";
 /// Detail and live panel framework (`layout_build.rs`, `panels/mod.rs`, `panels/mock.rs`).
 pub const PANEL_PANED: &str = "bilinux-panel-paned";
 pub const PANEL_SURFACE: &str = "bilinux-panel-surface";
@@ -143,6 +145,7 @@ pub const IN_TABS: &str = "bilinux-in-tabs";
 /// Detail intro panel (`panels/intro.rs`).
 pub const DETAIL_OWNER: &str = "bilinux-detail-owner";
 pub const DETAIL_OWNER_NAME: &str = "bilinux-detail-owner-name";
+pub const DETAIL_NOTICE_ICON: &str = "bilinux-detail-notice-icon";
 pub const DETAIL_STATS: &str = "bilinux-detail-stats";
 pub const DETAIL_TAG: &str = "bilinux-detail-tag";
 pub const DETAIL_DESC: &str = "bilinux-detail-desc";
@@ -343,7 +346,7 @@ pub const REPLY_PREVIEW: &str = "bilinux-reply-preview";
 /// 「UP主等人 共 N 条回复」 line under the preview.
 pub const REPLY_FOOTER: &str = "bilinux-reply-footer";
 /// Tree node collapse control (`widgets/reply_toggle.rs`): `SIZE` px circle /
-/// capsule; the outline is stroked in code, CSS only sizes and rounds it.
+/// capsule; the glyph is stroked in code over a tonal CSS fill.
 pub const REPLY_TOGGLE: &str = "bilinux-reply-toggle";
 /// Focused reply in the thread panel (static, no animation).
 pub const REPLY_HIGHLIGHT: &str = "bilinux-reply-highlight";
@@ -705,16 +708,12 @@ fn shell_chrome_css() -> String {
   --bilinux-shell-radius: var(--bilinux-radius-2xl);
 }}
 .{SHELL_LEFT} {{
-  --bilinux-chrome-bg: var(--sidebar-bg-color);
-  --bilinux-chrome-backdrop-bg: var(--sidebar-bg-color);
   --bilinux-surface-bl-w: 1px;
   --bilinux-surface-br-w: 0px;
   --bilinux-surface-tl-r: var(--bilinux-shell-radius);
   --bilinux-surface-tr-r: 0px;
 }}
 .{SHELL_RIGHT} {{
-  --bilinux-chrome-bg: var(--sidebar-bg-color);
-  --bilinux-chrome-backdrop-bg: var(--sidebar-bg-color);
   --bilinux-surface-bl-w: 0px;
   --bilinux-surface-br-w: 1px;
   --bilinux-surface-tl-r: 0px;
@@ -722,31 +721,42 @@ fn shell_chrome_css() -> String {
 }}
 .{SHELL_TOP},
 .{SHELL_BOTTOM} {{
-  --bilinux-chrome-bg: var(--headerbar-bg-color);
-  --bilinux-chrome-backdrop-bg: var(--headerbar-backdrop-color);
   --bilinux-surface-bl-w: 0px;
   --bilinux-surface-br-w: 0px;
   --bilinux-surface-tl-r: 0px;
   --bilinux-surface-tr-r: 0px;
 }}
+.{SHELL_LEFT},
+.{SHELL_RIGHT},
+.{SHELL_TOP},
+.{SHELL_BOTTOM},
 .{PAGE_TOOLBAR},
-headerbar.{PAGE_HEADER} {{
-  background-color: var(--bilinux-chrome-bg, var(--headerbar-bg-color));
-  background-image: none;
-  box-shadow: none;
-}}
 .{PAGE_TOOLBAR}:backdrop,
-headerbar.{PAGE_HEADER}:backdrop {{
-  background-color: var(--bilinux-chrome-backdrop-bg, var(--headerbar-backdrop-color));
+headerbar.{PAGE_HEADER},
+headerbar.{PAGE_HEADER}:backdrop,
+.{PLAYER_TABS} {{
+  background-color: var(--window-bg-color);
   background-image: none;
+  border: 0;
+  border-radius: 0;
   box-shadow: none;
 }}
-toolbarview.{PAGE_TOOLBAR}.undershoot-top scrolledwindow > undershoot.top {{
-  background: none;
+headerbar,
+toolbarview > .top-bar,
+toolbarview > .bottom-bar {{
   box-shadow: none;
+  border: 0;
+}}
+headerbar.{PAGE_HEADER},
+headerbar.{PAGE_HEADER}:backdrop {{
+  /* Adwaita extends each side by 1px for its inset shadow. */
+  margin-left: 0;
+  margin-right: 0;
 }}
 .{PAGE_SURFACE} {{
   background-color: var(--window-bg-color);
+  background-image: none;
+  box-shadow: none;
   border-style: solid;
   border-color: var(--bilinux-line);
   border-top-width: 1px;
@@ -758,6 +768,8 @@ toolbarview.{PAGE_TOOLBAR}.undershoot-top scrolledwindow > undershoot.top {{
 }}
 .{PLAYER_SURFACE} {{
   background-color: var(--window-bg-color);
+  background-image: none;
+  box-shadow: none;
   border-style: solid;
   border-color: var(--bilinux-line);
   border-top-width: 1px;
@@ -769,14 +781,31 @@ toolbarview.{PAGE_TOOLBAR}.undershoot-top scrolledwindow > undershoot.top {{
 .{PLAYER_SURFACE}.{PLAYER_SURFACE_FULLSCREEN} {{
   border-width: 0;
 }}
+scrolledwindow > overshoot.top,
+scrolledwindow > overshoot.bottom,
+scrolledwindow > overshoot.left,
+scrolledwindow > overshoot.right,
+scrolledwindow > undershoot.top,
+scrolledwindow > undershoot.bottom,
+scrolledwindow.undershoot-top > undershoot.top,
+scrolledwindow.undershoot-bottom > undershoot.bottom,
+toolbarview.undershoot-top scrolledwindow > undershoot.top,
+toolbarview.undershoot-bottom scrolledwindow > undershoot.bottom {{
+  background: none;
+  background-image: none;
+  box-shadow: none;
+  border: none;
+}}
 .{PLAYER_TABS} {{
-  background-color: var(--sidebar-bg-color);
   transition: none;
   animation: none;
 }}
 .{PLAYER_TABS} * {{
   transition: none;
   animation: none;
+}}
+.{PLAYER_TABS_SPLITTER} {{
+  background: transparent;
 }}
 .{PLAYER_TABS_ROW} {{
   min-height: 0;
@@ -857,30 +886,50 @@ button.{PLAYER_TABS_CLOSE}:hover {{
   opacity: 1;
   background-color: var(--bilinux-fill-press);
 }}
+headerbar.{PLAYER_TABS_HEADER} {{
+  min-height: 52px;
+}}
+headerbar.{PLAYER_TABS_HEADER} > windowhandle {{
+  padding: 0;
+}}
+headerbar.{PLAYER_TABS_HEADER} > windowhandle > box {{
+  padding: 8px;
+}}
+headerbar.{PLAYER_TABS_HEADER} windowcontrols > button {{
+  margin-top: 0;
+  margin-bottom: 0;
+}}
 .{PLAYER_TABS_BOTTOM} {{
   padding: 8px;
-  border-top: 1px solid var(--bilinux-line);
-}}
-button.{PLAYER_TABS_HOME} {{
-  min-width: 0;
-  min-height: 40px;
-  padding: 0 22px;
   border: 0;
-  border-radius: var(--bilinux-radius-lg);
+}}
+button.{PLAYER_TABS_ACTION} {{
+  min-width: 0;
+  min-height: 36px;
+  margin: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--bilinux-radius-md);
   background-color: transparent;
   background-image: none;
   box-shadow: none;
   color: var(--window-fg-color);
   font-size: 13px;
   font-weight: 500;
+  transition: none;
+  animation: none;
 }}
-button.{PLAYER_TABS_HOME}:hover {{
+button.{PLAYER_TABS_ACTION} * {{
+  transition: none;
+  animation: none;
+}}
+button.{PLAYER_TABS_ACTION}:hover {{
   background-color: var(--bilinux-fill-hover);
 }}
-button.{PLAYER_TABS_HOME}:active {{
+button.{PLAYER_TABS_ACTION}:active {{
   background-color: var(--bilinux-fill-press);
 }}
-button.{PLAYER_TABS_HOME}:focus:focus-visible {{
+button.{PLAYER_TABS_ACTION}:focus:focus-visible {{
   outline: 2px solid var(--bilinux-focus-ring);
   outline-offset: 2px;
 }}"
@@ -889,11 +938,17 @@ button.{PLAYER_TABS_HOME}:focus:focus-visible {{
 
 pub(crate) fn settings_css() -> String {
     format!(
-        r".{SETTINGS_COLUMN} .boxed-list {{
-  border-radius: var(--bilinux-radius-xl);
-  border: 1px solid var(--bilinux-line);
-  background-color: var(--card-bg-color);
+        r"list.boxed-list,
+.boxed-list,
+list.content,
+list.boxed-list-separate > row,
+.card {{
+  border: 0;
   box-shadow: none;
+  background-color: var(--card-bg-color);
+}}
+.{SETTINGS_COLUMN} .boxed-list {{
+  border-radius: var(--bilinux-radius-xl);
 }}
 .{SETTINGS_COLUMN} .boxed-list > row {{
   min-height: 50px;
@@ -945,7 +1000,7 @@ label.{SHORTCUT_KEYCAP} {{
   min-height: 26px;
   padding: 2px 8px;
   border-radius: var(--bilinux-radius-sm);
-  border: 1px solid var(--bilinux-line);
+  border: 0;
   background-color: var(--bilinux-fill-hover);
   color: var(--window-fg-color);
   font-size: 12px;
@@ -963,7 +1018,7 @@ button.{SHORTCUT_RESET_BTN}:disabled {{
   min-height: 76px;
   padding: 16px;
   border-radius: var(--bilinux-radius-xl);
-  border: 1px solid var(--bilinux-line);
+  border: 0;
   background-color: var(--card-bg-color);
 }}
 label.{SHORTCUT_CAPTURE_CONFLICT} {{
@@ -1050,7 +1105,7 @@ pub(crate) fn detail_live_css() -> String {
 .{PANEL_HEADER} {{
   min-height: 48px;
   padding: 0 16px;
-  border-bottom: 1px solid var(--bilinux-line);
+  border: 0;
 }}
 .{PANEL_HEADER}.{PANEL_HEADER_COMPACT} {{
   min-height: 40px;
@@ -1079,7 +1134,6 @@ button.{SEGMENTED_BTN}:hover {{
 }}
 button.{SEGMENTED_BTN}:checked {{
   background-color: var(--card-bg-color);
-  box-shadow: inset 0 0 0 1px var(--bilinux-line);
   color: var(--window-fg-color);
 }}
 button.{SEGMENTED_BTN}:focus:focus-visible {{
@@ -1087,7 +1141,7 @@ button.{SEGMENTED_BTN}:focus:focus-visible {{
   outline-offset: 2px;
 }}
 .{REPLY_COMPOSER} {{
-  background-color: var(--card-bg-color);
+  background-color: var(--window-bg-color);
   border-top: 1px solid var(--bilinux-line);
   padding: 12px 16px;
   box-shadow: none;
@@ -1117,7 +1171,7 @@ button.{REPLY_SEND} {{
   min-height: 48px;
   padding: 0 16px;
   background-color: var(--window-bg-color);
-  border-bottom: 1px solid var(--bilinux-line);
+  border: 0;
 }}
 .{PANEL_TABS} viewswitcher {{
   min-height: 32px;
@@ -1222,6 +1276,16 @@ button.{DETAIL_PGC_FOLLOW}:not(.suggested-action):active {{
   font-weight: 400;
   line-height: 20px;
 }}
+/* Dim the individual glyphs and labels, never the notice icons or their ancestors. */
+.{DETAIL_STATS}.dim-label:not(label) {{
+  opacity: 1;
+}}
+.{DETAIL_STATS} > box > :not(.{DETAIL_NOTICE_ICON}) {{
+  opacity: var(--dim-opacity);
+}}
+image.{DETAIL_NOTICE_ICON} {{
+  color: var(--bilinux-destructive-color);
+}}
 menubutton.{DETAIL_INTERACT_CIRCLE} > button * {{
   transition: none;
 }}
@@ -1318,9 +1382,9 @@ menubutton.{DETAIL_INTERACT_CIRCLE} > button:focus:focus-visible {{
 button.{DETAIL_TAG} {{
   min-height: 28px;
   min-width: 0;
-  padding: 0 12px;
+  padding: 0 10px;
   border: 0;
-  border-radius: var(--bilinux-radius-pill);
+  border-radius: var(--bilinux-radius-sm);
   background-color: var(--bilinux-fill-select);
   color: var(--window-fg-color);
   font-size: 12px;
@@ -1371,8 +1435,8 @@ button.{PARTS_LOCATE} {{
   border-radius: var(--bilinux-radius-pill);
   background-color: var(--card-bg-color);
   background-image: none;
-  border: 1px solid var(--bilinux-line);
-  box-shadow: var(--bilinux-shadow-sm);
+  border: 0;
+  box-shadow: none;
 }}
 button.{PARTS_LOCATE}:hover {{
   background-color: var(--card-bg-color);
@@ -1414,15 +1478,11 @@ listview.{PARTS_LIST} > row {{
   min-height: 44px;
   padding: 6px 12px;
   background-color: var(--card-bg-color);
-  border-left: 1px solid var(--bilinux-line);
-  border-right: 1px solid var(--bilinux-line);
-  border-bottom: 1px solid var(--bilinux-line);
-  border-top: 0;
+  border: 0;
   border-radius: 0;
   transition: background-color 140ms ease-in;
 }}
 .{PARTS_ROW}.{PARTS_ROW_FIRST} {{
-  border-top: 1px solid var(--bilinux-line);
   border-top-left-radius: var(--bilinux-radius-lg);
   border-top-right-radius: var(--bilinux-radius-lg);
 }}
@@ -1653,7 +1713,7 @@ button.{LIVE_JUMP_BTN} {{
   border-radius: var(--bilinux-radius-pill);
   background-color: var(--card-bg-color);
   color: var(--window-fg-color);
-  border: 1px solid var(--bilinux-line);
+  border: 0;
   font-size: 12px;
   font-weight: 600;
   box-shadow: none;
@@ -1737,7 +1797,7 @@ button.{ARTICLE_COLLECTION}.{ARTICLE_COLLECTION_CLICKABLE}:focus:focus-visible {
 }}
 .{ARTICLE_LIST_HEADER_WRAP} {{
   background-color: var(--window-bg-color);
-  border-bottom: 1px solid var(--bilinux-line);
+  border: 0;
 }}
 .{ARTICLE_LIST_HEADER} {{
   padding: 20px 24px;
@@ -2010,7 +2070,7 @@ listview.{MSG_LIKE_LIST} > row:focus:focus-visible .{MSG_LIKE_ROW} {{
 .{WHISPER_FILTER_BAR} {{
   min-height: 36px;
   padding: 6px 12px;
-  border-bottom: 1px solid var(--bilinux-line);
+  border: 0;
 }}
 listview.{WHISPER_SESSION_LIST} {{
   background: transparent;
@@ -2091,7 +2151,7 @@ button.{WHISPER_SESSION_MENU_BTN}:focus:focus-visible {{
 .{WHISPER_CHAT_HEADER} {{
   min-height: 36px;
   padding: 6px 12px;
-  border-bottom: 1px solid var(--bilinux-line);
+  border: 0;
   background-color: var(--window-bg-color);
 }}
 .{WHISPER_CHAT_TITLE} {{
@@ -2127,12 +2187,12 @@ listview.{WHISPER_MSG_LIST} > row {{
 }}
 .{WHISPER_BUBBLE_PEER} {{
   background-color: var(--card-bg-color);
-  border: 1px solid var(--bilinux-line);
+  border: 0;
   color: var(--window-fg-color);
 }}
 .{WHISPER_BUBBLE_SELF} {{
   background-color: var(--bilinux-fill-select);
-  border: 1px solid var(--bilinux-line);
+  border: 0;
   color: var(--window-fg-color);
 }}
 .{WHISPER_BUBBLE_TEXT} {{
@@ -2154,7 +2214,7 @@ listview.{WHISPER_MSG_LIST} > row {{
   padding: 10px 12px;
   border-radius: var(--bilinux-radius-xl);
   background-color: var(--card-bg-color);
-  border: 1px solid var(--bilinux-line);
+  border: 0;
 }}
 .{WHISPER_SHARE_CARD}:hover {{
   background-color: var(--bilinux-fill-hover);
@@ -2181,7 +2241,7 @@ listview.{WHISPER_MSG_LIST} > row {{
   padding: 12px 14px;
   border-radius: var(--bilinux-radius-xl);
   background-color: var(--card-bg-color);
-  border: 1px solid var(--bilinux-line);
+  border: 0;
 }}
 .{WHISPER_NOTIFY_TITLE} {{
   font-size: 14px;
@@ -2402,11 +2462,6 @@ paned.{DYN_PANED} > separator {{
   padding: 8px;
 }}
 .{DYN_COMPACT}:hover {{ background-color: var(--bilinux-fill-select); }}
-.{DYN_FORWARD} .{DYN_COMPACT} {{
-  background-color: transparent;
-  border: 1px solid var(--bilinux-line);
-}}
-.{DYN_FORWARD} .{DYN_COMPACT}:hover {{ background-color: transparent; }}
 .{DYN_ACTION_BAR} {{
   border-top: 1px solid var(--bilinux-line);
   margin: 0;
@@ -2529,8 +2584,8 @@ pub(crate) fn discover_and_filter_css() -> String {
         r".{FILTER_BAR} {{
   min-height: 44px;
   padding: 6px 8px;
-  background-color: var(--headerbar-bg-color);
-  border-bottom: 1px solid var(--bilinux-line);
+  background-color: var(--window-bg-color);
+  border: 0;
 }}
 .{FILTER_BAR_NARROW} {{
   min-height: 0;
@@ -2591,7 +2646,7 @@ dropdown.{FILTER_DROP}.{FILTER_SET} > button:checked {{
   padding: 0 8px;
   background: transparent;
   box-shadow: none;
-  border-bottom: 1px solid var(--bilinux-line);
+  border: 0;
 }}
 .{LIVE_FOLLOW_HEAD} {{
   min-height: 44px;
@@ -2758,7 +2813,7 @@ button.bilinux-destructive-fill,
   border-radius: var(--bilinux-radius-md);
 }
 .bilinux-dyn-tag {
-  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  background-color: var(--bilinux-fill-select);
   border-radius: var(--bilinux-radius-xs);
   padding: 0 4px;
 }
@@ -2867,7 +2922,10 @@ button.bilinux-reply-toggle {
   border-radius: var(--bilinux-radius-pill);
   box-shadow: none;
   outline-offset: 0;
+  background-color: var(--bilinux-fill-select);
 }
+button.bilinux-reply-toggle:hover { background-color: var(--bilinux-fill-press); }
+button.bilinux-reply-toggle:active { background-color: var(--bilinux-fill-strong); }
 button.bilinux-reply-toggle label {
   font-size: 11px;
 }
@@ -3035,12 +3093,12 @@ button.bilinux-space-follow:focus:focus-visible {
   outline-offset: 2px;
 }
 button.bilinux-space-whisper {
-  min-width: 34px;
-  min-height: 34px;
+  min-width: 36px;
+  min-height: 36px;
   padding: 0;
-  border: 1px solid var(--bilinux-line);
+  border: 0;
   border-radius: var(--bilinux-radius-pill);
-  background-color: transparent;
+  background-color: var(--card-bg-color);
   background-image: none;
   box-shadow: none;
   color: var(--window-fg-color);
@@ -3075,7 +3133,7 @@ separator.bilinux-space-stat-sep {
   margin-top: 8px;
 }
 .bilinux-space-bar.bilinux-space-bar-stuck {
-  border-bottom: 1px solid var(--bilinux-line);
+  border: 0;
 }
 .bilinux-chip-count {
   font-size: 12px;
@@ -3194,17 +3252,17 @@ progressbar.bilinux-library-progress progress {
 .bilinux-library-type-badge { padding: 0 6px 0 4px; }
 searchbar.bilinux-library-searchbar > revealer > box {
   min-height: 47px;
-  background-color: var(--headerbar-bg-color);
-  border-bottom: 1px solid var(--bilinux-line);
+  background-color: var(--window-bg-color);
+  border: 0;
 }
 banner.bilinux-library-banner > revealer > widget {
   background-color: var(--bilinux-accent-tint);
   color: var(--window-fg-color);
-  border-bottom: 1px solid var(--bilinux-line);
+  border: 0;
 }
 .bilinux-library-chip-bar {
   min-height: 48px;
-  border-bottom: 1px solid var(--bilinux-line);
+  border: 0;
 }
 listview.bilinux-library-list > header { padding: 0; }
 .bilinux-library-section-header {
@@ -3253,7 +3311,7 @@ button.bilinux-fav-card-action:hover {
 .bilinux-fav-sidebar-top {
   min-height: 44px;
   padding: 0;
-  border-bottom: 1px solid var(--bilinux-line);
+  border: 0;
 }
 listview.bilinux-fav-sidebar-list {
   background: transparent;
@@ -3394,7 +3452,7 @@ pub(crate) fn account_css() -> String {
         r".{QR_BOX} {{
   background-color: var(--bilinux-qr-bg);
   border-radius: var(--bilinux-radius-xl);
-  box-shadow: 0 0 0 1px var(--bilinux-line);
+  box-shadow: none;
 }}
 .{QR_PLACEHOLDER} {{
   background-color: var(--bilinux-fill-select);
@@ -3639,7 +3697,7 @@ button.{COIN_OPTION} {{
   background-color: var(--card-bg-color);
   background-image: none;
   color: var(--window-fg-color);
-  box-shadow: 0 0 0 1px var(--bilinux-line), 0 1px 3px 0 var(--card-shade-color);
+  box-shadow: 0 1px 3px 0 var(--card-shade-color);
   transition: background-color 140ms ease-in;
 }}
 button.{COIN_OPTION}:hover:not(:checked) {{
@@ -3706,6 +3764,22 @@ label.{MENTION_GROUP} {{
 popover,
 popover *:not(spinner) {{
   transition: none;
+}}
+tooltip.background,
+.solid-csd popover,
+frame,
+.frame,
+calendar,
+popover.menu box.circular-buttons button.circular.image-button.model {{
+  border: 0;
+  box-shadow: none;
+}}
+floating-sheet > sheet,
+bottom-sheet > sheet,
+popover > contents,
+popover.menu > contents {{
+  border: 0;
+  box-shadow: 0 2px 6px var(--card-shade-color), 0 6px 18px var(--card-shade-color);
 }}
 popover.menu > contents,
 popover.{POPUP_MENU} > contents {{
@@ -4467,7 +4541,6 @@ mod tests {
             let decl = format!("{name}: {value};");
             assert!(CSS.contains(&decl), "missing radius token {decl}");
         }
-        assert!(shell_chrome_css().contains("--bilinux-shell-radius: var(--bilinux-radius-2xl);"));
     }
 
     #[test]
@@ -4525,14 +4598,139 @@ mod tests {
         let shell_css = shell_chrome_css();
         assert_theme_colors_only("shell_chrome_css", &shell_css);
         assert!(shell_css.contains("--bilinux-shell-radius: var(--bilinux-radius-2xl);"));
+        assert!(shell_css.contains(&format!(".{PAGE_SURFACE} {{")));
         assert!(shell_css.contains(&format!(".{PLAYER_SURFACE} {{")));
-        assert!(shell_css.contains("border-radius: 0;"));
         assert!(shell_css.contains(&format!(
             ".{PLAYER_SURFACE}.{PLAYER_SURFACE_FULLSCREEN} {{\n  border-width: 0;\n}}"
         )));
-        assert!(shell_css.contains(&format!(
-            "toolbarview.{PAGE_TOOLBAR}.undershoot-top scrolledwindow > undershoot.top {{\n  background: none;\n  box-shadow: none;\n}}"
-        )));
+        for class in [
+            PAGE_TOOLBAR,
+            PAGE_HEADER,
+            PAGE_SURFACE,
+            PLAYER_SURFACE,
+            PLAYER_TABS,
+        ] {
+            assert!(shell_css.contains(&format!(".{class}")));
+        }
+        assert!(shell_css.contains("background-color: var(--window-bg-color);"));
+        assert!(shell_css.contains("border-top-left-radius: var(--bilinux-surface-tl-r, 0px);"));
+        assert!(shell_css.contains("border-radius: 0;"));
+        let splitter = shell_css
+            .split_once(&format!(".{PLAYER_TABS_SPLITTER} {{"))
+            .unwrap()
+            .1
+            .split_once('}')
+            .unwrap()
+            .0;
+        assert!(splitter.contains("background: transparent;"));
+    }
+
+    #[test]
+    fn composer_bars_share_the_window_canvas_and_input_fill() {
+        let detail = detail_live_css();
+        let messages = messages_css();
+        for (css, class) in [(&detail, REPLY_COMPOSER), (&messages, WHISPER_COMPOSER)] {
+            let rule = css
+                .split_once(&format!(".{class} {{"))
+                .unwrap()
+                .1
+                .split_once('}')
+                .unwrap()
+                .0;
+            assert!(rule.contains("background-color: var(--window-bg-color);"));
+            assert!(rule.contains("border-top: 1px solid var(--bilinux-line);"));
+        }
+        for (css, class) in [
+            (CSS, REPLY_INPUT),
+            (messages.as_str(), WHISPER_COMPOSER_INPUT),
+        ] {
+            let rule = css
+                .split_once(&format!(".{class} {{"))
+                .unwrap()
+                .1
+                .split_once('}')
+                .unwrap()
+                .0;
+            assert!(rule.contains("background-color: var(--bilinux-fill-hover);"));
+        }
+        let expanded = detail
+            .split_once(&format!(".{REPLY_COMPOSER}.{REPLY_COMPOSER_EXPANDED} {{"))
+            .unwrap()
+            .1
+            .split_once('}')
+            .unwrap()
+            .0;
+        assert!(!expanded.contains("background"));
+    }
+
+    #[test]
+    fn detail_tags_are_compact_rounded_rectangles() {
+        let rules = detail_live_css();
+        let tag = rules
+            .split_once(&format!("button.{DETAIL_TAG} {{"))
+            .unwrap()
+            .1
+            .split_once('}')
+            .unwrap()
+            .0;
+        for value in [
+            "min-height: 28px;",
+            "padding: 0 10px;",
+            "border-radius: var(--bilinux-radius-sm);",
+        ] {
+            assert!(tag.contains(value));
+        }
+    }
+
+    #[test]
+    fn scroll_feedback_only_keeps_horizontal_fades() {
+        let css = shell_chrome_css();
+        let feedback = css
+            .split_once("scrolledwindow > overshoot.top")
+            .unwrap()
+            .1
+            .split_once('}')
+            .unwrap()
+            .0;
+        for edge in [
+            "overshoot.bottom",
+            "overshoot.left",
+            "overshoot.right",
+            "undershoot.top",
+            "undershoot.bottom",
+        ] {
+            assert!(feedback.contains(&format!("scrolledwindow > {edge}")));
+        }
+        for declaration in [
+            "background: none;",
+            "background-image: none;",
+            "box-shadow: none;",
+            "border: none;",
+        ] {
+            assert!(feedback.contains(declaration));
+        }
+        for edge in ["left", "right"] {
+            assert!(!css.contains(&format!("undershoot.{edge}")));
+            for (rules, class) in [
+                (dynamics_css(), UP_STRIP_SCROLL),
+                (account_css(), ACCOUNT_SHELF_SCROLL),
+                (follow_season_css(), FOLLOW_CHIP_SCROLL),
+            ] {
+                let selector = format!("scrolledwindow.{class} > undershoot.{edge}");
+                let body = rules
+                    .split_once(&selector)
+                    .unwrap()
+                    .1
+                    .split_once('}')
+                    .unwrap()
+                    .0;
+                if class == ACCOUNT_SHELF_SCROLL && edge == "left" {
+                    assert!(body.contains("background-image: none;"));
+                } else {
+                    assert!(body.contains("linear-gradient"));
+                }
+            }
+        }
     }
 
     #[test]
@@ -4688,8 +4886,7 @@ mod tests {
         );
     }
 
-    // One test: GTK may only be initialised from one thread per process.
-    // GDK_BACKEND=x11 xvfb-run -a cargo test -p bilinux theme -- --ignored --test-threads=1
+    // Run each GTK test in its own process so GTK stays on its initializing thread.
     #[test]
     #[ignore = "needs a display; run under Xvfb + GDK_BACKEND=x11 --test-threads=1"]
     fn palette_layers_parse_install_and_follow_dark() {
@@ -4702,6 +4899,129 @@ mod tests {
         popover_reopen_after_color_scheme_switch_has_no_stale_text_color();
         menu_button_factory_disables_arrows();
         combo_row_helper_disables_arrow_and_aligns_end();
+    }
+
+    #[test]
+    #[ignore = "requires a display"]
+    fn borderless_surfaces_widget_checks() {
+        use gtk4::{gdk, graphene};
+        use std::{cell::Cell, rc::Rc};
+        adw::init().unwrap();
+        install();
+        gtk4::Settings::default()
+            .unwrap()
+            .set_gtk_enable_animations(false);
+        let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        crate::widgets::page_chrome::apply_shell_side(&root, crate::layout_config::RailSide::Left);
+        let rail =
+            crate::widgets::rail::Rail::new_preview(&[], crate::layout_config::RailSide::Left);
+        root.append(&rail);
+        let column = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+        column.set_margin_top(16);
+        column.set_margin_start(16);
+        column.set_hexpand(true);
+        let list = gtk4::ListBox::builder()
+            .css_classes(["boxed-list"])
+            .height_request(64)
+            .build();
+        let card = gtk4::Box::builder()
+            .css_classes(["card"])
+            .height_request(64)
+            .build();
+        column.append(&list);
+        column.append(&card);
+        let tall = gtk4::Box::builder().height_request(1200).build();
+        let scroll = gtk4::ScrolledWindow::builder()
+            .child(&tall)
+            .vexpand(true)
+            .overlay_scrolling(false)
+            .build();
+        column.append(&scroll);
+        let header = crate::widgets::page_chrome::header_bar();
+        let toolbar = crate::widgets::page_chrome::page_toolbar(&header, &[], column.upcast_ref());
+        root.append(&toolbar);
+        let window = gtk4::Window::builder()
+            .decorated(false)
+            .default_width(640)
+            .default_height(480)
+            .child(&root)
+            .build();
+        window.present();
+        settle(200);
+        scroll.vadjustment().set_value(100.0);
+        for (style, palette) in MODES {
+            apply_appearance(style, palette);
+            for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+                apply_color_scheme(scheme);
+                settle(300);
+                assert!(scroll.vadjustment().value() > 0.0);
+                let (w, h) = (root.width() as f32, root.height() as f32);
+                let snap = gtk4::Snapshot::new();
+                gtk4::WidgetPaintable::new(Some(&root)).snapshot(&snap, w.into(), h.into());
+                let texture = window.renderer().unwrap().render_texture(
+                    snap.to_node().unwrap(),
+                    Some(&graphene::Rect::new(0.0, 0.0, w, h)),
+                );
+                let mut dl = gdk::TextureDownloader::new(&texture);
+                dl.set_format(gdk::MemoryFormat::R8g8b8a8);
+                let (bytes, stride) = dl.download_bytes();
+                let pixel = |x: usize, y: usize| {
+                    let i = stride * y + 4 * x;
+                    &bytes[i..i + 4]
+                };
+                // Sample the flat middle of each edge, away from rounded corners.
+                let bg = pixel(88, 120);
+                assert_eq!(pixel(100, 1), bg, "header background");
+                assert_eq!(
+                    pixel(80, 10),
+                    bg,
+                    "no vertical divider extending into headerbar"
+                );
+                for x in [1, 79, 81] {
+                    assert_eq!(
+                        pixel(x, 120),
+                        bg,
+                        "rail seam {style:?}/{palette:?}/{scheme:?}"
+                    );
+                }
+                let divider = pixel(80, 120);
+                assert_ne!(divider, bg, "continuous L-border left edge");
+                let surface = toolbar.content().unwrap();
+                let sbounds = surface.compute_bounds(&root).unwrap();
+                let sy = sbounds.y() as usize;
+                assert_eq!(sbounds.x(), 80.0);
+                // Top-left tip of the 14 px rounded inner corner stays window bg (curved, not 90°).
+                assert_eq!(pixel(80, sy), bg, "inner top-left corner must be rounded");
+                // Flat top edge past the 14 px corner draws the same 1 px line.
+                for x in [110, 160, root.width() as usize - 1] {
+                    assert_eq!(pixel(x, sy), divider, "surface top L-border at x={x}");
+                    assert_eq!(pixel(x, sy - 1), bg);
+                    assert_eq!(pixel(x, sy + 1), bg);
+                }
+                for widget in [list.upcast_ref::<gtk4::Widget>(), card.upcast_ref()] {
+                    let bounds = widget.compute_bounds(&root).unwrap();
+                    let x = bounds.x() as usize;
+                    let y = (bounds.y() + bounds.height() / 2.0) as usize;
+                    assert_eq!(pixel(x - 1, y), bg, "unexpected outer shadow");
+                    assert_eq!(pixel(x, y), pixel(x + 8, y), "unexpected inner border");
+                    assert_ne!(pixel(x + 8, y), bg, "card needs a tonal fill");
+                }
+                let bounds = scroll.compute_bounds(&root).unwrap();
+                for y in [bounds.y(), bounds.y() + bounds.height() - 1.0] {
+                    assert_eq!(pixel(240, y as usize), bg, "scroll shadow");
+                }
+            }
+        }
+        settle(1200);
+        let paints = Rc::new(Cell::new(0));
+        let count = paints.clone();
+        window
+            .frame_clock()
+            .unwrap()
+            .connect_after_paint(move |_| count.set(count.get() + 1));
+        settle(500);
+        assert_eq!(paints.get(), 0, "idle scroller must not redraw");
+        window.destroy();
     }
 
     fn combo_row_helper_disables_arrow_and_aligns_end() {
@@ -4911,6 +5231,14 @@ mod tests {
             ],
         );
         check(
+            &format!(".{DETAIL_STATS}.dim-label:not(label)"),
+            &["opacity: 1;"],
+        );
+        check(
+            &format!("image.{DETAIL_NOTICE_ICON}"),
+            &["color: var(--bilinux-destructive-color);"],
+        );
+        check(
             &format!("button.{DETAIL_INTERACT_BTN}"),
             &["min-height: 48px;", "font-size: 16px;", "font-weight: 500;"],
         );
@@ -4985,6 +5313,7 @@ mod tests {
             DETAIL_OWNER,
             DETAIL_OWNER_NAME,
             DETAIL_STATS,
+            DETAIL_NOTICE_ICON,
             DETAIL_TAG,
             DETAIL_DESC,
             DETAIL_EXPAND,
@@ -5166,12 +5495,12 @@ mod tests {
 
         let whisper = rule("button.bilinux-space-whisper");
         for declaration in [
-            "min-width: 34px;",
-            "min-height: 34px;",
+            "min-width: 36px;",
+            "min-height: 36px;",
             "padding: 0;",
-            "border: 1px solid var(--bilinux-line);",
+            "border: 0;",
             "border-radius: var(--bilinux-radius-pill);",
-            "background-color: transparent;",
+            "background-color: var(--card-bg-color);",
             "background-image: none;",
             "box-shadow: none;",
             "color: var(--window-fg-color);",
@@ -5247,6 +5576,7 @@ mod tests {
                             | "--bilinux-fill-press"
                             | "--bilinux-fill-strong"
                             | "--bilinux-fill-hover"
+                            | "--card-bg-color"
                             | "--bilinux-line"
                             | "--bilinux-focus-ring"
                             | "--window-fg-color"
@@ -5449,20 +5779,20 @@ mod tests {
         assert_eq!(derived.to_str(), expected_derived(sys_dark));
     }
 
+    fn settle(ms: u64) {
+        use std::time::{Duration, Instant};
+        let ctx = gtk4::glib::MainContext::default();
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            while ctx.pending() {
+                ctx.iteration(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn popover_reopen_after_color_scheme_switch_has_no_stale_text_color() {
         use libadwaita::prelude::PreferencesGroupExt;
-        use std::time::{Duration, Instant};
-
-        fn settle(ms: u64) {
-            let ctx = gtk4::glib::MainContext::default();
-            let end = Instant::now() + Duration::from_millis(ms);
-            while Instant::now() < end {
-                while ctx.pending() {
-                    ctx.iteration(false);
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
 
         fn find_popover(widget: &gtk4::Widget) -> Option<gtk4::Popover> {
             if let Ok(pop) = widget.clone().downcast::<gtk4::Popover>() {

@@ -248,7 +248,7 @@ impl SpaceHeader {
             stats_box.append(&col);
         }
 
-        let follow_content = adw::ButtonContent::builder().label("关注").build();
+        let follow_content = crate::follow_button::follow_content();
         let follow_btn = gtk4::Button::builder()
             .child(&follow_content)
             .valign(gtk4::Align::Center)

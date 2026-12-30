@@ -124,14 +124,29 @@ impl FollowModel {
     }
 }
 
+pub(crate) fn follow_content() -> adw::ButtonContent {
+    adw::ButtonContent::builder()
+        .icon_name(crate::icons::ADD)
+        .label("关注")
+        .build()
+}
+
 /// Map a [`FollowUi`] onto the button: filled (`suggested-action`) for the
 /// not-following call to action, plain for the already-following states,
 /// insensitive + tooltip where the state is not actionable. All styling
 /// comes from libadwaita classes, no hardcoded colors.
 fn render_follow_button(btn: &gtk4::Button, content: &adw::ButtonContent, ui: FollowUi) {
     let (label, sensitive, filled, tooltip, icon) = match ui {
-        FollowUi::Loading => ("关注", false, false, None, None),
-        FollowUi::Unavailable(reason) => ("关注", false, false, Some(reason), None),
+        FollowUi::Loading => (
+            "关注",
+            false,
+            false,
+            Some("正在获取关注状态"),
+            Some(crate::icons::ADD),
+        ),
+        FollowUi::Unavailable(reason) => {
+            ("关注", false, false, Some(reason), Some(crate::icons::ADD))
+        }
         FollowUi::Ready(FollowStatus::None) => ("关注", true, true, None, Some(crate::icons::ADD)),
         FollowUi::Ready(FollowStatus::Following) => {
             ("已关注", true, false, None, Some(crate::icons::CHECK))
@@ -139,14 +154,24 @@ fn render_follow_button(btn: &gtk4::Button, content: &adw::ButtonContent, ui: Fo
         FollowUi::Ready(FollowStatus::Mutual) => {
             ("互相关注", true, false, None, Some(crate::icons::CHECK))
         }
-        FollowUi::Ready(FollowStatus::Blocked) => ("已拉黑", false, false, None, None),
+        FollowUi::Ready(FollowStatus::Blocked) | FollowUi::Busy(FollowStatus::Blocked) => {
+            ("已拉黑", false, false, None, None)
+        }
         FollowUi::Busy(status) => match status {
             FollowStatus::None => ("关注", false, true, None, Some(crate::icons::ADD)),
             _ => ("已关注", false, false, None, Some(crate::icons::CHECK)),
         },
     };
-    content.set_label(label);
-    content.set_icon_name(icon.unwrap_or(""));
+    if let Some(icon) = icon {
+        content.set_label(label);
+        content.set_icon_name(icon);
+        if content.parent().is_none() {
+            btn.set_child(Some(content));
+        }
+    } else {
+        // ButtonContent always has an image slot. Use a text-only child instead.
+        btn.set_label(label);
+    }
     btn.set_sensitive(sensitive);
     btn.set_tooltip_text(tooltip);
     if filled {
@@ -300,6 +325,65 @@ fn write_error_message(e: &bili_api::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a display"]
+    fn follow_button_widget_checks() {
+        adw::init().unwrap();
+        crate::theme::install();
+        let content = follow_content();
+        let btn = gtk4::Button::builder().child(&content).build();
+        let theme = gtk4::IconTheme::for_display(&btn.display());
+        fn images(widget: &gtk4::Widget, names: &mut Vec<String>) {
+            if let Some(image) = widget.downcast_ref::<gtk4::Image>() {
+                names.push(image.icon_name().expect("named icon").to_string());
+            }
+            let mut child = widget.first_child();
+            while let Some(w) = child {
+                images(&w, names);
+                child = w.next_sibling();
+            }
+        }
+        use crate::icons::{ADD, CHECK};
+        use FollowStatus::{Blocked, Following, Mutual};
+        use FollowUi::{Busy, Loading, Ready, Unavailable};
+        for (ui, expected, sensitive, tooltip) in [
+            (Loading, Some(ADD), false, Some("正在获取关注状态")),
+            (
+                Unavailable("登录后可关注"),
+                Some(ADD),
+                false,
+                Some("登录后可关注"),
+            ),
+            (
+                Unavailable("关注状态获取失败"),
+                Some(ADD),
+                false,
+                Some("关注状态获取失败"),
+            ),
+            (Ready(Blocked), None, false, None),
+            (Busy(Blocked), None, false, None),
+            (Ready(FollowStatus::None), Some(ADD), true, None),
+            (Busy(FollowStatus::None), Some(ADD), false, None),
+            (Ready(Following), Some(CHECK), true, None),
+            (Ready(Mutual), Some(CHECK), true, None),
+            (Busy(Mutual), Some(CHECK), false, None),
+            (Busy(Following), Some(CHECK), false, None),
+        ] {
+            render_follow_button(&btn, &content, ui);
+            let mut names = Vec::new();
+            images(btn.upcast_ref(), &mut names);
+            assert_eq!(names, expected.into_iter().collect::<Vec<_>>(), "{ui:?}");
+            assert!(names.iter().all(|name| theme.has_icon(name)));
+            assert_eq!(btn.is_sensitive(), sensitive);
+            assert_eq!(btn.tooltip_text().as_deref(), tooltip);
+            if expected.is_none() {
+                assert_eq!(btn.label().as_deref(), Some("已拉黑"));
+            } else if expected == Some(ADD) {
+                assert_eq!(content.label(), "关注");
+            }
+        }
+    }
 
     #[test]
     fn follow_loaded_maps_attribute_values() {

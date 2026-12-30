@@ -789,6 +789,8 @@ mod tests {
                 sections: Vec::new(),
             }),
             copyright: 1,
+            no_reprint: false,
+            argue_msg: String::new(),
         }
     }
 

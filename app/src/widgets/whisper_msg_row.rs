@@ -31,6 +31,7 @@ use crate::widgets::reply_text::{ReplyText, emote_url};
 const PEER_AVATAR_SIZE: i32 = 32;
 const IMAGE_RADIUS: f32 = 10.0;
 const BUBBLE_INSET: i32 = 56;
+const BUBBLE_MAX_WIDTH: i32 = 640;
 
 /// Callbacks supplied when binding a [`WhisperMsgRow`].
 #[derive(Clone, Default)]
@@ -234,12 +235,12 @@ mod pic_imp {
 
         fn measure(&self, orientation: gtk4::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             let (w, h) = self.size.get();
-            let n = if orientation == gtk4::Orientation::Horizontal {
-                w
+            if orientation == gtk4::Orientation::Horizontal {
+                // Keep the opposite inset even on the narrowest chat pane.
+                (w.min(48), w, -1, -1)
             } else {
-                h
-            };
-            (n, n, -1, -1)
+                (h, h, -1, -1)
+            }
         }
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
@@ -329,7 +330,7 @@ mod row_imp {
         pub(super) bubble_line: gtk4::Box,
         pub(super) peer_avatar_wrap: gtk4::Box,
         pub(super) peer_avatar: adw::Avatar,
-        pub(super) content_slot: gtk4::Box,
+        pub(super) content_slot: adw::Clamp,
         pub(super) text_bubble: gtk4::Box,
         pub(super) text_view: ReplyText,
         pub(super) image_pic: WhisperPic,
@@ -508,8 +509,11 @@ mod row_imp {
                 .build();
             unsupported_bubble.append(&unsupported_label);
 
-            let content_slot = gtk4::Box::builder()
-                .orientation(gtk4::Orientation::Vertical)
+            // Align the clamp itself to the sender's edge, never the whole stream.
+            let content_slot = adw::Clamp::builder()
+                .unit(adw::LengthUnit::Px)
+                .maximum_size(BUBBLE_MAX_WIDTH)
+                .tightening_threshold(BUBBLE_MAX_WIDTH)
                 .hexpand(true)
                 .build();
             let bubble_line = gtk4::Box::builder()
@@ -605,14 +609,15 @@ mod row_imp {
             self.notify_card.append(&self.notify_modules);
             self.notify_card.append(&self.notify_links);
 
-            // Assemble content_slot variants.
-            self.content_slot.append(&self.text_bubble);
-            self.content_slot.append(&self.image_pic);
-            self.content_slot.append(&self.image_expired);
-            self.content_slot.append(&self.share_card);
-            self.content_slot.append(&self.notify_card);
-            self.content_slot.append(&self.unsupported_bubble);
+            let variants = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+            variants.append(&self.text_bubble);
+            variants.append(&self.image_pic);
+            variants.append(&self.image_expired);
+            variants.append(&self.share_card);
+            variants.append(&self.notify_card);
+            variants.append(&self.unsupported_bubble);
 
+            self.content_slot.set_child(Some(&variants));
             self.bubble_line.append(&self.peer_avatar_wrap);
             self.bubble_line.append(&self.content_slot);
 
@@ -1353,9 +1358,8 @@ mod tests {
         assert_eq!(format_duration(3661), "1:01:01");
     }
 
-    #[test]
-    fn msg_object_updates_return_distinct_immutable_instances() {
-        let obj = WhisperMsgObject::new(WhisperMsgRowData {
+    fn text_row_data() -> WhisperMsgRowData {
+        WhisperMsgRowData {
             msg: WhisperMsg {
                 msg_key: 1,
                 msg_seqno: 1,
@@ -1377,7 +1381,59 @@ mod tests {
             peer_name: "用户 10".into(),
             peer_avatar: String::new(),
             peer_mid: None,
-        });
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a display"]
+    fn whisper_bubble_widget_checks() {
+        adw::init().unwrap();
+        let client = bili_api::Client::new(bili_api::ClientConfig {
+            persist_session: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let cache = CoverCache::new(client);
+        let row = WhisperMsgRow::new();
+        let imp = row.imp();
+        for width in [1600, 328] {
+            for is_self in [false, true] {
+                let mut data = text_row_data();
+                data.is_self = is_self;
+                let text = "很长的消息".repeat(60);
+                data.msg.body = WhisperBody::Text {
+                    spans: vec![ReplySpan::Text(text.clone())],
+                    text,
+                };
+                row.bind(
+                    &WhisperMsgObject::new(data),
+                    &cache,
+                    WhisperMsgCallbacks::default(),
+                );
+                let height = row.measure(gtk4::Orientation::Vertical, width).1;
+                row.allocate(width, height, -1, None);
+                let bubble = imp.text_bubble.compute_bounds(&row).unwrap();
+                assert_eq!(imp.peer_avatar_wrap.get_visible(), !is_self);
+                assert!(
+                    bubble.width() <= BUBBLE_MAX_WIDTH as f32 && bubble.width() > 160.0,
+                    "{bubble:?}"
+                );
+                if is_self {
+                    assert_eq!(bubble.x() + bubble.width(), width as f32);
+                    assert!(bubble.x() >= BUBBLE_INSET as f32);
+                } else {
+                    let avatar = imp.peer_avatar_wrap.compute_bounds(&row).unwrap();
+                    assert_eq!(avatar.x(), 0.0);
+                    assert_eq!(bubble.x(), avatar.width() + 8.0);
+                    assert!(bubble.x() + bubble.width() <= (width - BUBBLE_INSET) as f32);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn msg_object_updates_return_distinct_immutable_instances() {
+        let obj = WhisperMsgObject::new(text_row_data());
         let updated = obj.with_peer_profile("小明".into(), "https://a/b.jpg".into(), Some(10));
         assert_ne!(obj, updated);
         assert_eq!(obj.data().peer_name, "用户 10");

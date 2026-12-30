@@ -43,8 +43,6 @@ use crate::widgets::whisper_session_row::{
 };
 
 const BREAKPOINT_CONDITION: &str = "max-width: 720sp";
-const CHAT_MAX_WIDTH: i32 = 860;
-const CHAT_TIGHTEN_WIDTH: i32 = 720;
 const HEADER_AVATAR_SIZE: i32 = 32;
 const OLDER_SCROLL_THRESHOLD: f64 = 80.0;
 const CHAT_CACHE_MAX: usize = 16;
@@ -316,17 +314,12 @@ impl WhisperView {
         msg_list_view.set_vexpand(true);
         msg_list_view.add_css_class(theme::WHISPER_MSG_LIST);
 
-        let msg_clamp = adw::ClampScrollable::builder()
-            .maximum_size(CHAT_MAX_WIDTH)
-            .tightening_threshold(CHAT_TIGHTEN_WIDTH)
-            .child(&msg_list_view)
-            .build();
         let msg_scroll = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .vscrollbar_policy(gtk4::PolicyType::Automatic)
             .vexpand(true)
             .hexpand(true)
-            .child(&msg_clamp)
+            .child(&msg_list_view)
             .build();
         let msg_vadj = msg_scroll.vadjustment();
 
@@ -2894,6 +2887,12 @@ impl WhisperView {
 
     #[cfg(test)]
     pub(crate) fn seed_chat_for_test(self: &Rc<Self>, talker_id: u64, page: WhisperMsgPage) {
+        let scroll = self
+            .msg_list_view
+            .parent()
+            .and_downcast::<gtk4::ScrolledWindow>()
+            .expect("the message list fills the scroll pane directly");
+        assert_eq!(scroll.vadjustment(), self.msg_vadj);
         self.save_active_chat_to_cache();
         self.update_session_selection(Some(talker_id));
         if let Some((profile, is_dnd)) = self.session_lookup(talker_id) {

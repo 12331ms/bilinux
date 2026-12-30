@@ -210,7 +210,7 @@ impl FitMode {
 }
 
 /// Fixed horizontal sibling width (`h.max - video_extent`) held across
-/// consecutive sidebar transitions (`240 px ↔ 64 px`).
+/// consecutive sidebar drags and collapse/expand transitions.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SidebarAnchor {
     sibling_width: f64,
@@ -2342,7 +2342,9 @@ mod tests {
         let bar = VerticalTabBar::new(
             CoverCache::new(client),
             true,
+            crate::appearance::DEFAULT_EXPANDED_WIDTH,
             TabBarCallbacks {
+                on_width_saved: Rc::new(|_| {}),
                 on_activate: Rc::new(|_| {}),
                 on_close: Rc::new(|_| {}),
                 on_close_others: Rc::new(|_| {}),
@@ -2443,6 +2445,14 @@ mod tests {
                     h_paned.resizes_start_child() && h_paned.resizes_end_child(),
                     "{label} collapsed={expand}: horizontal paned resize flags not restored"
                 );
+                if !expand {
+                    for dx in [56.0, -56.0] {
+                        bar.test_drag(dx);
+                        pump(120);
+                        assert!((right_panel.width() - start_right).abs() <= 1, "drag drift");
+                        assert!(h_paned.resizes_start_child() && h_paned.resizes_end_child());
+                    }
+                }
             }
         }
 
