@@ -226,6 +226,13 @@ popover.bilinux-osd-popover, popover.bilinux-osd-popover *:not(spinner) {
   padding: 8px 12px 24px 12px;
   background-image: linear-gradient(to bottom, rgb(0 0 0 / 0.56) 0%, rgb(0 0 0 / 0.22) 60%, rgb(0 0 0 / 0) 100%);
 }
+label.bilinux-osd.bilinux-osd-hold-speed {
+  background-color: var(--osd-popover-bg); background-image: none;
+  color: var(--osd-fg);
+  border-radius: var(--bilinux-radius-md); padding: 6px 14px;
+  font-weight: 600; font-feature-settings: 'tnum';
+  text-shadow: none; box-shadow: none; border: 0;
+}
 .bilinux-osd, .bilinux-osd label, .bilinux-osd image,
 .bilinux-osd button, .bilinux-osd text,
 popover.bilinux-osd-popover, popover.bilinux-osd-popover label,

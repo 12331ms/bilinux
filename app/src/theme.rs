@@ -2780,16 +2780,6 @@ button.bilinux-destructive-fill,
   --bilinux-radius-2xl: 14px;
   --bilinux-radius-pill: 9999px;
 }
-.bilinux-osd.bilinux-osd-hold-speed {
-  background-color: var(--osd-popover-bg);
-  color: var(--osd-fg);
-  border-radius: var(--bilinux-radius-pill);
-  padding: 7px 16px;
-  font-weight: 600;
-  text-shadow: none;
-  transition: none;
-  animation: none;
-}
 /* Fixed-color exceptions here: dynamics over-media scrim and constant white/black QR tokens. */
 :root, window {
   --bilinux-scrim-bar: rgb(0 0 0 / 0.65);

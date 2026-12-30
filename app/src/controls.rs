@@ -3726,6 +3726,21 @@ mod tests {
         assert!(!c.bar.is_visible() && c.refresh_id.borrow().is_none());
         // The headless video stand-in stays static. The hint must do the same.
         settle(200);
+        // Padding from player.rs CSS must survive `.bilinux-osd` cascade
+        // (height/width measure the content box; compute_bounds includes padding).
+        let hint_bounds = c
+            .hold_hint
+            .compute_bounds(&c.overlay.upgrade().unwrap())
+            .expect("hold_hint bounds");
+        assert!(
+            hint_bounds.height() >= c.hold_hint.height() as f32 + 12.0
+                && hint_bounds.width() >= c.hold_hint.width() as f32 + 28.0,
+            "hold_hint border box ({}x{}) should include rounded-rect padding over content ({}x{})",
+            hint_bounds.width(),
+            hint_bounds.height(),
+            c.hold_hint.width(),
+            c.hold_hint.height()
+        );
         let paints = Rc::new(Cell::new(0));
         let count = paints.clone();
         let clock = window.frame_clock().unwrap();
