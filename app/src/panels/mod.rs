@@ -109,6 +109,8 @@ pub trait Panel {
     /// that replays the current one). A switch calls [`Self::on_video_changed`]
     /// after the position is written instead.
     fn on_playback_changed(&self, _content: &VodContent) {}
+    /// Shared audience read owned by the detail page.
+    fn on_watching_changed(&self, _text: Option<&str>) {}
     fn on_queue_pos_changed(&self) {}
     fn teardown(&self);
 }

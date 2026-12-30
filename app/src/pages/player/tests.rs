@@ -1186,3 +1186,36 @@ fn near_eof_stall_tick_triggers_reporter_and_eof_hook_once_and_dedups_late_real_
     drop(player);
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+#[ignore = "requires Xvfb"]
+fn watching_top_chrome_placement_widget_check() {
+    gtk4::test_synced(|| {
+        adw::init().unwrap();
+        let client = bili_api::Client::new(Default::default()).unwrap();
+        let row = OwnerRow {
+            owner: Some(OwnerRef {
+                mid: 1,
+                name: "UP".into(),
+                face: String::new(),
+            }),
+            cache: CoverCache::new(client),
+            open: Rc::new(|_, _| {}),
+        };
+        let (chrome, _, owner) = build_top_chrome(
+            true,
+            "测试视频",
+            Some(&row),
+            &gtk4::Label::new(Some("1080P")),
+        );
+        let owner = owner.unwrap();
+        assert_eq!(
+            chrome.watching_label.next_sibling().as_ref(),
+            Some(owner.widget.upcast_ref())
+        );
+        assert!(!chrome.watching_label.is_visible());
+        assert!(!chrome.watching_label.can_target());
+        assert_eq!(chrome.watching_label.valign(), gtk4::Align::Center);
+        assert!(chrome.watching_label.has_css_class("bilinux-osd-dim"));
+    });
+}

@@ -4045,3 +4045,190 @@ fn episode_nav_related_and_pgc_chapters_body() {
     window.destroy();
     let _ = std::fs::remove_file(&media);
 }
+
+#[test]
+fn watching_count_format_and_identity() {
+    for (raw, expected) in [
+        (None, None),
+        (Some(""), None),
+        (Some(" - "), None),
+        (Some("0"), None),
+        (Some(" 1 "), Some("1 人在看")),
+        (Some("128"), Some("128 人在看")),
+        (Some("1000+"), Some("1000+ 人在看")),
+        (Some("1.2万+"), Some("1.2万+ 人在看")),
+    ] {
+        assert_eq!(watching_text(raw).as_deref(), expected);
+    }
+    let mut info = orientation_info("BV1test000001", 11, 22, 1920, 1080);
+    assert_eq!(
+        watching_identity(&VodContent::Archive(info.clone()), 22),
+        Some((bili_api::VideoId::Bvid(info.bvid.clone()), 22))
+    );
+    assert_eq!(
+        watching_identity(&VodContent::Archive(info.clone()), 0),
+        None
+    );
+    info.bvid.clear();
+    assert_eq!(
+        watching_identity(&VodContent::Archive(info.clone()), 33),
+        Some((bili_api::VideoId::Aid(11), 33))
+    );
+    info.aid = 0;
+    assert_eq!(watching_identity(&VodContent::Archive(info), 22), None);
+    let server = mock();
+    let prepared = pgc(&server, None);
+    assert_eq!(
+        watching_identity(&prepared.content, 5001),
+        Some((bili_api::VideoId::Aid(4001), 5001))
+    );
+    assert_eq!(watching_identity(&prepared.content, 5002), None);
+}
+
+#[test]
+#[ignore = "Xvfb with isolated config and local media"]
+fn watching_count_shared_fetch_widget_check() {
+    use crate::layout_config::{Node, Orientation};
+    use crate::pages::settings::tests::{isolate_widget_test, settle};
+    use std::sync::atomic::Ordering;
+    if isolate_widget_test("pages::detail::tests::watching_count_shared_fetch_widget_check") {
+        return;
+    }
+    adw::init().unwrap();
+    crate::pin_c_numeric_locale();
+    crate::theme::install();
+    let profile = crate::config::config_dir();
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::write(profile.join("danmaku.json"), r#"{"enabled":false}"#).unwrap();
+    let media = profile.join("watching-silent.wav");
+    silent_wav(&media);
+    let online = "/x/player/online/total";
+    let (server, release) = LocalMock::with_held_response(
+        vec![
+            (
+                "/x/player/wbi/playurl",
+                vec![local_dash(archive_body(), media.to_str().unwrap(), false)],
+            ),
+            (
+                "/x/player/wbi/v2",
+                vec![serde_json::json!({"code":0,"data":{}})],
+            ),
+            (
+                online,
+                vec![
+                    serde_json::json!({"code":0,"data":{"total":"54"}}),
+                    serde_json::json!({"code":0,"data":{"total":"128"}}),
+                    serde_json::json!({"code":0,"data":{"total":"128"}}),
+                    serde_json::json!({"code":0,"data":{"total":"-"}}),
+                    serde_json::json!({"code":0,"data":{"total":"999"}}),
+                ],
+            ),
+        ],
+        online,
+    );
+    let prepare = |cid| {
+        run(vod::prepare_cid(
+            server.client(),
+            orientation_info("BV1test000001", 11, cid, 1920, 1080),
+            cid,
+            Preference::default(),
+            ProgressMode::switch(true, false),
+        ))
+        .unwrap()
+    };
+    let mut config = crate::layout_config::LayoutConfig::default();
+    let root = Node::Split {
+        orientation: Orientation::Vertical,
+        ratio: 0.6,
+        start: Box::new(Node::Panel(PanelId::Video)),
+        end: Box::new(Node::Panel(PanelId::Intro)),
+    };
+    config.detail.landscape.root = root.clone();
+    config.detail.portrait.root = root;
+    let (page, window) = configured_page(prepare(22), &profile, config);
+    assert_eq!(server.count(online), 0);
+    assert!(page.watching_timer.borrow().is_some());
+    window.present();
+    pump(|| server.count(online) == 1);
+    assert!(page.watching_job.is_active());
+    let old_handle = page.watching_job.test_handle().unwrap();
+    page.refresh_watching();
+    assert_eq!(server.count(online), 1, "one shared in-flight request");
+    page.set_watching_text(Some("54 人在看".into()));
+    let labels = || {
+        widgets(page.nav_page.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk4::Label>().ok())
+            .filter(|l| l.label() == "54 人在看")
+            .count()
+    };
+    assert_eq!(labels(), 2, "intro and OSD receive the same value");
+    page.apply_prepared(prepare(33), SwitchDecision::Keep, None);
+    assert!(page.watching_text.borrow().is_none());
+    assert_eq!(labels(), 0, "switches immediately clear both labels");
+    pump(|| old_handle.is_finished() && server.count(online) == 2);
+    release.store(true, Ordering::Release);
+    pump(|| {
+        page.watching_text.borrow().as_deref() == Some("128 人在看")
+            && !page.watching_job.is_active()
+    });
+    assert_eq!(server.count(online), 2);
+    let reqs = server.requests();
+    assert!(
+        reqs.iter().any(|r| r.contains(online)
+            && r.contains("bvid=BV1test000001")
+            && r.contains("cid=33"))
+    );
+    let intro = page.panels.borrow()[0].widget();
+    let watching_label = widgets(&intro)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk4::Label>().ok())
+        .find(|l| l.label() == "128 人在看")
+        .unwrap();
+    let changes = Rc::new(Cell::new(0));
+    let observed = changes.clone();
+    watching_label.connect_label_notify(move |_| observed.set(observed.get() + 1));
+    window.set_visible(false);
+    pump(|| !page.mapped.get());
+    page.refresh_watching();
+    settle(50);
+    assert_eq!(server.count(online), 2, "unmapped pages do not refresh");
+    window.present();
+    pump(|| page.mapped.get());
+    page.player_page.ensure_paused();
+    page.refresh_watching();
+    settle(50);
+    assert_eq!(server.count(online), 2, "paused pages do not refresh");
+    page.player_page.resume_playing();
+    page.refresh_watching();
+    page.refresh_watching();
+    pump(|| server.count(online) == 3 && !page.watching_job.is_active());
+    assert_eq!(changes.get(), 0, "unchanged values do not touch labels");
+    page.rebuild_layout(DetailKind::Portrait, Some(9.0 / 16.0), None);
+    assert!(widgets(&page.panels.borrow()[0].widget()).iter().any(|w| {
+        w.downcast_ref::<gtk4::Label>()
+            .is_some_and(|l| l.label() == "128 人在看")
+    }));
+    assert_eq!(
+        server.count(online),
+        3,
+        "layout rebuild reuses the cached audience"
+    );
+    page.refresh_watching();
+    pump(|| server.count(online) == 4 && !page.watching_job.is_active());
+    assert!(page.watching_text.borrow().is_none());
+    release.store(false, Ordering::Release);
+    page.refresh_watching();
+    pump(|| server.count(online) == 5);
+    let handle = page.watching_job.test_handle().unwrap();
+    page.teardown();
+    assert!(page.watching_timer.borrow().is_none());
+    assert!(!page.watching_job.is_active());
+    pump(|| handle.is_finished());
+    release.store(true, Ordering::Release);
+    settle(50);
+    assert!(page.watching_text.borrow().is_none());
+    page.refresh_watching();
+    assert_eq!(server.count(online), 5);
+    window.destroy();
+}

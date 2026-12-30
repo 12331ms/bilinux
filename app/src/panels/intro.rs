@@ -61,6 +61,11 @@ pub struct IntroPanel {
     follow: RefCell<Option<(i64, Rc<FollowButton>)>>,
     stats_col: gtk4::Box,
     bvid_label: gtk4::Label,
+    stat_views_box: gtk4::Box,
+    stat_danmaku_box: gtk4::Box,
+    stat_watching_box: gtk4::Box,
+    stat_watching: gtk4::Label,
+    has_stats: Cell<bool>,
     stat_views: gtk4::Label,
     stat_danmaku: gtk4::Label,
     stat_date_box: gtk4::Box,
@@ -164,6 +169,20 @@ impl IntroPanel {
         let (views_box, stat_views) = stat_item(StatGlyph::Play);
         let (danmaku_box, stat_danmaku) = stat_item(StatGlyph::Danmaku);
         let (stat_date_box, stat_date) = stat_item(StatGlyph::Clock);
+        let watching_icon = gtk4::Image::from_icon_name(crate::icons::GROUP);
+        watching_icon.set_pixel_size(STAT_ICON_PX);
+        let stat_watching = gtk4::Label::builder()
+            .xalign(0.0)
+            .valign(gtk4::Align::Center)
+            .build();
+        let stat_watching_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(4)
+            .valign(gtk4::Align::Center)
+            .visible(false)
+            .build();
+        stat_watching_box.append(&watching_icon);
+        stat_watching_box.append(&stat_watching);
         let stats_row = WrapBox::new(4, 12);
         stats_row.set_valign(gtk4::Align::Center);
         stats_row.add_css_class(theme::DETAIL_STATS);
@@ -171,6 +190,7 @@ impl IntroPanel {
         stats_row.append(&views_box);
         stats_row.append(&danmaku_box);
         stats_row.append(&stat_date_box);
+        stats_row.append(&stat_watching_box);
 
         let bvid_label = gtk4::Label::builder()
             .xalign(0.0)
@@ -306,6 +326,11 @@ impl IntroPanel {
             follow: RefCell::new(None),
             stats_col,
             bvid_label,
+            stat_views_box: views_box,
+            stat_danmaku_box: danmaku_box,
+            stat_watching_box,
+            stat_watching,
+            has_stats: Cell::new(false),
             stat_views,
             stat_danmaku,
             stat_date_box,
@@ -435,6 +460,7 @@ impl IntroPanel {
         }
         this.install_share_actions();
         this.bind_content(&this.ctx.content.borrow());
+        this.sync_stats_visibility();
         this
     }
 
@@ -792,8 +818,7 @@ impl IntroPanel {
                 self.pgc_season_id.set(0);
                 self.pgc_row.set_visible(false);
                 self.owner_group.set_visible(true);
-                self.stats_col.set_visible(true);
-                self.meta_row.set_visible(true);
+                self.has_stats.set(true);
                 self._actions.widget().set_visible(true);
                 self.watch_later.set_visible(true);
                 self.share.set_sensitive(true);
@@ -811,7 +836,7 @@ impl IntroPanel {
                 self.clear_tags();
                 self.watch_state.set(WatchLater::Idle);
                 self.watch_later.set_visible(false);
-                let has_up = if let Some(up) = season.up_info.as_ref() {
+                if let Some(up) = season.up_info.as_ref() {
                     self.bind_owner(up.mid);
                     self.owner_name.set_label(&up.name);
                     self.avatar.set_text(Some(&up.name));
@@ -823,7 +848,6 @@ impl IntroPanel {
                         *self.request_url.borrow_mut() = None;
                     }
                     self.owner_group.set_visible(true);
-                    true
                 } else {
                     self.bind_owner(0);
                     self.owner_name.set_label("");
@@ -832,22 +856,19 @@ impl IntroPanel {
                         .set_custom_image(Option::<&gtk4::gdk::Paintable>::None);
                     *self.request_url.borrow_mut() = None;
                     self.owner_group.set_visible(false);
-                    false
                 };
                 let has_stat = if let Some(stat) = season.stat.as_ref() {
                     self.stat_views.set_label(&format_views(stat.views));
                     self.stat_danmaku.set_label(&format_views(stat.danmakus));
                     self.stat_date_box.set_visible(false);
-                    self.stats_col.set_visible(true);
                     true
                 } else {
                     self.stat_views.set_label("");
                     self.stat_danmaku.set_label("");
                     self.stat_date_box.set_visible(false);
-                    self.stats_col.set_visible(false);
                     false
                 };
-                self.meta_row.set_visible(has_up || has_stat);
+                self.has_stats.set(has_stat);
                 let playable = content.pgc_target().is_some();
                 self._actions.widget().set_visible(playable);
                 if !playable {
@@ -861,6 +882,16 @@ impl IntroPanel {
                 self.apply_desc(&season.evaluate);
             }
         }
+    }
+
+    fn sync_stats_visibility(&self) {
+        let has_stats = self.has_stats.get();
+        self.stat_views_box.set_visible(has_stats);
+        self.stat_danmaku_box.set_visible(has_stats);
+        let show_stats = has_stats || self.stat_watching_box.is_visible();
+        self.stats_col.set_visible(show_stats);
+        self.meta_row
+            .set_visible(show_stats || self.owner_group.is_visible());
     }
 
     fn update_playback_phase(&self) {
@@ -1029,7 +1060,19 @@ impl Panel for IntroPanel {
     }
 
     fn on_video_changed(&self, content: &VodContent) {
+        self.on_watching_changed(None);
         self.bind_content(content);
+        self.sync_stats_visibility();
+    }
+
+    fn on_watching_changed(&self, text: Option<&str>) {
+        let text = text.map(str::trim).unwrap_or_default();
+        if self.stat_watching.label().as_str() == text {
+            return;
+        }
+        self.stat_watching.set_label(text);
+        self.stat_watching_box.set_visible(!text.is_empty());
+        self.sync_stats_visibility();
     }
 
     fn on_playback_changed(&self, content: &VodContent) {
@@ -1115,7 +1158,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    use super::{COLLAPSED_LINES, IntroPanel, collapse_to_lines, pgc_phase_text};
+    use super::{COLLAPSED_LINES, IntroPanel, STAT_ICON_PX, collapse_to_lines, pgc_phase_text};
     use crate::interact::Interactions;
     use crate::link_open::{LinkHooks, LinkRouter};
     use crate::panels::{DetailCtx, Panel};
@@ -1226,6 +1269,29 @@ mod tests {
         });
         let panel = IntroPanel::new(Rc::clone(&ctx));
 
+        // PGC can show the shared audience even without owner or season stats.
+        assert!(!panel.meta_row.is_visible());
+        assert!(!panel.stat_watching_box.is_visible());
+        panel.on_watching_changed(Some("1.2万+ 人在看"));
+        assert!(panel.meta_row.is_visible());
+        assert!(panel.stats_col.is_visible());
+        assert!(!panel.stat_views_box.is_visible());
+        assert!(!panel.stat_danmaku_box.is_visible());
+        assert!(!panel.stat_date_box.is_visible());
+        assert!(panel.stat_watching_box.is_visible());
+        assert_eq!(panel.stat_watching.label(), "1.2万+ 人在看");
+        let icon = panel
+            .stat_watching_box
+            .first_child()
+            .unwrap()
+            .downcast::<gtk4::Image>()
+            .unwrap();
+        assert_eq!(icon.pixel_size(), STAT_ICON_PX);
+        assert_eq!(icon.icon_name().as_deref(), Some(crate::icons::GROUP));
+        panel.on_watching_changed(None);
+        assert!(!panel.meta_row.is_visible());
+        assert!(!panel.stats_col.is_visible());
+
         // Before allocation, only explicit newlines prove overflow.
         let description = "用于验证简介按实际宽度换行".repeat(6);
         assert!(description.chars().count() > 75);
@@ -1316,6 +1382,32 @@ mod tests {
         assert!(panel.bvid_label.has_css_class("dim-label"));
         assert!(!panel.owner_followers.is_visible());
         assert!(server.requests().is_empty());
+
+        let watching_changes = Rc::new(Cell::new(0));
+        let changes = watching_changes.clone();
+        panel
+            .stat_watching
+            .connect_label_notify(move |_| changes.set(changes.get() + 1));
+        panel.on_watching_changed(Some("128 人在看"));
+        panel.on_watching_changed(Some("128 人在看"));
+        assert_eq!(
+            watching_changes.get(),
+            1,
+            "unchanged audience must not write widgets"
+        );
+        assert!(panel.stat_watching_box.is_visible());
+        panel.on_watching_changed(Some("1000+ 人在看"));
+        assert_eq!(panel.stat_watching.label(), "1000+ 人在看");
+        panel.on_watching_changed(Some("  "));
+        assert!(!panel.stat_watching_box.is_visible());
+        assert!(panel.stats_col.is_visible());
+        assert!(panel.meta_row.is_visible());
+        panel.on_watching_changed(Some("54 人在看"));
+        panel.on_video_changed(&archive);
+        assert!(
+            !panel.stat_watching_box.is_visible(),
+            "switches clear the audience"
+        );
 
         // No redundant "简介" header label and no `.bilinux-detail-title` label.
         fn walk(w: &gtk4::Widget, found_intro_hdr: &mut bool, found_title_cls: &mut bool) {

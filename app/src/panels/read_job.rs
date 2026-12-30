@@ -15,6 +15,10 @@ impl ReadJob {
     pub(crate) fn test_handle(&self) -> Option<AbortHandle> {
         self.active.borrow().as_ref().map(|(_, h)| h.clone())
     }
+    pub fn is_active(&self) -> bool {
+        self.active.borrow().is_some()
+    }
+
     pub fn start(&self, handle: AbortHandle) -> u64 {
         self.cancel();
         let id = self.sequence.get();

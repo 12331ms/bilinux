@@ -1428,6 +1428,12 @@ impl PlayerPage {
             && self.player.get::<bool>("eof-reached").unwrap_or(false)
     }
 
+    pub fn set_watching_count(&self, text: Option<&str>) {
+        if !self.torn_down.get() {
+            self.controls.set_watching_count(text);
+        }
+    }
+
     /// Whether the user explicitly paused playback (`Controls::is_paused`).
     pub fn is_user_paused(&self) -> bool {
         self.controls.is_paused()
@@ -2376,6 +2382,14 @@ fn build_top_chrome(
         .css_classes(["bilinux-osd-title"])
         .build();
     top.append(&title);
+    let watching_label = gtk4::Label::builder()
+        .visible(false)
+        .can_target(false)
+        .valign(gtk4::Align::Center)
+        .margin_end(8)
+        .css_classes(["bilinux-osd-dim"])
+        .build();
+    top.append(&watching_label);
     let owner = owner_row.map(|row| {
         let (widget, chrome) = build_owner_row(row);
         top.append(&widget);
@@ -2403,6 +2417,7 @@ fn build_top_chrome(
         status_sep,
         status_box,
         quality_label: label.clone(),
+        watching_label,
     };
     (chrome, title, owner)
 }

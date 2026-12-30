@@ -63,6 +63,11 @@ pub struct DetailPage {
     mapped: Cell<bool>,
     subtitle_target: RefCell<Option<(bili_api::PgcMediaTarget, u32)>>,
     subtitle_job: ReadJob,
+    watching_job: ReadJob,
+    watching_target: RefCell<Option<(bili_api::VideoId, u64)>>,
+    watching_requested: Cell<bool>,
+    watching_text: RefCell<Option<String>>,
+    watching_timer: RefCell<Option<glib::SourceId>>,
     /// Autoplay countdown or related fetch in flight (at most one).
     autoplay: RefCell<Option<Pending>>,
     /// Bumped by every cancel / take; late callbacks compare and drop.
@@ -472,6 +477,11 @@ impl DetailPage {
             mapped: Cell::new(false),
             subtitle_target: RefCell::new(None),
             subtitle_job: ReadJob::default(),
+            watching_job: ReadJob::default(),
+            watching_target: RefCell::new(None),
+            watching_requested: Cell::new(false),
+            watching_text: RefCell::new(None),
+            watching_timer: RefCell::new(None),
             autoplay: RefCell::new(None),
             autoplay_seq: Cell::new(0),
             mode_listener: RefCell::new(None),
@@ -544,6 +554,24 @@ impl DetailPage {
             });
         }
         {
+            let weak = Rc::downgrade(&page);
+            page.nav_page.connect_map(move |_| {
+                if let Some(page) = weak.upgrade() {
+                    page.mapped.set(true);
+                    page.refresh_subtitle_metadata();
+                    if !page.watching_requested.get() {
+                        page.fetch_watching();
+                    }
+                }
+            });
+            let weak = Rc::downgrade(&page);
+            page.nav_page.connect_unmap(move |_| {
+                if let Some(page) = weak.upgrade() {
+                    page.mapped.set(false);
+                }
+            });
+        }
+        {
             // Park focus on the player root whenever this page becomes the
             // active navigation page (initial push or returning from an overlay
             // page like a UP space page) so playback shortcuts work immediately.
@@ -589,7 +617,101 @@ impl DetailPage {
                 page.refresh_content_state();
             }
         }));
+        page.reset_watching_target();
+        if page.progress {
+            let weak = Rc::downgrade(&page);
+            *page.watching_timer.borrow_mut() =
+                Some(glib::timeout_add_seconds_local(60, move || {
+                    let Some(page) = weak.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    if page.torn_down.get() {
+                        return glib::ControlFlow::Break;
+                    }
+                    page.refresh_watching();
+                    glib::ControlFlow::Continue
+                }));
+        }
         page
+    }
+
+    fn clear_watching(&self) {
+        self.watching_job.cancel();
+        self.watching_target.borrow_mut().take();
+        self.watching_requested.set(false);
+        self.set_watching_text(None);
+    }
+
+    fn reset_watching_target(self: &Rc<Self>) {
+        self.clear_watching();
+        if self.progress {
+            *self.watching_target.borrow_mut() =
+                watching_identity(&self.ctx.content.borrow(), self.ctx.current_cid.get());
+            self.fetch_watching();
+        }
+    }
+
+    fn set_watching_text(&self, text: Option<String>) {
+        if *self.watching_text.borrow() == text {
+            return;
+        }
+        self.player_page.set_watching_count(text.as_deref());
+        for panel in self.panels.borrow().iter() {
+            panel.on_watching_changed(text.as_deref());
+        }
+        *self.watching_text.borrow_mut() = text;
+    }
+
+    fn refresh_watching(self: &Rc<Self>) {
+        if !self.player_page.is_user_paused() {
+            self.fetch_watching();
+        }
+    }
+
+    fn fetch_watching(self: &Rc<Self>) {
+        if self.torn_down.get() || !self.mapped.get() || self.watching_job.is_active() {
+            return;
+        }
+        let Some(target) = self.watching_target.borrow().clone() else {
+            return;
+        };
+        let generation = self.ctx.generation.get();
+        let client = self.ctx.client.clone();
+        let requested = target.clone();
+        let task =
+            runtime::spawn(
+                async move { client.video_online_total(&requested.0, requested.1).await },
+            );
+        self.watching_requested.set(true);
+        let instance = self.watching_job.start(task.abort_handle());
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = task.await;
+            let Some(page) = weak.upgrade() else {
+                return;
+            };
+            if !page.watching_job.finish(instance)
+                || !page.is_current(generation)
+                || page.watching_target.borrow().as_ref() != Some(&target)
+                || watching_identity(&page.ctx.content.borrow(), page.ctx.current_cid.get())
+                    .as_ref()
+                    != Some(&target)
+            {
+                return;
+            }
+            let total = match result {
+                Ok(Ok(total)) => total,
+                Ok(Err(e)) => {
+                    tracing::debug!(error = %e, "online watching count unavailable");
+                    return;
+                }
+                Err(e) => {
+                    tracing::debug!(error = %e, "online watching count join failed");
+                    return;
+                }
+            };
+            page.set_watching_text(watching_text(total.as_deref()));
+        });
     }
 
     fn refresh_content_state(self: &Rc<Self>) {
@@ -948,6 +1070,7 @@ impl DetailPage {
         let info = self.ctx.content.borrow().clone();
         for panel in self.panels.borrow().iter() {
             panel.on_video_changed(&info);
+            panel.on_watching_changed(self.watching_text.borrow().as_deref());
         }
 
         if let Some(chrome) = &self.chrome {
@@ -1132,6 +1255,9 @@ impl DetailPage {
             &target,
         );
         if playing {
+            if self.watching_target.borrow().is_none() {
+                self.reset_watching_target();
+            }
             if let Some(index) = queue_index {
                 self.set_queue_pos(index);
             }
@@ -1143,6 +1269,7 @@ impl DetailPage {
         {
             return;
         }
+        self.clear_watching();
         let origin = if autoplay {
             SwitchOrigin::Autoplay
         } else {
@@ -1216,8 +1343,14 @@ impl DetailPage {
             this.switch_resume.set(resume);
             match result {
                 Ok(Ok(prepared)) => this.apply_prepared(prepared, decision, queue_index),
-                Ok(Err(e)) => this.ctx.toast(&format!("无法切换视频：{e}")),
-                Err(e) => this.ctx.toast(&format!("无法切换视频：{e}")),
+                Ok(Err(e)) => {
+                    this.ctx.toast(&format!("无法切换视频：{e}"));
+                    this.reset_watching_target();
+                }
+                Err(e) => {
+                    this.ctx.toast(&format!("无法切换视频：{e}"));
+                    this.reset_watching_target();
+                }
             }
         });
     }
@@ -1250,9 +1383,11 @@ impl DetailPage {
         }
         if let Err(e) = prepared.session.playback_source() {
             self.ctx.toast(&format!("无法切换视频：{e}"));
+            self.reset_watching_target();
             return false;
         }
         self.cancel_autoplay();
+        self.clear_watching();
         for panel in self.panels.borrow().iter() {
             if !panel.preserves_view(&prepared.content) {
                 self.ctx.park_panel_focus(&panel.widget());
@@ -1359,6 +1494,7 @@ impl DetailPage {
         }
         self.arm_resume_toast(resume);
         self.refresh_subtitle_metadata();
+        self.reset_watching_target();
         if notify_content_changed && let Some(cb) = self.on_content_changed.borrow().clone() {
             cb(&info, new_cid);
         }
@@ -1878,6 +2014,10 @@ impl DetailPage {
         }
         self.pending_kind.set(None);
         self.subtitle_job.cancel();
+        self.clear_watching();
+        if let Some(timer) = self.watching_timer.borrow_mut().take() {
+            timer.remove();
+        }
         // Drop in-flight panel requests before widgets go away.
         self.ctx
             .generation
@@ -1913,6 +2053,32 @@ impl DetailPage {
         *self.ctx.switch.borrow_mut() = None;
         *self.ctx.jump_queue.borrow_mut() = None;
     }
+}
+
+fn watching_identity(content: &VodContent, cid: u64) -> Option<(bili_api::VideoId, u64)> {
+    if cid == 0 {
+        return None;
+    }
+    let id = match content {
+        VodContent::Archive(info) if !info.bvid.is_empty() => {
+            bili_api::VideoId::Bvid(info.bvid.clone())
+        }
+        VodContent::Archive(info) if info.aid > 0 => bili_api::VideoId::Aid(info.aid),
+        VodContent::Pgc { .. } => {
+            let target = content.pgc_target()?;
+            if target.cid() != cid {
+                return None;
+            }
+            bili_api::VideoId::Aid(target.aid())
+        }
+        _ => return None,
+    };
+    Some((id, cid))
+}
+
+fn watching_text(total: Option<&str>) -> Option<String> {
+    let total = total?.trim();
+    (!matches!(total, "" | "-" | "0")).then(|| format!("{total} 人在看"))
 }
 
 enum QueueUpdate {

@@ -39,6 +39,7 @@ pub(crate) struct TopBarChrome {
     pub status_sep: gtk4::Separator,
     pub status_box: gtk4::Box,
     pub quality_label: gtk4::Label,
+    pub watching_label: gtk4::Label,
 }
 
 type ExpansionHandler = Rc<dyn Fn(bool)>;
@@ -1861,11 +1862,30 @@ impl Controls {
         }
     }
 
+    pub fn set_watching_count(&self, text: Option<&str>) {
+        if !self.alive.get() {
+            return;
+        }
+        let text = text.map(str::trim).unwrap_or_default();
+        if self.chrome.watching_label.label().as_str() != text {
+            self.chrome.watching_label.set_label(text);
+        }
+        self.sync_watching_visibility();
+    }
+
+    fn sync_watching_visibility(&self) {
+        visible(
+            &self.chrome.watching_label,
+            !self.width_tier.get().narrow() && !self.chrome.watching_label.label().is_empty(),
+        );
+    }
+
     fn sync_width_layout(&self) {
         if !self.alive.get() {
             return;
         }
         let tier = self.width_tier.get();
+        self.sync_watching_visibility();
         let portrait = tier == OsdWidthTier::Portrait;
         self.sync_episode_buttons();
         visible(&self.window_fill_btn, self.has_external_header && !portrait);
@@ -3249,6 +3269,69 @@ mod tests {
     // Bare Xvfb does not have a window manager to acknowledge fullscreen.
     thread_local! {
         pub(super) static FULLSCREEN_REQUESTS: Cell<u32> = const {Cell::new(0)};
+    }
+
+    #[test]
+    #[ignore = "Xvfb with isolated config"]
+    fn watching_count_width_tiers_widget_check() {
+        if crate::pages::settings::tests::isolate_widget_test(
+            "controls::tests::watching_count_width_tiers_widget_check",
+        ) {
+            return;
+        }
+        gtk4::test_synced(|| {
+            libadwaita::init().unwrap();
+            let (c, window, _layer) = osd_test_controls_with_header(false, true);
+            assert!(!c.chrome.watching_label.is_visible());
+            let changes = Rc::new(Cell::new(0));
+            let observed = changes.clone();
+            c.chrome
+                .watching_label
+                .connect_label_notify(move |_| observed.set(observed.get() + 1));
+            c.set_watching_count(Some("128 人在看"));
+            c.set_watching_count(Some("128 人在看"));
+            assert_eq!(changes.get(), 1);
+            for width in [200, 379, 380, 559, 560, 719, 720, 1279, 1280] {
+                c.width_tier.set(OsdWidthTier::from_width(width));
+                c.sync_width_layout();
+                assert_eq!(
+                    c.chrome.watching_label.is_visible(),
+                    width >= 560,
+                    "width {width}"
+                );
+            }
+            c.width_tier.set(OsdWidthTier::Wide);
+            c.sync_width_layout();
+            c.notify_activity();
+            assert!(
+                !c.top.is_visible(),
+                "normal detail layout uses the external header"
+            );
+            c.toggle_window_fill();
+            assert!(c.top.is_visible());
+            assert!(c.chrome.watching_label.is_visible());
+            c.fullscreen_changed(true);
+            assert!(c.top.is_visible());
+            assert!(c.chrome.watching_label.is_visible());
+            c.set_watching_count(None);
+            assert!(!c.chrome.watching_label.is_visible());
+            c.set_watching_count(Some(" "));
+            assert!(!c.chrome.watching_label.is_visible());
+            c.teardown();
+            window.destroy();
+            for live in [false, true] {
+                let (c, window, _layer) = osd_test_controls(live);
+                c.width_tier.set(OsdWidthTier::Wide);
+                c.sync_width_layout();
+                c.notify_activity();
+                assert!(
+                    !c.chrome.watching_label.is_visible(),
+                    "Live and CLI default to None"
+                );
+                c.teardown();
+                window.destroy();
+            }
+        });
     }
 
     #[test]

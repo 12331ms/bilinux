@@ -28,6 +28,7 @@ mod mention;
 mod mine;
 mod msgfeed;
 mod nav;
+mod online;
 pub mod pgc;
 mod playurl;
 mod progress;
