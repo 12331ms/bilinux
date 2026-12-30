@@ -18,7 +18,9 @@ use crate::danmaku_panel::DanmakuPanel;
 use crate::danmaku_send::{DanmakuSender, RightsSource};
 use crate::osd::{self, AutoHide, OsdWidthTier, Poll};
 use crate::osd_more::{MoreEntry, MoreMenu, icon_button};
-use crate::playback_mode::{self, PlaybackMode, PlaybackSettings, Speed, VideoAspectMode};
+use crate::playback_mode::{
+    self, HoldSpeed, PlaybackMode, PlaybackSettings, Speed, VideoAspectMode,
+};
 use crate::quality_menu::{MenuOption, QualityMenu};
 use crate::seek_chapters::ChapterTicks;
 use crate::vod::VodSession;
@@ -43,6 +45,30 @@ pub(crate) struct TopBarChrome {
 }
 
 type ExpansionHandler = Rc<dyn Fn(bool)>;
+
+const HOLD_SPEED_DELAY: Duration = Duration::from_millis(280);
+
+enum ForwardPress {
+    Pending(glib::SourceId),
+    Boosted { original: f64 },
+    // Ignore auto-repeat after a pause, tab switch or explicit rate change.
+    Cancelled,
+}
+
+struct WindowHandlers {
+    window: glib::WeakRef<gtk4::Window>,
+    ids: Vec<glib::SignalHandlerId>,
+}
+
+impl Drop for WindowHandlers {
+    fn drop(&mut self) {
+        if let Some(window) = self.window.upgrade() {
+            for id in self.ids.drain(..) {
+                window.disconnect(id);
+            }
+        }
+    }
+}
 
 pub struct Controls {
     player: Arc<Player>,
@@ -79,7 +105,7 @@ pub struct Controls {
     resize_idle: RefCell<Option<glib::SourceId>>,
     position_handler: RefCell<Option<glib::SignalHandlerId>>,
     realize_handler: RefCell<Option<glib::SignalHandlerId>>,
-    fullscreen_handler: RefCell<Option<(glib::WeakRef<gtk4::Window>, glib::SignalHandlerId)>>,
+    window_handlers: RefCell<Option<WindowHandlers>>,
     fullscreen: Cell<bool>,
     window_fill: Cell<bool>,
     on_expanded: RefCell<Option<ExpansionHandler>>,
@@ -129,7 +155,11 @@ pub struct Controls {
     aspect_menu: RefCell<Option<Rc<QualityMenu>>>,
     /// `c`: toggles subtitles; `false` lets the key through.
     on_subtitle_key: RefCell<Option<Rc<dyn Fn() -> bool>>>,
-    /// Speed last set on mpv (`None`: never set; mpv's default 1.0).
+    hold_hint: gtk4::Label,
+    hold_speed: Cell<HoldSpeed>,
+    hold_listener: RefCell<Option<playback_mode::Listener>>,
+    forward_press: RefCell<Option<(gdk::Key, ForwardPress)>>,
+    /// Regular preset only. Continuous MPRIS rates and temporary holds are not presets.
     speed: Cell<Option<Speed>>,
     osd_hold: Cell<u32>,
     /// Seek-bar drag state changes (`true` press, `false` release).
@@ -198,6 +228,7 @@ pub type ContextHandler = Rc<dyn Fn(&gtk4::Overlay, f64, f64) -> bool>;
 
 impl Drop for Controls {
     fn drop(&mut self) {
+        self.cancel_hold_speed();
         // Lifecycle anchor: a Controls kept alive after page teardown holds
         // the player alive.
         tracing::debug!("osd controls dropped");
@@ -304,6 +335,15 @@ impl Controls {
         bar.append(&seek_row);
         bar.append(&main_row);
         overlay.add_overlay(&bar);
+        let hold_hint = gtk4::Label::builder()
+            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Start)
+            .margin_top(16)
+            .can_target(false)
+            .css_classes(["bilinux-osd", "bilinux-osd-hold-speed"])
+            .visible(false)
+            .build();
+        overlay.add_overlay(&hold_hint);
 
         chrome.top.set_visible(false);
         video.set_cursor_from_name(Some("none"));
@@ -343,7 +383,7 @@ impl Controls {
             resize_idle: RefCell::new(None),
             position_handler: RefCell::new(None),
             realize_handler: RefCell::new(None),
-            fullscreen_handler: RefCell::new(None),
+            window_handlers: RefCell::new(None),
             fullscreen: Cell::new(false),
             window_fill: Cell::new(false),
             on_expanded: RefCell::new(None),
@@ -385,6 +425,10 @@ impl Controls {
             aspect_menu: RefCell::new(None),
             on_subtitle_key: RefCell::new(None),
             speed: Cell::new(None),
+            hold_hint,
+            hold_speed: Cell::new(HoldSpeed::Off),
+            hold_listener: RefCell::new(None),
+            forward_press: RefCell::new(None),
             osd_hold: Cell::new(0),
             on_drag: RefCell::new(None),
             on_back: RefCell::new(None),
@@ -435,6 +479,18 @@ impl Controls {
             *this.volume_menu.borrow_mut() = Some(vol);
         }
         if !this.live {
+            this.hold_speed.set(playback_mode::settings().hold_speed);
+            let weak = Rc::downgrade(&this);
+            let listener: playback_mode::Listener = Rc::new(move |s| {
+                if let Some(this) = weak.upgrade()
+                    && this.hold_speed.replace(s.hold_speed) != s.hold_speed
+                {
+                    this.cancel_hold_speed();
+                }
+            });
+            playback_mode::subscribe(&listener);
+            this.hold_listener.replace(Some(listener));
+
             let weak_seek = Rc::downgrade(&this);
             let weak_hold = Rc::downgrade(&this);
             let chapters = ChaptersMenu::new(
@@ -458,17 +514,27 @@ impl Controls {
         this
     }
 
-    /// Bottom OSD bar: its visibility is the canonical signal for whether any
-    /// OSD chrome covers the video (`Cover::Osd`), since the top bar is hidden
-    /// when an external header bar is visible.
-    pub(crate) fn bar(&self) -> &gtk4::Box {
-        &self.bar
+    /// The top bar only appears with the bottom bar. The hold hint can
+    /// independently cover the video without starting either bar timer.
+    pub(crate) fn on_osd_visible(self: &Rc<Self>, notify: impl Fn(bool) + 'static) {
+        let weak = Rc::downgrade(self);
+        let sync = Rc::new(move || {
+            if let Some(this) = weak.upgrade() {
+                notify(this.bar.get_visible() || this.hold_hint.get_visible());
+            }
+        });
+        sync();
+        let bar_sync = sync.clone();
+        self.bar.connect_visible_notify(move |_| bar_sync());
+        self.hold_hint.connect_visible_notify(move |_| sync());
     }
 
     pub fn teardown(&self) {
         if !self.alive.replace(false) {
             return;
         }
+        self.clear_forward_press();
+        self.hold_listener.take();
         self.cancel_picture_click();
         self.stop_refresh_timer();
         self.stop_hide_timer();
@@ -484,11 +550,7 @@ impl Controls {
                 overlay.disconnect(id);
             }
         }
-        if let Some((window, id)) = self.fullscreen_handler.borrow_mut().take()
-            && let Some(window) = window.upgrade()
-        {
-            window.disconnect(id);
-        }
+        self.window_handlers.take();
         let more = self.more_menu.borrow_mut().take();
         if let Some(more) = more {
             more.teardown();
@@ -727,6 +789,12 @@ impl Controls {
         key: gdk::Key,
         mods: gdk::ModifierType,
     ) -> glib::Propagation {
+        if self.forward_key_matches(key, mods)
+            && !self.editable_focused()
+            && !self.popover_focused()
+        {
+            return glib::Propagation::Stop;
+        }
         let bound =
             crate::shortcuts::with(|s| s.binding(crate::shortcuts::ShortcutAction::PlayPause));
         if is_capture_pause_key(
@@ -1292,18 +1360,16 @@ impl Controls {
     /// MPRIS accepts continuous rates. Leave the picker unselected between
     /// presets, and re-anchor danmaku just as for a menu selection.
     pub(crate) fn apply_media_rate(&self, rate: f64) {
+        self.cancel_hold_speed();
         if self.live {
             return;
         }
         if let Some(speed) = Speed::from_value(rate) {
             self.apply_tab_speed(speed);
-        } else if self.player.set("speed", rate).is_ok() {
+        } else if self.set_player_rate(rate) {
             self.speed.set(None);
             if let Some(menu) = self.speed_menu.borrow().as_ref() {
                 menu.menu.set_selected(None);
-            }
-            if let Some(dm) = self.danmaku.borrow().as_ref() {
-                dm.on_speed_changed();
             }
         }
     }
@@ -1311,18 +1377,25 @@ impl Controls {
     /// Sets mpv `speed` (a global option: kept across `loadfile`) and
     /// re-anchors the danmaku clock at once. Same speed → nothing.
     fn apply_speed(&self, speed: Speed) {
+        self.cancel_hold_speed();
         if self.live || self.speed.get() == Some(speed) {
             return;
         }
-        if let Err(e) = self.player.set("speed", speed.value()) {
-            tracing::warn!(error = %e, "cannot set playback speed");
-            return;
+        if self.set_player_rate(speed.value()) {
+            self.speed.set(Some(speed));
+            tracing::debug!(speed = speed.value(), "playback speed set");
         }
-        self.speed.set(Some(speed));
-        tracing::debug!(speed = speed.value(), "playback speed set");
+    }
+
+    fn set_player_rate(&self, rate: f64) -> bool {
+        if let Err(e) = self.player.set("speed", rate) {
+            tracing::warn!(error = %e, "cannot set playback speed");
+            return false;
+        }
         if let Some(dm) = self.danmaku.borrow().as_ref() {
             dm.on_speed_changed();
         }
+        true
     }
 
     /// Step playback speed down / up while the speed menu exists; a toast
@@ -1475,6 +1548,7 @@ impl Controls {
     /// danmaku playing state in sync (e.g. user paused while a switch was in
     /// flight).
     pub fn ensure_paused(&self, why: &'static str) {
+        self.cancel_hold_speed();
         if self
             .session
             .as_ref()
@@ -1510,6 +1584,7 @@ impl Controls {
         };
         self.osd_hold.set(n);
         if hold {
+            self.cancel_hold_speed();
             self.cancel_picture_click();
             self.notify_activity();
         } else {
@@ -1528,6 +1603,7 @@ impl Controls {
 
     /// Pause without showing the OSD (SIGUSR1 / acceptance E8).
     pub fn toggle_pause(&self) {
+        self.cancel_hold_speed();
         if self
             .session
             .as_ref()
@@ -1567,6 +1643,105 @@ impl Controls {
         }
     }
 
+    fn can_hold_speed(&self) -> bool {
+        self.alive.get()
+            && !self.live
+            && self.hold_speed.get() != HoldSpeed::Off
+            && !self.paused.get()
+            && !self.dragging.get()
+            && matches!(self.player.get::<bool>("pause"), Ok(false))
+    }
+
+    fn forward_key_matches(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
+        self.forward_press
+            .borrow()
+            .as_ref()
+            .is_some_and(|(held, _)| {
+                // Modifiers may be released before the bound key.
+                crate::shortcuts::KeyChord::normalize(key, mods)
+                    .is_some_and(|chord| chord.key == *held)
+            })
+    }
+
+    fn arm_hold_speed(self: &Rc<Self>, key: gdk::Key, mods: gdk::ModifierType) {
+        let Some(chord) = crate::shortcuts::KeyChord::normalize(key, mods) else {
+            return;
+        };
+        self.clear_forward_press();
+        let weak = Rc::downgrade(self);
+        let timer = glib::timeout_add_local_once(HOLD_SPEED_DELAY, move || {
+            if let Some(this) = weak.upgrade() {
+                this.begin_hold_speed();
+            }
+        });
+        self.forward_press
+            .replace(Some((chord.key, ForwardPress::Pending(timer))));
+    }
+
+    fn begin_hold_speed(&self) {
+        // The one-shot has fired. Forget its source before any cancellation.
+        let Some((key, ForwardPress::Pending(_))) = self.forward_press.take() else {
+            return;
+        };
+        self.forward_press
+            .replace(Some((key, ForwardPress::Cancelled)));
+        if !self.can_hold_speed()
+            || self.editable_focused()
+            || self.bar_menu_open()
+            || self.popover_focused()
+        {
+            return;
+        }
+        let speed = self.hold_speed.get();
+        // mpv also knows continuous MPRIS rates which have no picker entry.
+        if let Some(rate) = speed.rate()
+            && let Ok(original) = self.player.get::<f64>("speed")
+            && self.set_player_rate(rate)
+        {
+            self.forward_press
+                .replace(Some((key, ForwardPress::Boosted { original })));
+            self.hold_hint
+                .set_label(&format!("{} 倍速播放中", speed.label()));
+            self.hold_hint.set_visible(true);
+        }
+    }
+
+    pub fn on_key_released(self: &Rc<Self>, key: gdk::Key, mods: gdk::ModifierType) {
+        if !self.forward_key_matches(key, mods) {
+            return;
+        }
+        let short = matches!(
+            *self.forward_press.borrow(),
+            Some((_, ForwardPress::Pending(_)))
+        );
+        self.clear_forward_press();
+        if short {
+            self.seek_by(5.0);
+        }
+    }
+
+    /// Keep consuming repeats until key-up, without turning cancellation into a seek.
+    pub fn cancel_hold_speed(&self) {
+        let Some((key, press)) = self.forward_press.take() else {
+            return;
+        };
+        self.forward_press
+            .replace(Some((key, ForwardPress::Cancelled)));
+        match press {
+            ForwardPress::Pending(timer) => timer.remove(),
+            ForwardPress::Boosted { original } => {
+                self.set_player_rate(original);
+                self.hold_hint.set_visible(false);
+            }
+            ForwardPress::Cancelled => {}
+        }
+    }
+
+    fn clear_forward_press(&self) {
+        self.cancel_hold_speed();
+        self.forward_press.take();
+    }
+
     pub fn on_key(self: &Rc<Self>, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {
         // A text input (the comment composer, an entry such as the danmaku
         // block page's) owns every key it lets through too: Esc / Backspace
@@ -1602,6 +1777,9 @@ impl Controls {
                 }
             }
             return glib::Propagation::Proceed;
+        }
+        if self.forward_key_matches(key, mods) {
+            return glib::Propagation::Stop;
         }
         let is_bare = crate::shortcuts::ShortcutMods::from_gdk(mods).is_empty();
         if is_bare && key == gdk::Key::Escape {
@@ -1742,7 +1920,11 @@ impl Controls {
                 glib::Propagation::Stop
             }
             ShortcutAction::SeekForwardShort => {
-                self.seek_by(5.0);
+                if self.can_hold_speed() && !self.bar_menu_open() && !self.popover_focused() {
+                    self.arm_hold_speed(key, mods);
+                } else {
+                    self.seek_by(5.0);
+                }
                 glib::Propagation::Stop
             }
             ShortcutAction::SeekBackLong => {
@@ -2012,20 +2194,16 @@ impl Controls {
 
     fn bind_window(self: &Rc<Self>, window: gtk4::Window) {
         if self
-            .fullscreen_handler
+            .window_handlers
             .borrow()
             .as_ref()
-            .and_then(|(w, _)| w.upgrade())
+            .and_then(|handlers| handlers.window.upgrade())
             .as_ref()
             == Some(&window)
         {
             return;
         }
-        if let Some((old, id)) = self.fullscreen_handler.borrow_mut().take()
-            && let Some(old) = old.upgrade()
-        {
-            old.disconnect(id);
-        }
+        self.window_handlers.take();
         let weak = Rc::downgrade(self);
         let id = window.connect_fullscreened_notify(move |window| {
             if let Some(this) = weak.upgrade()
@@ -2034,7 +2212,28 @@ impl Controls {
                 this.fullscreen_changed(window.is_fullscreen());
             }
         });
-        *self.fullscreen_handler.borrow_mut() = Some((window.downgrade(), id));
+        let weak = Rc::downgrade(self);
+        let active = window.connect_is_active_notify(move |window| {
+            if !window.is_active()
+                && let Some(this) = weak.upgrade()
+            {
+                // The release may go to another window.
+                this.clear_forward_press();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let focus = window.connect_focus_widget_notify(move |_| {
+            if let Some(this) = weak.upgrade()
+                && this.forward_press.borrow().is_some()
+                && (this.editable_focused() || this.popover_focused())
+            {
+                this.cancel_hold_speed();
+            }
+        });
+        *self.window_handlers.borrow_mut() = Some(WindowHandlers {
+            window: window.downgrade(),
+            ids: vec![id, active, focus],
+        });
         self.fullscreen_changed(window.is_fullscreen());
     }
 
@@ -2180,6 +2379,8 @@ impl Controls {
             self.has_external_header,
         );
         visible(&self.top, show);
+        // Keep the pill clear of the title when the top bar shares the overlay.
+        self.hold_hint.set_margin_top(if show { 64 } else { 16 });
         if !show && self.hovering_top.replace(false) {
             self.sync_pinned();
         }
@@ -2386,6 +2587,7 @@ impl Controls {
         let weak = Rc::downgrade(self);
         overlay.connect_unmap(move |_| {
             if let Some(this) = weak.upgrade() {
+                this.clear_forward_press();
                 this.cancel_picture_click();
             }
         });
@@ -2509,6 +2711,7 @@ impl Controls {
             return;
         }
         let seeked_away = if dragging {
+            self.cancel_hold_speed();
             self.scale.add_css_class("bilinux-osd-dragging");
             let started_unpaused = !self.live
                 && !self.paused.get()
@@ -3356,6 +3559,248 @@ mod tests {
         });
     }
 
+    fn pending_hold(c: &Controls) -> glib::Source {
+        let press = c.forward_press.borrow();
+        let Some((_, ForwardPress::Pending(timer))) = press.as_ref() else {
+            panic!("expected a pending hold");
+        };
+        glib::MainContext::default()
+            .find_source_by_id(timer)
+            .unwrap()
+    }
+
+    #[test]
+    #[ignore = "Xvfb with isolated config"]
+    fn hold_speed_seek_and_repeat() {
+        use crate::pages::settings::tests::{isolate_widget_test, settle};
+        if isolate_widget_test("controls::tests::hold_speed_seek_and_repeat") {
+            return;
+        }
+        gtk4::init().unwrap();
+        libadwaita::init().unwrap();
+        let (c, window, layer) = osd_test_controls(false);
+        let media = crate::config::config_dir().join("seek.wav");
+        crate::vod::page_tests::silent_wav(&media);
+        c.player.load(media.to_str().unwrap()).unwrap();
+        window.present();
+        for _ in 0..100 {
+            settle(10);
+            if c.player.get::<f64>("time-pos").is_ok() {
+                break;
+            }
+        }
+        assert!(c.player.get::<f64>("time-pos").is_ok());
+        let mods = gdk::ModifierType::empty();
+        let press = || assert_eq!(c.on_key(gdk::Key::Right, mods), glib::Propagation::Stop);
+        let release = || c.on_key_released(gdk::Key::Right, mods);
+        let target = || c.pending_seek.get().unwrap().target();
+
+        // Start from an exact optimistic position despite the running audio clock.
+        c.pending_seek
+            .set(Some(osd::PendingSeek::new(1.0, Instant::now())));
+        press();
+        let timer = pending_hold(&c);
+        press();
+        c.on_key_released(gdk::Key::Left, mods);
+        assert!(!timer.is_destroyed());
+        assert_eq!(target(), 1.0);
+        release();
+        assert!(timer.is_destroyed());
+        assert_eq!(target(), 6.0);
+        release();
+        assert_eq!(target(), 6.0);
+
+        c.toggle_pause();
+        press();
+        assert_eq!(target(), 11.0);
+        assert!(c.forward_press.borrow().is_none());
+        release();
+        c.toggle_pause();
+        playback_mode::update(|s| s.hold_speed = HoldSpeed::Off).unwrap();
+        press();
+        assert_eq!(target(), 16.0);
+        press();
+        release();
+        assert_eq!(target(), 21.0);
+        playback_mode::update(|s| s.hold_speed = HoldSpeed::X2_5).unwrap();
+        press();
+        let timer = pending_hold(&c);
+        c.cancel_hold_speed();
+        assert!(timer.is_destroyed());
+        press();
+        release();
+        assert_eq!(target(), 21.0);
+
+        press();
+        let timer = pending_hold(&c);
+        c.teardown();
+        assert!(timer.is_destroyed());
+        assert!(c.forward_press.borrow().is_none());
+        layer.teardown();
+        window.destroy();
+
+        let (live, window, layer) = osd_test_controls(true);
+        assert_eq!(live.on_key(gdk::Key::Right, mods), glib::Propagation::Stop);
+        assert!(live.forward_press.borrow().is_none());
+        live.teardown();
+        layer.teardown();
+        window.destroy();
+    }
+
+    #[test]
+    #[ignore = "Xvfb with isolated config"]
+    fn hold_speed_rate_cover_and_cancellation() {
+        use crate::pages::settings::tests::{isolate_widget_test, settle};
+        use crate::shortcuts::{self, KeyChord, ShortcutAction};
+        if isolate_widget_test("controls::tests::hold_speed_rate_cover_and_cancellation") {
+            return;
+        }
+        gtk4::init().unwrap();
+        libadwaita::init().unwrap();
+        crate::theme::install();
+        let (c, window, layer) = osd_test_controls(false);
+        window.present();
+        settle(80);
+        c.set_danmaku(layer.clone());
+        c.add_speed_menu(Rc::new(|_| {}));
+        playback_mode::update(|s| s.speed = Speed::from_value(1.25).unwrap()).unwrap();
+        let preset = Speed::from_value(1.5).unwrap();
+        c.apply_tab_speed(preset);
+        let saved = || std::fs::read(playback_mode::settings_path()).unwrap();
+        let before = saved();
+        let covered = Rc::new(Cell::new(false));
+        let sink = covered.clone();
+        c.on_osd_visible(move |visible| sink.set(visible));
+        let mods = gdk::ModifierType::empty();
+        let rate = || c.player.get::<f64>("speed").unwrap();
+        let press = || assert_eq!(c.on_key(gdk::Key::Right, mods), glib::Propagation::Stop);
+        let release = || c.on_key_released(gdk::Key::Right, mods);
+        let wait = || settle(HOLD_SPEED_DELAY.as_millis() as u64 + 40);
+        let boost = || {
+            press();
+            let timer = pending_hold(&c);
+            wait();
+            assert!(timer.is_destroyed());
+            assert_eq!(rate(), 3.0);
+        };
+
+        c.hide_now();
+        assert!(!covered.get());
+        boost();
+        assert_eq!(c.current_speed(), Some(preset));
+        assert_eq!(playback_mode::settings().speed.value(), 1.25);
+        assert!(covered.get() && c.hold_hint.is_visible());
+        assert!(!c.hold_hint.can_target());
+        assert_eq!(c.hold_hint.label(), "3.0× 倍速播放中");
+        assert!(!c.bar.is_visible() && c.refresh_id.borrow().is_none());
+        // The headless video stand-in stays static. The hint must do the same.
+        settle(200);
+        let paints = Rc::new(Cell::new(0));
+        let count = paints.clone();
+        let clock = window.frame_clock().unwrap();
+        let handler = clock.connect_after_paint(move |_| count.set(count.get() + 1));
+        settle(250);
+        clock.disconnect(handler);
+        assert_eq!(paints.get(), 0);
+        press();
+        assert_eq!(rate(), 3.0);
+        release();
+        assert_eq!(rate(), 1.5);
+        assert!(!covered.get() && !c.hold_hint.is_visible());
+        assert_eq!(saved(), before);
+
+        c.apply_media_rate(1.37);
+        boost();
+        c.notify_activity();
+        release();
+        assert!(covered.get() && c.bar.is_visible());
+        assert_eq!(rate(), 1.37);
+        assert_eq!(saved(), before);
+        boost();
+        c.apply_media_rate(1.61);
+        release();
+        assert_eq!(rate(), 1.61);
+        boost();
+        c.apply_tab_speed(preset);
+        release();
+        assert_eq!(rate(), 1.5);
+        boost();
+        playback_mode::update(|s| s.speed = Speed::NORMAL).unwrap();
+        release();
+        assert_eq!(rate(), 1.0);
+
+        boost();
+        c.on_capture_key(gdk::Key::space, mods);
+        assert_eq!(rate(), 1.0);
+        assert!(c.is_paused());
+        release();
+        c.toggle_pause();
+        boost();
+        c.hold_osd(true);
+        assert_eq!(rate(), 1.0);
+        c.hold_osd(false);
+        release();
+        boost();
+        playback_mode::update(|s| s.hold_speed = HoldSpeed::Off).unwrap();
+        assert_eq!(rate(), 1.0);
+        release();
+        playback_mode::update(|s| s.hold_speed = HoldSpeed::X3_0).unwrap();
+        boost();
+        let entry = gtk4::Entry::new();
+        let overlay = c.overlay.upgrade().unwrap();
+        overlay.add_overlay(&entry);
+        entry.grab_focus();
+        assert!(c.editable_focused());
+        assert_eq!(rate(), 1.0);
+        release();
+        assert_eq!(c.on_key(gdk::Key::Right, mods), glib::Propagation::Proceed);
+        gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&gtk4::Widget>);
+        overlay.remove_overlay(&entry);
+        assert!(!c.editable_focused());
+        boost();
+        let other = gtk4::Window::new();
+        other.present();
+        settle(80);
+        assert!(!window.is_active());
+        window.notify("is-active");
+        assert_eq!(rate(), 1.0);
+        assert!(c.forward_press.borrow().is_none());
+        other.destroy();
+        window.present();
+        settle(80);
+        boost();
+        window.set_visible(false);
+        assert_eq!(rate(), 1.0);
+        assert!(c.forward_press.borrow().is_none());
+        window.present();
+        settle(80);
+
+        let shifted = gdk::ModifierType::SHIFT_MASK;
+        shortcuts::set_binding(
+            ShortcutAction::SeekForwardShort,
+            KeyChord::normalize(gdk::Key::J, shifted),
+        )
+        .unwrap();
+        playback_mode::update(|s| s.hold_speed = HoldSpeed::X4_0).unwrap();
+        let rebound = || {
+            assert_eq!(c.on_key(gdk::Key::J, shifted), glib::Propagation::Stop);
+            wait();
+            assert_eq!(rate(), 4.0);
+        };
+        rebound();
+        c.on_key_released(gdk::Key::Shift_L, mods);
+        assert_eq!(rate(), 4.0);
+        c.on_key_released(gdk::Key::j, mods);
+        assert_eq!(rate(), 1.0);
+        rebound();
+        c.teardown();
+        assert_eq!(rate(), 1.0);
+        assert!(!c.hold_hint.is_visible());
+        assert!(c.forward_press.borrow().is_none());
+        layer.teardown();
+        window.destroy();
+    }
+
     #[test]
     fn picture_click_delay_is_bounded() {
         for (interval, delay) in [(100, 150), (180, 180), (400, 220)] {
@@ -3881,7 +4326,7 @@ mod tests {
             controls.teardown();
             controls.teardown();
             assert!(controls.position_handler.borrow().is_none());
-            assert!(controls.fullscreen_handler.borrow().is_none());
+            assert!(controls.window_handlers.borrow().is_none());
             assert!(controls.refresh_id.borrow().is_none());
             assert!(controls.hide_id.borrow().is_none());
             assert!(controls.drag_seek_id.borrow().is_none());
@@ -3931,12 +4376,10 @@ mod tests {
             // in-video top OSD bar, fullscreen shows it, leaving fullscreen
             // immediately hides it and clears any top hover pin.
             let (controls, window, layer) = osd_test_controls_with_header(false, true);
-            let bar_notified = Rc::new(Cell::new(controls.bar().is_visible()));
+            let bar_notified = Rc::new(Cell::new(false));
             {
                 let notified = Rc::clone(&bar_notified);
-                controls.bar().connect_visible_notify(move |bar| {
-                    notified.set(bar.is_visible());
-                });
+                controls.on_osd_visible(move |visible| notified.set(visible));
             }
             let wait_for = |pred: &dyn Fn() -> bool| {
                 let deadline = Instant::now() + Duration::from_secs(2);
@@ -3947,14 +4390,14 @@ mod tests {
             };
             window.present();
             wait_for(&|| controls.overlay.upgrade().is_some_and(|o| o.width() > 0));
-            assert!(!controls.bar().is_visible());
+            assert!(!controls.bar.is_visible());
             assert!(!controls.top.is_visible());
             assert!(!bar_notified.get());
 
             controls.notify_activity();
-            wait_for(&|| controls.bar().height() > 0);
+            wait_for(&|| controls.bar.height() > 0);
             assert!(
-                controls.bar().is_visible(),
+                controls.bar.is_visible(),
                 "bottom bar drives Cover::Osd while windowed"
             );
             assert!(bar_notified.get());
@@ -3978,7 +4421,7 @@ mod tests {
             controls.sync_fullscreen_chrome();
             wait_for(&|| controls.top.height() > 0);
             assert!(controls.top.is_visible());
-            assert!(controls.bar().is_visible());
+            assert!(controls.bar.is_visible());
             assert!(controls.bar.has_css_class("bilinux-osd-fullscreen"));
             assert!(controls.top.has_css_class("bilinux-osd-fullscreen"));
             assert!(controls.pointer_on_chrome(&overlay, mid_x, 16.0));
@@ -3992,7 +4435,7 @@ mod tests {
             controls.sync_fullscreen_chrome();
             pump();
             assert!(!controls.top.is_visible());
-            assert!(controls.bar().is_visible());
+            assert!(controls.bar.is_visible());
             assert!(!controls.bar.has_css_class("bilinux-osd-fullscreen"));
             assert!(!controls.top.has_css_class("bilinux-osd-fullscreen"));
             assert!(!controls.hovering_top.get());
@@ -4004,7 +4447,7 @@ mod tests {
             // Confirm unpinned hide works and Cover::Osd signal tracks bar visibility.
             controls.hide_now();
             pump();
-            assert!(!controls.bar().is_visible());
+            assert!(!controls.bar.is_visible());
             assert!(!controls.top.is_visible());
             assert!(!bar_notified.get());
 
@@ -4020,11 +4463,11 @@ mod tests {
             pump();
             controls.notify_activity();
             pump();
-            assert!(controls.bar().is_visible());
+            assert!(controls.bar.is_visible());
             assert!(controls.top.is_visible());
             controls.hide_now();
             pump();
-            assert!(!controls.bar().is_visible());
+            assert!(!controls.bar.is_visible());
             assert!(!controls.top.is_visible());
             controls.teardown();
             layer.teardown();

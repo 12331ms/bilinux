@@ -126,6 +126,63 @@ impl Speed {
     }
 }
 
+/// Temporary rate while holding the short forward-seek shortcut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HoldSpeed {
+    Off,
+    X1_5,
+    X2_0,
+    X2_5,
+    #[default]
+    X3_0,
+    X4_0,
+}
+
+impl HoldSpeed {
+    pub const ALL: [Self; 6] = [
+        Self::Off,
+        Self::X1_5,
+        Self::X2_0,
+        Self::X2_5,
+        Self::X3_0,
+        Self::X4_0,
+    ];
+
+    pub fn index(self) -> u32 {
+        self as u32
+    }
+
+    pub fn from_index(index: u32) -> Self {
+        Self::ALL.get(index as usize).copied().unwrap_or_default()
+    }
+
+    pub fn rate(self) -> Option<f64> {
+        match self {
+            Self::Off => None,
+            Self::X1_5 => Some(1.5),
+            Self::X2_0 => Some(2.0),
+            Self::X2_5 => Some(2.5),
+            Self::X3_0 => Some(3.0),
+            Self::X4_0 => Some(4.0),
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self.rate() {
+            None => "关闭".into(),
+            Some(rate) => format!("{rate:.1}×"),
+        }
+    }
+
+    fn from_file(value: &serde_json::Value) -> Option<Self> {
+        if value.is_null() {
+            return Some(Self::Off);
+        }
+        let rate = value.as_f64()?;
+        Self::ALL.into_iter().find(|s| s.rate() == Some(rate))
+    }
+}
+
 /// Default VOD quality: the highest available, or the highest available
 /// at or below a qn of [`QualityPref::QNS`]. No HDR / Dolby Vision / 8K.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -368,6 +425,7 @@ impl VideoAspectMode {
 pub struct PlaybackSettings {
     pub mode: PlaybackMode,
     pub speed: Speed,
+    pub hold_speed: HoldSpeed,
     pub quality: QualityPref,
     pub codec: CodecPref,
     pub subtitle: SubtitlePref,
@@ -380,6 +438,7 @@ impl Default for PlaybackSettings {
         Self {
             mode: PlaybackMode::default(),
             speed: Speed::default(),
+            hold_speed: HoldSpeed::default(),
             quality: QualityPref::default(),
             codec: CodecPref::default(),
             subtitle: SubtitlePref::default(),
@@ -412,6 +471,12 @@ impl PlaybackSettings {
             match speed.as_f64().and_then(Speed::from_value) {
                 Some(speed) => out.speed = speed,
                 None => tracing::warn!("playback speed invalid; using the default"),
+            }
+        }
+        if let Some(value) = field("hold_speed") {
+            match HoldSpeed::from_file(value) {
+                Some(speed) => out.hold_speed = speed,
+                None => tracing::warn!("hold speed invalid; using the default"),
             }
         }
         if let Some(quality) = field("quality") {
@@ -452,6 +517,7 @@ impl PlaybackSettings {
 struct PlaybackFile {
     mode: PlaybackMode,
     speed: f64,
+    hold_speed: Option<f64>,
     quality: Option<u32>,
     codec: CodecPref,
     subtitle: serde_json::Value,
@@ -487,6 +553,7 @@ pub fn save(path: &Path, settings: &PlaybackSettings) -> std::io::Result<()> {
     let file = PlaybackFile {
         mode: settings.mode,
         speed: settings.speed.value(),
+        hold_speed: settings.hold_speed.rate(),
         quality: settings.quality.max_qn(),
         codec: settings.codec,
         subtitle: settings.subtitle.to_file(),
@@ -1776,11 +1843,50 @@ mod tests {
     }
 
     #[test]
+    fn hold_speed_round_trip_and_field_fallback() {
+        let (dir, path) = temp_path("hold");
+        for (speed, rate) in HoldSpeed::ALL.into_iter().zip([
+            None,
+            Some(1.5),
+            Some(2.0),
+            Some(2.5),
+            Some(3.0),
+            Some(4.0),
+        ]) {
+            assert_eq!(HoldSpeed::from_index(speed.index()), speed);
+            let settings = PlaybackSettings {
+                hold_speed: speed,
+                ..Default::default()
+            };
+            save(&path, &settings).unwrap();
+            let raw: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(raw.get("hold_speed"), Some(&serde_json::json!(rate)));
+            assert_eq!(load(&path), settings);
+        }
+        for raw in [
+            r#"{"speed":1.5}"#,
+            r#"{"speed":1.5,"hold_speed":0}"#,
+            r#"{"speed":1.5,"hold_speed":3.1}"#,
+            r#"{"speed":1.5,"hold_speed":"2"}"#,
+            r#"{"speed":1.5,"hold_speed":false}"#,
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            let loaded = load(&path);
+            assert_eq!(loaded.hold_speed, HoldSpeed::X3_0);
+            assert_eq!(loaded.speed.value(), 1.5);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn settings_file_round_trip() {
         let (dir, path) = temp_path("round");
         let settings = PlaybackSettings {
             mode: PlaybackMode::LoopOne,
             speed: Speed::from_value(1.5).expect("1.5"),
+            hold_speed: HoldSpeed::X2_5,
             quality: QualityPref::AtMost(64),
             codec: CodecPref::Avc,
             subtitle: SubtitlePref::Lang {
@@ -1799,6 +1905,7 @@ mod tests {
             serde_json::json!({
                 "mode": "loop_one",
                 "speed": 1.5,
+                "hold_speed": 2.5,
                 "quality": 64,
                 "codec": "avc",
                 "subtitle": {"lan": "ai-zh", "ai": true},
@@ -1848,6 +1955,7 @@ mod tests {
                 PlaybackSettings {
                     mode: PlaybackMode::LoopList,
                     speed: Speed::NORMAL,
+                    hold_speed: HoldSpeed::X3_0,
                     quality: QualityPref::AtMost(64),
                     codec: CodecPref::Av1,
                     subtitle: SubtitlePref::Off,
@@ -1860,6 +1968,7 @@ mod tests {
                 PlaybackSettings {
                     mode: PlaybackMode::LoopList,
                     speed: Speed::from_value(0.75).expect("0.75"),
+                    hold_speed: HoldSpeed::X3_0,
                     quality: QualityPref::Highest,
                     codec: CodecPref::Av1,
                     subtitle: SubtitlePref::Off,
@@ -1872,6 +1981,7 @@ mod tests {
                 PlaybackSettings {
                     mode: PlaybackMode::LoopList,
                     speed: Speed::from_value(2.0).expect("2.0"),
+                    hold_speed: HoldSpeed::X3_0,
                     quality: QualityPref::Highest,
                     codec: CodecPref::Auto,
                     subtitle: SubtitlePref::Off,
@@ -1884,6 +1994,7 @@ mod tests {
                 PlaybackSettings {
                     mode: PlaybackMode::AutoNext,
                     speed: Speed::NORMAL,
+                    hold_speed: HoldSpeed::X3_0,
                     quality: QualityPref::Highest,
                     codec: CodecPref::Hevc,
                     subtitle: SubtitlePref::Off,

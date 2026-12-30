@@ -1057,11 +1057,9 @@ impl PlayerPage {
             .and_then(|view| Presenter::new(view, dm_overlay.as_ref(), opts.toasts.as_ref()));
         if let Some(p) = &presenter {
             let osd = Rc::downgrade(p);
-            let bar = controls.bar();
-            p.set_cover(Cover::Osd, bar.is_visible());
-            bar.connect_visible_notify(move |bar| {
+            controls.on_osd_visible(move |visible| {
                 if let Some(p) = osd.upgrade() {
-                    p.set_cover(Cover::Osd, bar.is_visible());
+                    p.set_cover(Cover::Osd, visible);
                 }
             });
         }
@@ -1410,6 +1408,14 @@ impl PlayerPage {
 
     pub fn on_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {
         self.controls.on_key(key, mods)
+    }
+
+    pub fn on_key_released(&self, key: gdk::Key, mods: gdk::ModifierType) {
+        self.controls.on_key_released(key, mods);
+    }
+
+    pub fn cancel_hold_speed(&self) {
+        self.controls.cancel_hold_speed();
     }
 
     pub fn on_capture_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {
