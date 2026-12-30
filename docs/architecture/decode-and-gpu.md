@@ -12,7 +12,7 @@
 
 ### mpv 共同规则（两条视频路径都适用）
 
-- 保持 `video-sync=audio`。
+- 保持 `video-sync=audio`，并固定 `audio-buffer=0.08`、`autosync=60`（保持片源帧率驱动不额外出帧，同时消除倍速起停时的音频时钟跳变丢帧与同步停顿）。
 - 硬解默认 `hwdec=nvdec,vaapi`（非 CUDA EGL 设备启动前切为 `vaapi,nvdec`）：NVIDIA 上 CUDA–GL 互通在桌面 GL 4.6 和 GLES 3.2 下都是零拷贝（`hwdec-current == "nvdec"`）；非 NVIDIA / 双卡优先按合成器 `preferred_render_node` 选 EGL device。vulkan 硬解与 OpenGL 渲染不互通。
 - 嵌入式 libmpv 关闭 `ytdl` 和 `load-scripts`；其余 `load-*` 经 `optional_extra` 设置以兼容 `libmpv 0.37`。
 
