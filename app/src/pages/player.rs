@@ -1415,7 +1415,7 @@ impl PlayerPage {
     }
 
     pub fn cancel_hold_speed(&self) {
-        self.controls.cancel_hold_speed();
+        self.controls.clear_hold_speed();
     }
 
     pub fn on_capture_key(&self, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {

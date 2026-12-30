@@ -105,6 +105,7 @@ pub struct Controls {
     resize_idle: RefCell<Option<glib::SourceId>>,
     position_handler: RefCell<Option<glib::SignalHandlerId>>,
     realize_handler: RefCell<Option<glib::SignalHandlerId>>,
+    unmap_handler: RefCell<Option<glib::SignalHandlerId>>,
     window_handlers: RefCell<Option<WindowHandlers>>,
     fullscreen: Cell<bool>,
     window_fill: Cell<bool>,
@@ -383,6 +384,7 @@ impl Controls {
             resize_idle: RefCell::new(None),
             position_handler: RefCell::new(None),
             realize_handler: RefCell::new(None),
+            unmap_handler: RefCell::new(None),
             window_handlers: RefCell::new(None),
             fullscreen: Cell::new(false),
             window_fill: Cell::new(false),
@@ -547,6 +549,9 @@ impl Controls {
                 overlay.disconnect(id);
             }
             if let Some(id) = self.realize_handler.borrow_mut().take() {
+                overlay.disconnect(id);
+            }
+            if let Some(id) = self.unmap_handler.borrow_mut().take() {
                 overlay.disconnect(id);
             }
         }
@@ -1737,6 +1742,13 @@ impl Controls {
         }
     }
 
+    /// Cancel any active or pending hold-speed and drop the held-key state
+    /// completely (for tab switches, unmap, or focus loss where key-up will
+    /// never arrive on this page).
+    pub fn clear_hold_speed(&self) {
+        self.clear_forward_press();
+    }
+
     fn clear_forward_press(&self) {
         self.cancel_hold_speed();
         self.forward_press.take();
@@ -1898,6 +1910,18 @@ impl Controls {
             };
         }
         let Some(action) = crate::shortcuts::with(|s| s.match_player_action(key, mods)) else {
+            if self.live
+                && is_bare
+                && key == gdk::Key::F5
+                && !self.bar_menu_open()
+                && !self.popover_focused()
+            {
+                let refresh = self.on_live_refresh.borrow().clone();
+                if let Some(refresh) = refresh {
+                    refresh();
+                    return glib::Propagation::Stop;
+                }
+            }
             return glib::Propagation::Proceed;
         };
         use crate::shortcuts::ShortcutAction;
@@ -2421,6 +2445,13 @@ impl Controls {
             }
         });
         *self.realize_handler.borrow_mut() = Some(id);
+        let weak = Rc::downgrade(self);
+        let id = overlay.connect_unmap(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.clear_forward_press();
+            }
+        });
+        *self.unmap_handler.borrow_mut() = Some(id);
         let weak = Rc::downgrade(self);
         self.prev_btn.connect_clicked(move |_| {
             if let Some(this) = weak.upgrade()
@@ -3793,10 +3824,19 @@ mod tests {
         c.on_key_released(gdk::Key::j, mods);
         assert_eq!(rate(), 1.0);
         rebound();
+        c.clear_hold_speed();
+        assert_eq!(rate(), 1.0);
+        assert!(c.forward_press.borrow().is_none());
+        assert_eq!(
+            c.on_capture_key(gdk::Key::J, shifted),
+            glib::Propagation::Proceed
+        );
+        rebound();
         c.teardown();
         assert_eq!(rate(), 1.0);
         assert!(!c.hold_hint.is_visible());
         assert!(c.forward_press.borrow().is_none());
+        assert!(c.unmap_handler.borrow().is_none());
         layer.teardown();
         window.destroy();
     }
@@ -4357,6 +4397,17 @@ mod tests {
             controls.toggle_pause();
             assert!(controls.is_paused());
             controls.refresh_btn.emit_clicked();
+            assert!(seen.get());
+            seen.set(false);
+            assert_eq!(
+                controls.on_key(gdk::Key::F5, gdk::ModifierType::SHIFT_MASK),
+                glib::Propagation::Proceed
+            );
+            assert!(!seen.get());
+            assert_eq!(
+                controls.on_key(gdk::Key::F5, gdk::ModifierType::empty()),
+                glib::Propagation::Stop
+            );
             assert!(seen.get());
             assert!(!controls.player.get::<bool>("pause").expect("pause"));
             assert!(controls.refresh_btn.get_visible());
