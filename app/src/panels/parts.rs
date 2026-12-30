@@ -41,6 +41,11 @@ struct RowPosition {
 pub struct PartsPanel {
     widget: gtk4::Widget,
     list: gtk4::ListView,
+    scroll: gtk4::ScrolledWindow,
+    floating_locate: gtk4::Button,
+    /// Cached row index of the primary currently playing entry (updated on
+    /// content bind and queue position change so scroll events stay O(1)).
+    cached_target: Cell<Option<u32>>,
     items: gio::ListStore,
     ctx: Rc<DetailCtx>,
     /// Queue position the rows were last bound with (refresh only the rows
@@ -70,6 +75,7 @@ mod imp {
     pub struct PartsObjectImp {
         pub(super) row: OnceCell<PartsRow>,
         pub(super) pos: Cell<RowPosition>,
+        pub(super) target: Cell<Option<u32>>,
         pub(super) count: RefCell<Option<String>>,
     }
 
@@ -83,6 +89,7 @@ mod imp {
             Self {
                 row: OnceCell::new(),
                 pos: Cell::new(RowPosition::default()),
+                target: Cell::new(None),
                 count: RefCell::new(None),
             }
         }
@@ -171,15 +178,28 @@ impl PartsPanel {
                 if let Some(locate) = named_child(&row, LOCATE_NAME).and_downcast::<gtk4::Button>()
                 {
                     let ctx = Rc::clone(&ctx);
+                    let item = list_item.downgrade();
                     locate.connect_clicked(move |btn| {
-                        let Some(pos) = ctx.queue.borrow().as_ref().map(|q| q.pos) else {
+                        let Some(obj) = item
+                            .upgrade()
+                            .and_then(|i| i.item())
+                            .and_downcast::<PartsObject>()
+                        else {
+                            return;
+                        };
+                        let target = if matches!(obj.row(), PartsRow::QueueHeader) {
+                            ctx.queue.borrow().as_ref().map(|q| queue_row(q.pos))
+                        } else {
+                            obj.imp().target.get()
+                        };
+                        let Some(target) = target else {
                             return;
                         };
                         if let Some(list) = btn
                             .ancestor(gtk4::ListView::static_type())
                             .and_downcast::<gtk4::ListView>()
                         {
-                            list.scroll_to(queue_row(pos), gtk4::ListScrollFlags::NONE, None);
+                            list.scroll_to(target, gtk4::ListScrollFlags::NONE, None);
                         }
                     });
                 }
@@ -246,6 +266,7 @@ impl PartsPanel {
                     obj.row(),
                     obj.pos(),
                     obj.count().as_deref(),
+                    obj.imp().target.get(),
                     ctx.current_cid.get(),
                     queue,
                     ctx.own_mid,
@@ -282,16 +303,56 @@ impl PartsPanel {
             .css_classes([theme::PANEL_SURFACE])
             .build();
         root.append(&header);
-        root.append(&scroll);
+        let overlay = gtk4::Overlay::new();
+        overlay.set_vexpand(true);
+        overlay.set_child(Some(&scroll));
+        let floating_locate = gtk4::Button::builder()
+            .icon_name(crate::icons::MY_LOCATION)
+            .tooltip_text("定位到当前播放")
+            .css_classes([theme::PARTS_LOCATE])
+            .halign(gtk4::Align::End)
+            .valign(gtk4::Align::End)
+            .margin_end(12)
+            .margin_bottom(12)
+            .width_request(36)
+            .height_request(36)
+            .visible(false)
+            .build();
+        floating_locate.update_property(&[gtk4::accessible::Property::Label("定位到当前播放")]);
+        overlay.add_overlay(&floating_locate);
+        root.append(&overlay);
         let this = Rc::new(Self {
             widget: root.upcast(),
             list,
+            scroll,
+            floating_locate,
+            cached_target: Cell::new(None),
             items,
             ctx,
             shown_pos: Cell::new(None),
             season_row: Cell::new(None),
             shown_season: Cell::new(None),
             season_watch: RefCell::new(None),
+        });
+        this.scroll.vadjustment().connect_value_changed({
+            let weak = Rc::downgrade(&this);
+            move |_| {
+                if let Some(panel) = weak.upgrade() {
+                    panel.update_floating_locate();
+                }
+            }
+        });
+        this.floating_locate.connect_clicked({
+            let weak = Rc::downgrade(&this);
+            move |_| {
+                if let Some(panel) = weak.upgrade()
+                    && let Some(target) = panel.cached_target.get()
+                {
+                    panel
+                        .list
+                        .scroll_to(target, gtk4::ListScrollFlags::NONE, None);
+                }
+            }
         });
         let content = this.ctx.content.borrow().clone();
         this.bind_content(&content);
@@ -306,6 +367,27 @@ impl PartsPanel {
         this.ctx.interactions.subscribe(&watch);
         *this.season_watch.borrow_mut() = Some(watch);
         this
+    }
+
+    fn refresh_target_cache(&self) {
+        let content = self.ctx.content.borrow();
+        let rows: Vec<_> = (0..self.items.n_items())
+            .filter_map(|i| self.items.item(i).and_downcast::<PartsObject>())
+            .collect();
+        self.cached_target.set(primary_target(
+            &rows,
+            self.ctx.current_cid.get(),
+            &content,
+            self.ctx.queue.borrow().as_ref().map(|q| q.pos),
+        ));
+    }
+
+    fn update_floating_locate(&self) {
+        let visible =
+            self.scroll.vadjustment().value() > 48.0 && self.cached_target.get().is_some();
+        if visible != self.floating_locate.is_visible() {
+            self.floating_locate.set_visible(visible);
+        }
     }
 
     /// The season subscription state changed: rebind the season title row
@@ -334,6 +416,7 @@ impl PartsPanel {
         let had_focus = self.focus_in_list();
         let fresh = PartsObject::new(obj.row().clone());
         fresh.set_pos(obj.pos());
+        fresh.imp().target.set(obj.imp().target.get());
         fresh.set_count(obj.count());
         self.items.splice(row, 1, &[fresh]);
         if had_focus && !self.focus_in_list() {
@@ -366,6 +449,8 @@ impl PartsPanel {
                 self.items.splice(0, self.items.n_items(), &rows);
             }
         }
+        self.refresh_target_cache();
+        self.update_floating_locate();
     }
 
     fn bind(&self, info: &VideoInfo, content: &VodContent) {
@@ -401,6 +486,8 @@ impl PartsPanel {
     /// Queue position moved without a switch: rebind the header and the
     /// old / new current rows only.
     fn refresh_queue_pos(&self) {
+        self.refresh_target_cache();
+        self.update_floating_locate();
         let pos = self.ctx.queue.borrow().as_ref().map(|q| q.pos);
         let old = self.shown_pos.replace(pos);
         if old == pos {
@@ -534,6 +621,27 @@ fn is_header(row: &PartsRow) -> bool {
     )
 }
 
+fn row_is_current(row: &PartsRow, cid: u64, content: &VodContent) -> bool {
+    match row {
+        PartsRow::Part { cid: row_cid, .. } | PartsRow::Episode { cid: row_cid, .. } => {
+            *row_cid == cid
+        }
+        PartsRow::PgcEpisode { .. } => pgc_row_is_current(row, content),
+        _ => false,
+    }
+}
+
+fn primary_target(
+    rows: &[PartsObject],
+    cid: u64,
+    content: &VodContent,
+    queue_pos: Option<usize>,
+) -> Option<u32> {
+    rows.iter().position(|obj| row_is_current(obj.row(), cid, content))
+        .or_else(|| rows.iter().position(|obj| matches!(obj.row(), PartsRow::QueueItem { index, .. } if Some(*index) == queue_pos)))
+        .map(|i| i as u32)
+}
+
 /// Tag each row with its group-edge flags (`boxed-list` top/bottom rounding)
 /// and each section header with its `"current/total"` or `"total"` count.
 fn decorate_rows(rows: &[PartsObject], current_cid: u64, content: &VodContent) {
@@ -550,20 +658,20 @@ fn decorate_rows(rows: &[PartsObject], current_cid: u64, content: &VodContent) {
             }
             let mut total = 0usize;
             let mut current_pos = None;
-            for entry in &rows[idx + 1..] {
+            obj.imp().target.set(None);
+            for (offset, entry) in rows[idx + 1..].iter().enumerate() {
                 if is_header(entry.row()) {
+                    if matches!(obj.row(), PartsRow::SeasonHeader { .. })
+                        && matches!(entry.row(), PartsRow::Header(_))
+                    {
+                        continue;
+                    }
                     break;
                 }
                 total += 1;
-                let is_cur = match entry.row() {
-                    PartsRow::Part { cid, .. } | PartsRow::Episode { cid, .. } => {
-                        *cid == current_cid
-                    }
-                    PartsRow::PgcEpisode { .. } => pgc_row_is_current(entry.row(), content),
-                    _ => false,
-                };
-                if is_cur && current_pos.is_none() {
+                if row_is_current(entry.row(), current_cid, content) && current_pos.is_none() {
                     current_pos = Some(total);
+                    obj.imp().target.set(Some((idx + 1 + offset) as u32));
                 }
             }
             let count = match (current_pos, total) {
@@ -582,7 +690,7 @@ fn decorate_rows(rows: &[PartsObject], current_cid: u64, content: &VodContent) {
 }
 
 /// One row: the title label, trailing count/duration label, then the (hidden)
-/// season subscribe button, then the (hidden) queue locate button.
+/// season subscribe button, then the (hidden) section locate button.
 fn build_row() -> gtk4::Box {
     let label = gtk4::Label::builder()
         .xalign(0.0)
@@ -617,11 +725,12 @@ fn build_row() -> gtk4::Box {
     let locate = gtk4::Button::builder()
         .name(LOCATE_NAME)
         .icon_name(crate::icons::MY_LOCATION)
-        .tooltip_text("定位到当前")
+        .tooltip_text("定位到当前播放")
         .css_classes(["flat"])
         .valign(gtk4::Align::Center)
         .visible(false)
         .build();
+    locate.update_property(&[gtk4::accessible::Property::Label("定位到当前播放")]);
     row.append(&locate);
     row
 }
@@ -664,6 +773,7 @@ fn bind_row(
     parts_row: &PartsRow,
     pos: RowPosition,
     count: Option<&str>,
+    target: Option<u32>,
     current_cid: u64,
     queue: Option<(String, usize)>,
     own_mid: i64,
@@ -701,7 +811,7 @@ fn bind_row(
         bind_labels(&label, trailing.as_ref(), parts_row, count, queue);
     }
     if let Some(locate) = named_child(row, LOCATE_NAME) {
-        locate.set_visible(matches!(parts_row, PartsRow::QueueHeader));
+        locate.set_visible(matches!(parts_row, PartsRow::QueueHeader) || target.is_some());
     }
     if let Some(subscribe) = named_child(row, SUBSCRIBE_NAME).and_downcast::<gtk4::Button>() {
         match season_button(parts_row, own_mid, season) {
@@ -853,6 +963,84 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn section_targets_cover_parts_and_nested_collections() {
+        let mut info = season_info();
+        let content = VodContent::Archive(info.clone());
+        let check = |info: &VideoInfo, expected: &[(usize, Option<u32>)]| {
+            let mut rows = Vec::new();
+            append_parts(&mut rows, info);
+            decorate_rows(&rows, 9, &content);
+            for &(index, target) in expected {
+                assert_eq!(rows[index].imp().target.get(), target, "header {index}");
+            }
+            rows
+        };
+        let rows = check(&info, &[(0, Some(1))]);
+        assert_eq!(primary_target(&rows, 9, &content, None), Some(1));
+        info.season.as_mut().unwrap().sections[0].title = "第一组".into();
+        let mut other = info.season.as_ref().unwrap().sections[0].clone();
+        other.title = "第二组".into();
+        other.episodes[0].cid = 10;
+        info.season.as_mut().unwrap().sections.push(other);
+        check(&info, &[(0, Some(2)), (1, Some(2)), (3, None)]);
+        info.pages.push(bili_api::VideoPage {
+            cid: 10,
+            page: 2,
+            ..info.pages[0].clone()
+        });
+        let rows = check(
+            &info,
+            &[(0, Some(1)), (3, Some(5)), (4, Some(5)), (6, None)],
+        );
+        assert_eq!(primary_target(&rows, 9, &content, None), Some(1));
+        let mut combined = vec![
+            PartsObject::new(PartsRow::QueueHeader),
+            PartsObject::new(PartsRow::QueueItem {
+                index: 0,
+                title: "队列".into(),
+                duration: 0,
+            }),
+        ];
+        combined.extend(rows);
+        decorate_rows(&combined, 9, &content);
+        assert_eq!(primary_target(&combined, 9, &content, Some(0)), Some(3));
+        assert_eq!(primary_target(&combined, 99, &content, Some(0)), Some(1));
+        assert_eq!(primary_target(&combined, 99, &content, None), None);
+    }
+
+    #[test]
+    fn pgc_section_targets_cover_main_and_extras() {
+        let server = crate::vod::page_tests::mock();
+        let prepared = crate::vod::page_tests::pgc(&server, None);
+        let VodContent::Pgc {
+            season,
+            mut current,
+        } = prepared.content
+        else {
+            panic!("PGC")
+        };
+        for (ep_id, header, target) in [(3001, 0, 1), (3011, 4, 5), (3012, 6, 7)] {
+            current.ep_id = ep_id;
+            let content = VodContent::Pgc {
+                season: season.clone(),
+                current: current.clone(),
+            };
+            let rows: Vec<_> = pgc_rows(&season)
+                .into_iter()
+                .map(PartsObject::new)
+                .collect();
+            decorate_rows(&rows, 0, &content);
+            assert_eq!(rows[header].imp().target.get(), Some(target));
+            assert_eq!(primary_target(&rows, 0, &content, None), Some(target));
+            for i in [0, 4, 6] {
+                if i != header {
+                    assert_eq!(rows[i].imp().target.get(), None);
+                }
+            }
+        }
+    }
+
     fn season(id: i64, subscribed: Option<bool>) -> SeasonSub {
         let mut season = SeasonSub::default();
         season.reset(id);
@@ -913,172 +1101,182 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run under Xvfb + GDK_BACKEND=x11 --test-threads=1"]
     fn parts_row_widget_checks() {
-        gtk4::init().expect("display");
+        gtk4::test_synced(|| {
+            gtk4::init().expect("display");
 
-        let row = build_row();
-        let label = row
-            .first_child()
-            .and_downcast::<gtk4::Label>()
-            .expect("label first");
-        let subscribe = named_child(&row, SUBSCRIBE_NAME)
-            .and_downcast::<gtk4::Button>()
-            .expect("subscribe button");
-        let locate = named_child(&row, LOCATE_NAME)
-            .and_downcast::<gtk4::Button>()
-            .expect("locate button");
-        assert_ne!(subscribe, locate);
-        assert_eq!(
-            row.last_child().as_ref(),
-            Some(locate.upcast_ref::<gtk4::Widget>())
-        );
-        assert!(subscribe.has_css_class("flat"));
+            let row = build_row();
+            let label = row
+                .first_child()
+                .and_downcast::<gtk4::Label>()
+                .expect("label first");
+            let subscribe = named_child(&row, SUBSCRIBE_NAME)
+                .and_downcast::<gtk4::Button>()
+                .expect("subscribe button");
+            let locate = named_child(&row, LOCATE_NAME)
+                .and_downcast::<gtk4::Button>()
+                .expect("locate button");
+            assert_ne!(subscribe, locate);
+            assert_eq!(
+                row.last_child().as_ref(),
+                Some(locate.upcast_ref::<gtk4::Widget>())
+            );
+            assert!(subscribe.has_css_class("flat"));
 
-        // Season title row of someone else's season, subscribed.
-        let known = season(5, Some(true));
-        let trailing = named_child(&row, TRAILING_NAME)
-            .and_downcast::<gtk4::Label>()
-            .expect("trailing label");
-        let first_pos = RowPosition {
-            first: true,
-            last: false,
-        };
-        bind_row(
-            &row,
-            &header(5, 100),
-            first_pos,
-            Some("1/4"),
-            0,
-            None,
-            42,
-            known,
-            false,
-        );
-        assert_eq!(label.label(), "合集");
-        assert!(!label.is_sensitive(), "title rows are not entries");
-        assert!(row.has_css_class(theme::PARTS_GROUP_HEAD));
-        assert!(row.has_css_class(theme::PARTS_GROUP_FIRST));
-        assert!(trailing.is_visible());
-        assert_eq!(trailing.label(), "1/4");
-        assert!(subscribe.is_visible());
-        assert!(subscribe.is_sensitive(), "the button stays usable");
-        assert_eq!(subscribe.label().as_deref(), Some("已订阅"));
-        assert!(!locate.is_visible());
-
-        // Busy: greyed out until the answer.
-        let mut busy = known;
-        assert!(busy.begin().is_some());
-        bind_row(
-            &row,
-            &header(5, 100),
-            first_pos,
-            Some("1/4"),
-            0,
-            None,
-            42,
-            busy,
-            false,
-        );
-        assert!(subscribe.is_visible() && !subscribe.is_sensitive());
-        let mut off = season(5, Some(false));
-        bind_row(
-            &row,
-            &header(5, 100),
-            first_pos,
-            Some("1/4"),
-            0,
-            None,
-            42,
-            off,
-            false,
-        );
-        assert_eq!(subscribe.label().as_deref(), Some("订阅"));
-        assert!(subscribe.is_sensitive());
-
-        // Own season, logged out, unknown state: hidden.
-        bind_row(
-            &row,
-            &header(5, 42),
-            first_pos,
-            None,
-            0,
-            None,
-            42,
-            known,
-            false,
-        );
-        assert!(!subscribe.is_visible());
-        bind_row(
-            &row,
-            &header(5, 100),
-            first_pos,
-            None,
-            0,
-            None,
-            0,
-            known,
-            false,
-        );
-        assert!(!subscribe.is_visible());
-        off.logged_out();
-        bind_row(
-            &row,
-            &header(5, 100),
-            first_pos,
-            None,
-            0,
-            None,
-            42,
-            off,
-            false,
-        );
-        assert!(!subscribe.is_visible());
-
-        // The queue header (recycled row): locate only.
-        bind_row(
-            &row,
-            &PartsRow::QueueHeader,
-            first_pos,
-            None,
-            0,
-            Some(("播放列表 1 / 3".into(), 0)),
-            42,
-            known,
-            false,
-        );
-        assert!(locate.is_visible());
-        assert!(!subscribe.is_visible());
-        assert!(!trailing.is_visible());
-        assert_eq!(label.label(), "播放列表 1 / 3");
-
-        // An episode (recycled row): current accent highlight + trailing duration.
-        bind_row(
-            &row,
-            &PartsRow::Episode {
-                bvid: "BV1xx411c7mD".into(),
-                cid: 9,
-                title: "第一集".into(),
-                duration: 60,
-            },
-            RowPosition {
+            // Season title row of someone else's season, subscribed.
+            let known = season(5, Some(true));
+            let trailing = named_child(&row, TRAILING_NAME)
+                .and_downcast::<gtk4::Label>()
+                .expect("trailing label");
+            let first_pos = RowPosition {
                 first: true,
-                last: true,
-            },
-            None,
-            9,
-            None,
-            42,
-            known,
-            false,
-        );
-        assert!(!locate.is_visible() && !subscribe.is_visible());
-        assert!(label.is_sensitive());
-        assert_eq!(label.label(), "第一集");
-        assert!(trailing.is_visible());
-        assert_eq!(trailing.label(), "1:00");
-        assert!(row.has_css_class(theme::PARTS_ROW));
-        assert!(row.has_css_class(theme::PARTS_ROW_FIRST));
-        assert!(row.has_css_class(theme::PARTS_ROW_LAST));
-        assert!(row.has_css_class(theme::PARTS_CURRENT));
+                last: false,
+            };
+            bind_row(
+                &row,
+                &header(5, 100),
+                first_pos,
+                Some("1/4"),
+                Some(1),
+                0,
+                None,
+                42,
+                known,
+                false,
+            );
+            assert_eq!(label.label(), "合集");
+            assert!(!label.is_sensitive(), "title rows are not entries");
+            assert!(row.has_css_class(theme::PARTS_GROUP_HEAD));
+            assert!(row.has_css_class(theme::PARTS_GROUP_FIRST));
+            assert!(trailing.is_visible());
+            assert_eq!(trailing.label(), "1/4");
+            assert!(subscribe.is_visible());
+            assert!(subscribe.is_sensitive(), "the button stays usable");
+            assert_eq!(subscribe.label().as_deref(), Some("已订阅"));
+            assert!(locate.is_visible());
+
+            // Busy: greyed out until the answer.
+            let mut busy = known;
+            assert!(busy.begin().is_some());
+            bind_row(
+                &row,
+                &header(5, 100),
+                first_pos,
+                Some("1/4"),
+                None,
+                0,
+                None,
+                42,
+                busy,
+                false,
+            );
+            assert!(subscribe.is_visible() && !subscribe.is_sensitive());
+            let mut off = season(5, Some(false));
+            bind_row(
+                &row,
+                &header(5, 100),
+                first_pos,
+                Some("1/4"),
+                None,
+                0,
+                None,
+                42,
+                off,
+                false,
+            );
+            assert_eq!(subscribe.label().as_deref(), Some("订阅"));
+            assert!(subscribe.is_sensitive());
+
+            // Own season, logged out, unknown state: hidden.
+            bind_row(
+                &row,
+                &header(5, 42),
+                first_pos,
+                None,
+                None,
+                0,
+                None,
+                42,
+                known,
+                false,
+            );
+            assert!(!subscribe.is_visible());
+            bind_row(
+                &row,
+                &header(5, 100),
+                first_pos,
+                None,
+                None,
+                0,
+                None,
+                0,
+                known,
+                false,
+            );
+            assert!(!subscribe.is_visible());
+            off.logged_out();
+            bind_row(
+                &row,
+                &header(5, 100),
+                first_pos,
+                None,
+                None,
+                0,
+                None,
+                42,
+                off,
+                false,
+            );
+            assert!(!subscribe.is_visible());
+
+            // The queue header (recycled row): locate only.
+            bind_row(
+                &row,
+                &PartsRow::QueueHeader,
+                first_pos,
+                None,
+                None,
+                0,
+                Some(("播放列表 1 / 3".into(), 0)),
+                42,
+                known,
+                false,
+            );
+            assert!(locate.is_visible());
+            assert!(!subscribe.is_visible());
+            assert!(!trailing.is_visible());
+            assert_eq!(label.label(), "播放列表 1 / 3");
+
+            // An episode (recycled row): current accent highlight + trailing duration.
+            bind_row(
+                &row,
+                &PartsRow::Episode {
+                    bvid: "BV1xx411c7mD".into(),
+                    cid: 9,
+                    title: "第一集".into(),
+                    duration: 60,
+                },
+                RowPosition {
+                    first: true,
+                    last: true,
+                },
+                None,
+                None,
+                9,
+                None,
+                42,
+                known,
+                false,
+            );
+            assert!(!locate.is_visible() && !subscribe.is_visible());
+            assert!(label.is_sensitive());
+            assert_eq!(label.label(), "第一集");
+            assert!(trailing.is_visible());
+            assert_eq!(trailing.label(), "1:00");
+            assert!(row.has_css_class(theme::PARTS_ROW));
+            assert!(row.has_css_class(theme::PARTS_ROW_FIRST));
+            assert!(row.has_css_class(theme::PARTS_ROW_LAST));
+            assert!(row.has_css_class(theme::PARTS_CURRENT));
+        });
     }
 
     fn pump(until: impl Fn() -> bool) {
@@ -1208,6 +1406,75 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "needs a display; run under Xvfb + GDK_BACKEND=x11 --test-threads=1"]
+    fn parts_locate_scroll_widget_checks() {
+        gtk4::test_synced(|| {
+            gtk4::init().expect("display");
+            let _ = libadwaita::init();
+            let mut info = season_info();
+            let page = info.pages[0].clone();
+            info.pages = (0..100)
+                .map(|i| bili_api::VideoPage {
+                    cid: 9 + i,
+                    page: (i + 1) as u32,
+                    part: format!("分P {i}"),
+                    ..page.clone()
+                })
+                .collect();
+            let ctx = test_ctx(info, None);
+            let panel = PartsPanel::new(Rc::clone(&ctx));
+            let window = gtk4::Window::builder()
+                .default_width(400)
+                .default_height(400)
+                .child(&panel.widget())
+                .build();
+            window.present();
+            pump(|| !bound_rows(&panel.widget()).is_empty());
+            assert!(!panel.floating_locate.is_visible());
+            let (_, _, _, locate) = bound_rows(&panel.widget())
+                .into_iter()
+                .find(|(text, _, _, _)| text == "分P")
+                .expect("parts header");
+            assert!(locate.is_visible());
+            locate.emit_clicked();
+            panel.scroll.vadjustment().set_value(1000.0);
+            pump(|| panel.floating_locate.is_visible());
+            assert!(panel.floating_locate.is_visible());
+            pump(|| panel.floating_locate.is_mapped() && panel.floating_locate.width() > 0);
+            let bounds = panel
+                .floating_locate
+                .compute_bounds(&panel.widget())
+                .expect("button bounds");
+            assert!(bounds.width() >= 36.0 && bounds.height() >= 36.0);
+            panel.floating_locate.emit_clicked();
+            pump(|| panel.scroll.vadjustment().value() < 100.0);
+            assert!(panel.scroll.vadjustment().value() < 100.0);
+            panel.scroll.vadjustment().set_value(0.0);
+            assert!(!panel.floating_locate.is_visible());
+            // Rebinding a deep current part gives the header an exact new target.
+            ctx.current_cid.set(79);
+            panel.on_video_changed(&ctx.content.borrow());
+            panel.scroll.vadjustment().set_value(0.0);
+            pump(|| {
+                bound_rows(&panel.widget())
+                    .iter()
+                    .any(|(t, _, _, _)| t == "分P")
+            });
+            let (_, _, _, locate) = bound_rows(&panel.widget())
+                .into_iter()
+                .find(|(t, _, _, _)| t == "分P")
+                .expect("rebound header");
+            locate.emit_clicked();
+            pump(|| panel.scroll.vadjustment().value() > 500.0);
+            assert!(panel.scroll.vadjustment().value() > 500.0);
+            ctx.current_cid.set(9999);
+            panel.scroll.vadjustment().set_value(1000.0);
+            assert!(!panel.floating_locate.is_visible());
+            window.destroy();
+        });
+    }
+
     // GDK_BACKEND=x11 xvfb-run -a -s '-screen 0 2560x1440x24' cargo test -p bilinux parts_panel_refresh_widget_checks -- --ignored --test-threads=1
     /// The real panel: rows bound while the season state is unknown must
     /// show the button once the relation read lands, and a queue step
@@ -1215,80 +1482,88 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run under Xvfb + GDK_BACKEND=x11 --test-threads=1"]
     fn parts_panel_refresh_widget_checks() {
-        gtk4::init().expect("display");
-        let _ = libadwaita::init();
+        gtk4::test_synced(|| {
+            gtk4::init().expect("display");
+            let _ = libadwaita::init();
 
-        let queue = crate::play_queue::PlayQueue::new(
-            "稍后再看",
-            (1..=3)
-                .map(|i| crate::play_queue::QueueItem {
-                    bvid: format!("BV1xx411c7m{i}"),
-                    title: format!("队列{i}"),
-                    duration: 0,
-                })
-                .collect(),
-        );
-        let ctx = test_ctx(season_info(), queue);
-        let panel = PartsPanel::new(Rc::clone(&ctx));
-        let window = gtk4::Window::builder()
-            .default_width(400)
-            .default_height(800)
-            .child(&panel.widget())
-            .build();
-        window.present();
-        let root = panel.widget();
-        let season_row = |root: &gtk4::Widget| {
-            bound_rows(root)
+            let queue = crate::play_queue::PlayQueue::new(
+                "稍后再看",
+                (1..=3)
+                    .map(|i| crate::play_queue::QueueItem {
+                        bvid: format!("BV1xx411c7m{i}"),
+                        title: format!("队列{i}"),
+                        duration: 0,
+                    })
+                    .collect(),
+            );
+            let ctx = test_ctx(season_info(), queue);
+            let panel = PartsPanel::new(Rc::clone(&ctx));
+            let window = gtk4::Window::builder()
+                .default_width(400)
+                .default_height(800)
+                .child(&panel.widget())
+                .build();
+            window.present();
+            let root = panel.widget();
+            let season_row = |root: &gtk4::Widget| {
+                bound_rows(root)
+                    .into_iter()
+                    .find(|(text, _, _, _)| text == "合集标题")
+            };
+            pump(|| season_row(&root).is_some());
+            let (_, _, subscribe, locate) = season_row(&root).expect("season row bound");
+            assert!(!subscribe.is_visible(), "state unknown at first bind");
+            assert!(
+                locate.is_visible(),
+                "locate is independent of subscription state"
+            );
+            locate.emit_clicked();
+            assert_eq!(ctx.queue.borrow().as_ref().unwrap().pos, 0);
+
+            // The relation read lands (Interactions::reset's path → notify).
+            ctx.interactions.test_season_read(5, true);
+            pump(|| season_row(&root).is_some_and(|(_, _, b, _)| b.is_visible()));
+            let (_, _, subscribe, _) = season_row(&root).expect("season row bound");
+            assert!(
+                subscribe.is_visible(),
+                "button shows once the state is known"
+            );
+            assert_eq!(subscribe.label().as_deref(), Some("已订阅"));
+
+            // Queue step without a switch: header and current highlight follow.
+            let header = |root: &gtk4::Widget| {
+                bound_rows(root)
+                    .into_iter()
+                    .find(|(text, _, _, _)| text.starts_with("播放列表"))
+            };
+            let (text, _, _, locate) = header(&root).expect("header");
+            assert_eq!(text, "播放列表 1 / 3");
+            // Focus on the locate button must survive the header's rebind.
+            assert!(locate.grab_focus());
+            if let Some(q) = ctx.queue.borrow_mut().as_mut() {
+                q.pos = 2;
+            }
+            panel.on_queue_pos_changed();
+            pump(|| header(&root).is_some_and(|(t, _, _, _)| t == "播放列表 3 / 3"));
+            let (text, _, _, locate) = header(&root).expect("header");
+            assert_eq!(text, "播放列表 3 / 3");
+            assert!(locate.is_visible());
+            let focus = gtk4::prelude::GtkWindowExt::focus(&window);
+            assert!(
+                focus.is_some_and(|f| f.is_ancestor(&root) && f.is_visible() && f.is_mapped()),
+                "focus stays on a live widget in the panel"
+            );
+            let rows: Vec<(String, bool)> = bound_rows(&root)
                 .into_iter()
-                .find(|(text, _, _, _)| text == "合集标题")
-        };
-        pump(|| season_row(&root).is_some());
-        let (_, _, subscribe, _) = season_row(&root).expect("season row bound");
-        assert!(!subscribe.is_visible(), "state unknown at first bind");
+                .map(|(t, cur, _, _)| (t, cur))
+                .collect();
+            assert!(rows.iter().any(|(t, cur)| t == "队列3" && *cur), "{rows:?}");
+            assert!(
+                rows.iter().any(|(t, cur)| t == "队列1" && !*cur),
+                "{rows:?}"
+            );
 
-        // The relation read lands (Interactions::reset's path → notify).
-        ctx.interactions.test_season_read(5, true);
-        pump(|| season_row(&root).is_some_and(|(_, _, b, _)| b.is_visible()));
-        let (_, _, subscribe, _) = season_row(&root).expect("season row bound");
-        assert!(
-            subscribe.is_visible(),
-            "button shows once the state is known"
-        );
-        assert_eq!(subscribe.label().as_deref(), Some("已订阅"));
-
-        // Queue step without a switch: header and current highlight follow.
-        let header = |root: &gtk4::Widget| {
-            bound_rows(root)
-                .into_iter()
-                .find(|(text, _, _, _)| text.starts_with("播放列表"))
-        };
-        let (text, _, _, locate) = header(&root).expect("header");
-        assert_eq!(text, "播放列表 1 / 3");
-        // Focus on the locate button must survive the header's rebind.
-        assert!(locate.grab_focus());
-        if let Some(q) = ctx.queue.borrow_mut().as_mut() {
-            q.pos = 2;
-        }
-        panel.on_queue_pos_changed();
-        pump(|| header(&root).is_some_and(|(t, _, _, _)| t == "播放列表 3 / 3"));
-        let (text, _, _, locate) = header(&root).expect("header");
-        assert_eq!(text, "播放列表 3 / 3");
-        assert!(locate.is_visible());
-        let focus = gtk4::prelude::GtkWindowExt::focus(&window);
-        assert!(
-            focus.is_some_and(|f| f.is_ancestor(&root) && f.is_visible() && f.is_mapped()),
-            "focus stays on a live widget in the panel"
-        );
-        let rows: Vec<(String, bool)> = bound_rows(&root)
-            .into_iter()
-            .map(|(t, cur, _, _)| (t, cur))
-            .collect();
-        assert!(rows.iter().any(|(t, cur)| t == "队列3" && *cur), "{rows:?}");
-        assert!(
-            rows.iter().any(|(t, cur)| t == "队列1" && !*cur),
-            "{rows:?}"
-        );
-
-        window.destroy();
+            window.destroy();
+        });
     }
 }

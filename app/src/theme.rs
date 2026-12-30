@@ -154,6 +154,7 @@ pub const DETAIL_INTERACT_BTN: &str = "bilinux-detail-interact-btn";
 pub const DETAIL_INTERACT_CIRCLE: &str = "bilinux-detail-interact-circle";
 pub const DETAIL_CHARGE_RING: &str = "bilinux-interact-ring";
 /// Detail parts / episodes panel (`panels/parts.rs`).
+pub const PARTS_LOCATE: &str = "bilinux-parts-locate";
 pub const PARTS_LIST: &str = "bilinux-parts-list";
 pub const PARTS_GROUP_HEAD: &str = "bilinux-parts-group-head";
 pub const PARTS_GROUP_FIRST: &str = "bilinux-parts-group-first";
@@ -1362,6 +1363,24 @@ button.{DETAIL_EXPAND}:hover {{
 button.{DETAIL_EXPAND}:active {{
   background: transparent;
   opacity: 0.8;
+}}
+button.{PARTS_LOCATE} {{
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: var(--bilinux-radius-pill);
+  background-color: var(--card-bg-color);
+  background-image: none;
+  border: 1px solid var(--bilinux-line);
+  box-shadow: var(--bilinux-shadow-sm);
+}}
+button.{PARTS_LOCATE}:hover {{
+  background-color: var(--card-bg-color);
+  background-image: image(var(--bilinux-fill-hover));
+}}
+button.{PARTS_LOCATE}:active {{
+  background-color: var(--card-bg-color);
+  background-image: image(var(--bilinux-fill-press));
 }}
 listview.{PARTS_LIST} {{
   background: transparent;
