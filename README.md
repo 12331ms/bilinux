@@ -1,8 +1,6 @@
 <p align="center">
-  <img src="./app/packaging/io.github._12331ms.Bilinux.svg" width="96" height="96" alt="">
+  <img src="./docs/images/banner.webp" width="100%" alt="bilinux — 专为 Linux（Wayland）打造的原生高性能第三方 Bilibili 桌面客户端">
 </p>
-
-<h1 align="center">bilinux</h1>
 
 **专为 Linux（Wayland）打造的原生高性能第三方 Bilibili（B站/哔哩哔哩）桌面客户端**
 
@@ -13,8 +11,6 @@
 > 此项目（bilinux）是个人为了兴趣而开发，仅用于学习和测试，请于下载后 24 小时内删除。
 > 所用 API 皆收集自哔哩哔哩官方网站公开端点，不提供任何破解或付费绕过内容，不提供批量爬取与下载功能。
 > 本项目与哔哩哔哩官方无任何隶属、授权或合作关系，感谢使用。
-
-![bilinux 首页推荐界面](./docs/images/home.webp)
 
 ## 核心特性
 

@@ -33,6 +33,21 @@ python3 -B -m unittest scripts/dev/test_ui_audit.py
 - For performance claims, follow `docs/architecture/perf-measurement.md` (sequential, single window, 12–20 s per-second sampling against standalone `mpv`).
 - Avoid launching GUI windows in unattended automation; prefer headless probes and unit tests (`--vo=null --ao=null`).
 
+## Git & Release Workflow (Mandatory)
+
+`main` is protected by a GitHub Ruleset (`Protect main`): direct pushes, force pushes, and branch deletion on `main` are blocked, and every change must enter `main` through a Pull Request with passing `CI / check`.
+
+1. **Always branch from latest `main`**: create a focused short-lived branch per topic (`feat/<topic>`, `fix/<topic>`, `docs/<topic>`, `chore/<topic>`). Never commit directly to `main`, never pile unrelated features onto one long-lived branch, and delete merged branches promptly.
+2. **Pull Request + green CI required**: push the topic branch to `origin`, open a PR targeting `main` (`gh pr create`), wait for `CI / check` (and PR `.deb` build when triggered) to pass, review the diff, and merge via PR — never bypass PRs or merge on red CI.
+3. **Standard Release Flow (`vX.Y.Z`)**:
+   - Ensure all intended feature/fix PRs are merged into `main` with green CI.
+   - Cut `chore/release-vX.Y.Z` from `main`: bump all 5 workspace `Cargo.toml` versions, update `Cargo.lock`, update `packaging/arch/PKGBUILD` (`pkgver`, `sha256sums=('SKIP')`), and add the `## [X.Y.Z] - YYYY-MM-DD` section to `CHANGELOG.md`.
+   - **User-facing `CHANGELOG.md` only**: write every release entry strictly for end users (what new features, visible improvements, or bug fixes they actually experience). Never include developer/maintainer internals such as UI design-spec/standard updates, CSS token/class names, `ui_audit.py` / CI script changes, refactors, or test fixes.
+   - Run all verification commands locally, open a Release PR to `main`, wait for CI + `.deb` checks to pass, and merge the Release PR.
+   - Pull updated `main`, create an annotated tag `git tag -a vX.Y.Z -m "bilinux vX.Y.Z"` on the merged commit, and push only the tag (`git push origin vX.Y.Z`) to trigger `.github/workflows/release.yml`.
+   - Once the GitHub Release succeeds, open a follow-up PR (`chore/pin-pkgbuild-vX.Y.Z`) to pin the `vX.Y.Z.tar.gz` SHA-256 in `packaging/arch/PKGBUILD`.
+4. **Local pre-push guard**: `scripts/dev/git-hooks/pre-push` blocks accidental `git push origin main` (while permitting feature branches and `v*` tags). Enable locally via `git config core.hooksPath scripts/dev/git-hooks`.
+
 ## Conventions & Documentation
 
 - Write code, identifiers, comments, and commit messages in **English**. Write docs and UI copy in **Chinese** (matching existing files).

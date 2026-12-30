@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Local guard preventing accidental direct pushes to `main`.
+# Enable with: git config core.hooksPath scripts/dev/git-hooks
+set -euo pipefail
+
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+  if [[ "$remote_ref" == "refs/heads/main" ]]; then
+    cat >&2 <<'EOF'
+ERROR: Direct push to `main` is blocked by scripts/dev/git-hooks/pre-push.
+Please push a topic branch (`feat/...`, `fix/...`, `docs/...`, `chore/...`)
+and open a Pull Request targeting `main` (see AGENTS.md).
+EOF
+    exit 1
+  fi
+done
