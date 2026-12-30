@@ -640,6 +640,7 @@ impl LivePage {
         if *self.title.borrow() != room.title {
             *self.title.borrow_mut() = room.title.clone();
             self.nav_page.set_title(&room.title);
+            self.player_page.live_title(&room.title);
             if let Some(cb) = self.on_title_changed.borrow().clone() {
                 cb(&room.title);
             }

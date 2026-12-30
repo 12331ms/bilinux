@@ -668,7 +668,7 @@ impl Controls {
         }
     }
 
-    fn trigger_episode_step(self: &Rc<Self>, next: bool) {
+    pub(crate) fn trigger_episode_step(self: &Rc<Self>, next: bool) {
         let hook = self.on_episode_step.borrow().clone();
         if let Some(f) = hook {
             f(next);
@@ -1287,6 +1287,25 @@ impl Controls {
             menu.menu.set_selected(Some(speed.index()));
         }
         self.apply_speed(speed);
+    }
+
+    /// MPRIS accepts continuous rates. Leave the picker unselected between
+    /// presets, and re-anchor danmaku just as for a menu selection.
+    pub(crate) fn apply_media_rate(&self, rate: f64) {
+        if self.live {
+            return;
+        }
+        if let Some(speed) = Speed::from_value(rate) {
+            self.apply_tab_speed(speed);
+        } else if self.player.set("speed", rate).is_ok() {
+            self.speed.set(None);
+            if let Some(menu) = self.speed_menu.borrow().as_ref() {
+                menu.menu.set_selected(None);
+            }
+            if let Some(dm) = self.danmaku.borrow().as_ref() {
+                dm.on_speed_changed();
+            }
+        }
     }
 
     /// Sets mpv `speed` (a global option: kept across `loadfile`) and

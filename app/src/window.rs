@@ -20,6 +20,7 @@ use crate::Args;
 use crate::cover_cache::CoverCache;
 use crate::layout_config::LayoutStore;
 use crate::live::LiveSession;
+use crate::mpris::{MprisService, Track};
 use crate::pages::live::{LiveOpen, LivePage};
 use crate::pages::player::{PageOptions, PageSource, PlayerPage};
 use crate::stats::Stats;
@@ -31,10 +32,24 @@ pub fn build(
     player: &Arc<Player>,
     args: &Args,
     stats: &Arc<Stats>,
-    vod: Option<VodBind>,
+    vod: Option<(VodBind, Track)>,
     exit_on_close: bool,
 ) -> adw::ApplicationWindow {
+    let (vod, track) = vod.unzip();
     let title = playback_title(args, vod.as_ref());
+    let track = track.unwrap_or_else(|| {
+        Track::file(
+            if args
+                .uri
+                .as_deref()
+                .is_some_and(|s| s.contains("://") || s.starts_with("//"))
+            {
+                "bilinux"
+            } else {
+                &title
+            },
+        )
+    });
     let page = PlayerPage::new(
         Arc::clone(player),
         args,
@@ -57,7 +72,7 @@ pub fn build(
         let page = Rc::clone(&page);
         move || page.teardown()
     };
-    finish(&window, page, stats, exit_on_close, teardown);
+    finish(&window, page, track, stats, exit_on_close, teardown);
     window
 }
 
@@ -74,6 +89,7 @@ pub fn build_live(
     exit_on_close: bool,
 ) -> adw::ApplicationWindow {
     let window = new_window(app);
+    let track = Track::live(&session);
     let (store, source) = LayoutStore::load();
     let cache = CoverCache::new(session.client());
     let toasts = adw::ToastOverlay::new();
@@ -103,7 +119,9 @@ pub fn build_live(
     window.set_content(Some(&toasts));
     let page = Rc::clone(live.player_page());
     // Live page parts first, then its player page (`LivePage::teardown`).
-    finish(&window, page, stats, exit_on_close, move || live.teardown());
+    finish(&window, page, track, stats, exit_on_close, move || {
+        live.teardown()
+    });
     window
 }
 
@@ -121,10 +139,22 @@ fn new_window(app: &adw::Application) -> adw::ApplicationWindow {
 fn finish(
     window: &adw::ApplicationWindow,
     page: Rc<PlayerPage>,
+    track: Track,
     stats: &Arc<Stats>,
     exit_on_close: bool,
     teardown: impl Fn() + 'static,
 ) {
+    let weak = window.downgrade();
+    let service = RefCell::new(Some(MprisService::attach(
+        window,
+        &page,
+        track,
+        move || {
+            if let Some(window) = weak.upgrade() {
+                window.close();
+            }
+        },
+    )));
     let capture_keys = gtk4::EventControllerKey::new();
     capture_keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
     {
@@ -179,6 +209,7 @@ fn finish(
 
     let sources = RefCell::new(sources);
     window.connect_destroy(move |_| {
+        service.take();
         teardown();
         for id in sources.borrow_mut().drain(..) {
             id.remove();

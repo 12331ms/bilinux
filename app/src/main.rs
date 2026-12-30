@@ -64,6 +64,7 @@ mod live_driver;
 mod live_mpv;
 mod live_sc;
 mod masonry;
+mod mpris;
 mod msg_alert;
 mod msg_model;
 mod next_frame;
@@ -594,7 +595,7 @@ fn run() -> Result<glib::ExitCode> {
             crate::runtime::handle().block_on(selftest::run(force_cookie_refresh))
         }
         Command::Home { hwdec, video_path } => run_home(hwdec, video_path),
-        Command::Play(args) => run_play(args, None),
+        Command::Play(args) => run_play(args),
         Command::Vod { args, req } => run_vod(args, req),
         Command::Live { args, input } => run_vod(
             args,
@@ -705,13 +706,14 @@ fn run_vod(args: Args, req: VodRequest) -> Result<glib::ExitCode> {
         }
     };
     let args = vod_window_args(args, prepared.content.is_pgc());
+    let track = mpris::Track::vod(&prepared);
     let bind = VodBind {
         quality_line: prepared.quality_line,
         session: std::rc::Rc::new(std::cell::RefCell::new(prepared.session)),
         dm_first: prepared.dm_first,
         reporter: None,
     };
-    play_window(args, Some(bind))
+    play_window(args, Some((bind, track)))
 }
 
 /// P6 PGC always holds EOF, including an explicit CLI --loop request.
@@ -722,11 +724,11 @@ fn vod_window_args(args: Args, pgc: bool) -> Args {
     }
 }
 
-fn run_play(args: Args, vod: Option<VodBind>) -> Result<glib::ExitCode> {
+fn run_play(args: Args) -> Result<glib::ExitCode> {
     // Before Player::new: it decides on mpv log forwarding from the
     // subscriber's enabled levels.
     init_tracing();
-    play_window(args, vod)
+    play_window(args, None)
 }
 
 /// Establishes the process locale once while single-threaded at startup,
@@ -765,7 +767,7 @@ fn new_player(args: &Args) -> Result<Arc<Player>> {
     .context("create mpv player")
 }
 
-fn play_window(args: Args, vod: Option<VodBind>) -> Result<glib::ExitCode> {
+fn play_window(args: Args, vod: Option<(VodBind, mpris::Track)>) -> Result<glib::ExitCode> {
     let player = new_player(&args)?;
     tracing::info!(
         hwdec = %args.hwdec,

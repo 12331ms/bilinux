@@ -313,7 +313,13 @@ impl Player {
     /// source entry ID, or `None` when association was lost, even if consumed late.
     pub fn subscribe_events(&self, f: impl Fn(PlayerEvent) + Send + 'static) -> Result<()> {
         // SAFETY: `mpv.ctx` is a valid, initialized handle.
-        unsafe { stream::spawn_event_thread(self.mpv.ctx, f) }
+        unsafe { stream::spawn_event_thread(self.mpv.ctx, false, f) }
+    }
+
+    /// Like `subscribe_events`, including changes to desktop playback properties.
+    pub fn subscribe_playback(&self, f: impl Fn(PlayerEvent) + Send + 'static) -> Result<()> {
+        // SAFETY: `mpv.ctx` is a valid, initialized handle.
+        unsafe { stream::spawn_event_thread(self.mpv.ctx, true, f) }
     }
 
     pub(crate) fn set_hwdec(&self, value: &str) -> Result<()> {

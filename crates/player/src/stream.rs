@@ -241,12 +241,16 @@ pub enum PlayerEvent {
     /// (`keep-open` holds the last frame), `false` when it leaves the end
     /// again (seek back, new file). Only sent on changes.
     EofReached(bool),
+    /// A low-frequency transport property changed. Read the current values
+    /// together on the main thread. Position is deliberately never observed.
+    PlaybackChanged,
 }
 
 /// `reply_userdata` of the `paused-for-cache` observation on the event client.
 const PAUSED_FOR_CACHE_ID: u64 = 1;
 /// `reply_userdata` of the `eof-reached` observation on the event client.
 const EOF_REACHED_ID: u64 = 2;
+const PLAYBACK_ID: u64 = 3;
 
 /// Tracks an observed flag property and reports only actual changes.
 /// `None` (property unavailable, e.g. between files) counts as `false`, so
@@ -361,6 +365,7 @@ unsafe impl Send for EventHandle {}
 /// `main` must be a valid, initialized mpv handle.
 pub(crate) unsafe fn spawn_event_thread(
     main: NonNull<sys::mpv_handle>,
+    playback: bool,
     on_event: impl Fn(PlayerEvent) + Send + 'static,
 ) -> Result<()> {
     // SAFETY: `main` is valid per the caller contract.
@@ -370,17 +375,36 @@ pub(crate) unsafe fn spawn_event_thread(
     };
     // Observations belong to this client and end with its `mpv_destroy`, so
     // no unobserve is needed. A failure only loses that property's events.
+    let transport = [
+        c"pause",
+        c"volume",
+        c"mute",
+        c"speed",
+        c"duration",
+        c"idle-active",
+    ];
     for (id, name) in [
         (PAUSED_FOR_CACHE_ID, c"paused-for-cache"),
         (EOF_REACHED_ID, c"eof-reached"),
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        transport
+            .into_iter()
+            .filter(|_| playback)
+            .map(|name| (PLAYBACK_ID, name)),
+    ) {
         // SAFETY: `handle` is valid; the name is a static NUL-terminated string.
         let rc = unsafe {
             sys::mpv_observe_property(
                 handle.as_ptr(),
                 id,
                 name.as_ptr(),
-                sys::mpv_format_MPV_FORMAT_FLAG,
+                if id == PLAYBACK_ID {
+                    sys::mpv_format_MPV_FORMAT_NONE
+                } else {
+                    sys::mpv_format_MPV_FORMAT_FLAG
+                },
             )
         };
         if rc < 0 {
@@ -485,6 +509,7 @@ impl EventDecoder {
                 // SAFETY: PROPERTY_CHANGE data is `mpv_event_property` until the next wait.
                 let prop = unsafe { &*(event.data as *const sys::mpv_event_property) };
                 match event.reply_userdata {
+                    PLAYBACK_ID => Some(PlayerEvent::PlaybackChanged),
                     PAUSED_FOR_CACHE_ID => self
                         .cache
                         .update(flag_value(prop))

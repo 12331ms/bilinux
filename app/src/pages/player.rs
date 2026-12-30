@@ -17,6 +17,7 @@ use crate::danmaku_layer::{DanmakuLayer, DanmakuSource, DmRender, EnvRender, Pat
 use crate::danmaku_menu::DanmakuMenu;
 use crate::live::{LiveSession, LiveState};
 use crate::live_driver::LiveDriver;
+use crate::mpris::{Command, MprisService, Track};
 use crate::playback_mode::{self, EofGate, NearEofStallGuard, QualityPref, VideoAspectMode};
 use crate::presentation::{Cover, Presenter};
 use crate::quality_menu::QualityMenu;
@@ -500,6 +501,8 @@ type Toast = Rc<dyn Fn(&str)>;
 /// Watch-progress state shared by the page and its VOD event loop / timer.
 #[derive(Clone, Default)]
 struct ProgressHooks {
+    mpris: Rc<RefCell<std::rc::Weak<MprisService>>>,
+    navigation: Rc<Cell<(bool, bool)>>,
     reporter: Rc<RefCell<Option<Reporter>>>,
     /// Local loadfile is asynchronous. Seek only after the replacement file loads.
     local_resume: Rc<Cell<Option<f64>>>,
@@ -1413,6 +1416,55 @@ impl PlayerPage {
         self.controls.on_capture_key(key, mods)
     }
 
+    pub(crate) fn bind_mpris(&self, service: &Rc<MprisService>) {
+        self.progress.mpris.replace(Rc::downgrade(service));
+        let (prev, next) = self.progress.navigation.get();
+        service.navigation(prev, next);
+        service.refresh(&self.player);
+    }
+
+    pub(crate) fn live_title(&self, title: &str) {
+        if let Some(service) = self.progress.mpris.borrow().upgrade() {
+            service.live_title(title);
+        }
+    }
+
+    pub(crate) fn media_position(&self) -> f64 {
+        self.player.get("time-pos").unwrap_or(0.0)
+    }
+
+    pub(crate) fn media_command(&self, command: Command) {
+        if self.torn_down.get() {
+            return;
+        }
+        match command {
+            Command::Play | Command::PlayPause | Command::Pause | Command::Stop => {
+                let paused = self.player.get::<bool>("pause").unwrap_or(false);
+                let eof =
+                    self.live.is_none() && self.player.get::<bool>("eof-reached").unwrap_or(false);
+                let play =
+                    command == Command::Play || (command == Command::PlayPause && (paused || eof));
+                if play && eof {
+                    self.restart_from_zero();
+                } else if play == paused {
+                    self.toggle_pause();
+                }
+                if command == Command::Stop && self.live.is_none() {
+                    self.seek_to(0.0);
+                }
+            }
+            Command::Step(next) => self.controls.trigger_episode_step(next),
+            Command::SeekTo(pos) => self.seek_to(pos as f64 / 1_000_000.0),
+            Command::Rate(rate) => self.controls.apply_media_rate(rate),
+            Command::Volume(volume) => {
+                if self.player.set_volume(volume * 100.0).is_ok() && volume > 0.0 {
+                    let _ = self.player.set_mute(false);
+                }
+            }
+            Command::Quit | Command::Raise | Command::Fullscreen(_) => {}
+        }
+    }
+
     pub fn toggle_pause(&self) {
         self.controls.toggle_pause();
     }
@@ -1480,6 +1532,12 @@ impl PlayerPage {
     pub fn set_episode_nav(&self, nav: &crate::controls::EpisodeNavView) {
         if !self.torn_down.get() {
             self.controls.set_episode_nav(nav);
+            self.progress
+                .navigation
+                .set((nav.prev_enabled, nav.next_enabled));
+            if let Some(service) = self.progress.mpris.borrow().upgrade() {
+                service.navigation(nav.prev_enabled, nav.next_enabled);
+            }
         }
     }
 
@@ -1666,6 +1724,9 @@ impl PlayerPage {
             return false;
         };
         self.finish_report();
+        if let Some(service) = self.progress.mpris.borrow().upgrade() {
+            service.restream(Track::vod(&prepared));
+        }
         self.aspect.clear_natural_dar();
         let next_aspect = if self.reset_aspect_from_settings.get() {
             playback_mode::settings().aspect
@@ -2549,7 +2610,7 @@ fn bind_playback(
 
     let (tx, rx) = async_channel::unbounded::<PlayerEvent>();
     let rx_loop = rx.clone();
-    if let Err(e) = player.subscribe_events(move |ev| {
+    if let Err(e) = player.subscribe_playback(move |ev| {
         // The receiver is closed when the page is torn down.
         let _ = tx.send_blocking(ev);
     }) {
@@ -2570,7 +2631,11 @@ fn bind_playback(
         let stalled = Rc::clone(&stalled);
         glib::spawn_future_local(async move {
             while let Some(ev) = next_playback_event(&rx_loop, &alive).await {
+                if let Some(service) = progress.mpris.borrow().upgrade() {
+                    service.event(&player, ev);
+                }
                 match ev {
+                    PlayerEvent::PlaybackChanged => {}
                     PlayerEvent::EndFile {
                         reason: EndReason::Error | EndReason::Other,
                         playlist_entry_id,

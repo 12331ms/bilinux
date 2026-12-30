@@ -30,6 +30,7 @@ use crate::app_coordinator::{AppCoordinator, is_quit_shortcut_for_window};
 use crate::app_window::reset_stale_focus_chain;
 use crate::link_open::{LinkHooks, LinkRouter};
 use crate::live::LiveSession;
+use crate::mpris::{MprisService, Track};
 use crate::pages::detail::{DetailOpen, DetailPage};
 use crate::pages::live::{LiveOpen, LivePage};
 use crate::pages::player::PlayerPage;
@@ -59,6 +60,7 @@ pub struct PlayerWindow {
     /// `loaded_tab_id`, strictly separated from `TabStore::active_id()` so
     /// rapid A → B → C clicks never misattribute A's snapshot to B.
     active: RefCell<Option<ActiveSlot>>,
+    mpris: RefCell<Option<Rc<MprisService>>>,
     switch_seq: Cell<u64>,
     switch_worker: RefCell<Option<tokio::task::AbortHandle>>,
     link_router: OnceCell<Rc<LinkRouter>>,
@@ -253,6 +255,7 @@ impl PlayerWindow {
             content_host,
             tabs: RefCell::new(TabStore::new()),
             active: RefCell::new(None),
+            mpris: RefCell::new(None),
             switch_seq: Cell::new(0),
             switch_worker: RefCell::new(None),
             link_router: OnceCell::new(),
@@ -887,6 +890,7 @@ impl PlayerWindow {
         if self.tabs.borrow().get(loaded_id).is_some() {
             return;
         }
+        self.mpris.take();
         let is_loaded_live = matches!(
             self.active.borrow().as_ref(),
             Some(ActiveSlot {
@@ -1131,6 +1135,7 @@ impl PlayerWindow {
             thread,
             present_window,
         } = mount;
+        let track = self.mpris.borrow().is_none().then(|| Track::vod(&prepared));
         let existing_detail = self.active.borrow().as_ref().and_then(|s| match &s.host {
             SlotHost::Detail(detail) => Some(Rc::clone(detail)),
             SlotHost::Live(_) => None,
@@ -1140,6 +1145,9 @@ impl PlayerWindow {
             let ok = detail.switch_to_prepared(prepared, decision, queue, speed, thread);
             if !ok {
                 anyhow::bail!("无法加载所选视频流");
+            }
+            if let Some(track) = track {
+                self.attach_mpris(detail.player_page(), track);
             }
             // A reused VOD page must reset just like a freshly mounted host.
             if self.loaded_tab_id() != Some(tab_id) {
@@ -1245,6 +1253,7 @@ impl PlayerWindow {
         let open_tab_bg: Rc<dyn Fn(crate::player_tabs::TabSpec)> =
             Rc::new(move |spec| player_tab_hooks.open_background(spec));
 
+        let track = track.unwrap_or_else(|| Track::vod(&prepared));
         let detail = DetailPage::new(DetailOpen {
             player: Arc::clone(&player),
             prepared,
@@ -1277,6 +1286,7 @@ impl PlayerWindow {
         });
         let nav_page = detail.nav_page().clone();
         let page = Rc::clone(detail.player_page());
+        self.attach_mpris(&page, track);
         let title_binding = nav_page
             .bind_property("title", &window, "title")
             .sync_create()
@@ -1340,6 +1350,7 @@ impl PlayerWindow {
                 }
             })
         };
+        let track = Track::live(&session);
         let live = LivePage::new(LiveOpen {
             player: Arc::clone(&player),
             session,
@@ -1362,6 +1373,7 @@ impl PlayerWindow {
         });
         let nav_page = live.nav_page().clone();
         let page = Rc::clone(live.player_page());
+        self.attach_mpris(&page, track);
         let title_binding = nav_page
             .bind_property("title", &window, "title")
             .sync_create()
@@ -1483,7 +1495,25 @@ impl PlayerWindow {
         }
     }
 
+    fn attach_mpris(&self, page: &Rc<PlayerPage>, track: Track) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let coordinator = Rc::downgrade(&self.coordinator);
+        self.mpris.replace(Some(MprisService::attach(
+            &window,
+            page,
+            track,
+            move || {
+                if let Some(coordinator) = coordinator.upgrade() {
+                    coordinator.quit_all();
+                }
+            },
+        )));
+    }
+
     fn release_active(&self, unfullscreen: bool) {
+        self.mpris.take();
         let Some(slot) = self.active.borrow_mut().take() else {
             return;
         };
