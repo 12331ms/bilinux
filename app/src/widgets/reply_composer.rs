@@ -578,11 +578,14 @@ impl ReplyComposer {
             .visible(false)
             .css_classes(["caption", "dim-label"])
             .build();
-        let toolbar = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        let tools = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        tools.append(&emote);
+        tools.append(&at_button);
+        tools.append(&pic_button);
+        let toolbar = crate::widgets::wrap_box::WrapBox::new(4, 4);
+        toolbar.set_justify_between(true);
         toolbar.set_margin_top(8);
-        toolbar.append(&emote);
-        toolbar.append(&at_button);
-        toolbar.append(&pic_button);
+        toolbar.append(&tools);
         toolbar.append(&sync_check);
         toolbar.append(&pic_hint);
         let toolbar_revealer = gtk4::Revealer::builder()

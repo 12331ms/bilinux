@@ -366,6 +366,9 @@ popover.bilinux-osd-popover button.bilinux-dm-send-btn:disabled {
 .bilinux-osd-bottom.bilinux-osd-fullscreen {
   padding: 32px 20px 14px 20px;
 }
+.bilinux-osd-bottom.bilinux-osd-portrait {
+  padding-left: 4px; padding-right: 4px;
+}
 .bilinux-osd-top.bilinux-osd-fullscreen {
   padding: 14px 20px 32px 20px;
 }
@@ -1506,6 +1509,8 @@ impl PlayerPage {
     pub fn set_on_cell_resized(&self, f: Rc<dyn Fn(bool)>) {
         if let Some(view) = self.video_view() {
             view.set_on_cell_resized(f);
+        } else if let Some(area) = self.video_area() {
+            area.set_cell_resize_hook(Some(f));
         }
     }
 
@@ -1555,6 +1560,8 @@ impl PlayerPage {
     pub fn clear_on_cell_resized(&self) {
         if let Some(view) = self.video_view() {
             view.clear_on_cell_resized();
+        } else if let Some(area) = self.video_area() {
+            area.set_cell_resize_hook(None);
         }
     }
 

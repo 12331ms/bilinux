@@ -9,6 +9,8 @@
 
 ## 必须
 
+- 播放器（`pages/player.rs`）的 `.bilinux-osd-bottom.bilinux-osd-portrait` 只在视频格小于 380px 时生效，左右内边距为 4px，沿用原渐变与无动画规则。
+
 - 封面与无框卡（`home.rs`）：`.bilinux-media-card`（透明无盒）、`.bilinux-rank[-top]`、`.bilinux-feed-dimmed`（首页、不感兴趣）。
 - 动态与详情（`dynamics_css()`）：`DYN_MASONRY*`、`DYN_UP_TITLE`、`UP_STRIP`/`UP_STRIP_SCROLL`/`UP_SLOT*`/`UP_ALL_AVATAR`/`UP_AVATAR_RING`/`UP_DOT`、`DYN_LIVE_*`（复用 `LIVE_RING`）、`button.bilinux-dyn-new-banner`、`DYN_CARD_BODY`/`DYN_AUTHOR_NAME`/`DYN_AUTHOR_TIME`/`DYN_CARD_NARROW`/`DYN_TOPIC`/`DYN_TITLE`/`DYN_BODY`/`DYN_MORE`/`DYN_ACCENT`/`DYN_PINNED`/`DYN_NESTED`/`.bilinux-dyn-video-cover`、`DYN_FORWARD*`、`DYN_COMPACT*`、`DYN_ACTION_BAR`/`DYN_ACTION*`（已赞复用 `INTERACT_DONE`）、`DYN_DETAIL*`/`DYN_PICS_GRID`/`DYN_PIC*`/`DYN_PANED`。
 - `UP_STRIP_SCROLL`（`bilinux-up-strip-scroll`）：横滚使用常驻、非覆盖式滚动条，固定留出轨道以免遮住昵称；左右原生 undershoot 32px 渐隐到 `--window-bg-color`，透明底、无 border / box-shadow；`UP_ALL_AVATAR`（`bilinux-up-all-avatar`）清「全部」格默认渐变改 `--bilinux-fill-select` 纯色底 + `--window-fg-color` 图标；见 UP 头像栏。

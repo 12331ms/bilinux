@@ -112,6 +112,7 @@ impl IntroPanel {
             .css_classes([theme::DETAIL_OWNER_NAME])
             .build();
         let owner_followers = gtk4::Label::builder()
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
             .xalign(0.0)
             .visible(false)
             .css_classes(["dim-label", theme::LIVE_META])
@@ -163,13 +164,10 @@ impl IntroPanel {
         let (views_box, stat_views) = stat_item(StatGlyph::Play);
         let (danmaku_box, stat_danmaku) = stat_item(StatGlyph::Danmaku);
         let (stat_date_box, stat_date) = stat_item(StatGlyph::Clock);
-        let stats_row = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(12)
-            .margin_top(0)
-            .valign(gtk4::Align::Center)
-            .css_classes([theme::DETAIL_STATS, "dim-label"])
-            .build();
+        let stats_row = WrapBox::new(4, 12);
+        stats_row.set_valign(gtk4::Align::Center);
+        stats_row.add_css_class(theme::DETAIL_STATS);
+        stats_row.add_css_class("dim-label");
         stats_row.append(&views_box);
         stats_row.append(&danmaku_box);
         stats_row.append(&stat_date_box);

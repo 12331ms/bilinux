@@ -229,37 +229,70 @@ struct Loaded {
     pictures_hidden: bool,
 }
 
-struct CommentsModel {
+fn sort_index(sort: ReplySort) -> usize {
+    match sort {
+        ReplySort::Hot => 0,
+        ReplySort::Time => 1,
+    }
+}
+
+struct SortLane {
     phase: Phase,
-    generation: u32,
-    sort: ReplySort,
     offset: Option<String>,
     end: bool,
     empty_streak: u32,
     scroll: ScrollTrigger,
+    loaded: bool,
+    scroll_pos: f64,
+}
+
+impl Default for SortLane {
+    fn default() -> Self {
+        Self {
+            phase: Phase::Idle,
+            offset: None,
+            end: false,
+            empty_streak: 0,
+            scroll: ScrollTrigger::new(),
+            loaded: false,
+            scroll_pos: 0.0,
+        }
+    }
+}
+
+struct CommentsModel {
+    generation: u32,
+    sort: ReplySort,
+    lanes: [SortLane; 2],
 }
 
 impl CommentsModel {
     fn new() -> Self {
         Self {
-            phase: Phase::Idle,
             generation: 0,
             sort: ReplySort::Hot,
-            offset: None,
-            end: false,
-            empty_streak: 0,
-            scroll: ScrollTrigger::new(),
+            lanes: Default::default(),
         }
     }
 
+    fn active(&self) -> &SortLane {
+        &self.lanes[sort_index(self.sort)]
+    }
+
+    fn active_mut(&mut self) -> &mut SortLane {
+        &mut self.lanes[sort_index(self.sort)]
+    }
+
     fn begin_load(&mut self) -> Option<Ticket> {
-        if self.phase == Phase::Loading || self.phase == Phase::Closed || self.end {
+        let lane = self.active_mut();
+        if matches!(lane.phase, Phase::Loading | Phase::Closed) || lane.end {
             return None;
         }
-        self.phase = Phase::Loading;
+        lane.phase = Phase::Loading;
+        let first = lane.offset.is_none();
         Some(Ticket {
             generation: self.generation,
-            first: self.offset.is_none(),
+            first,
         })
     }
 
@@ -267,19 +300,21 @@ impl CommentsModel {
         if ticket.generation != self.generation {
             return None;
         }
-        self.phase = Phase::Idle;
-        self.offset = page.next_offset.clone();
+        let lane = self.active_mut();
+        lane.loaded = true;
+        lane.phase = Phase::Idle;
+        lane.offset = page.next_offset.clone();
         if page.is_end || page.next_offset.is_none() {
-            self.end = true;
+            lane.end = true;
         }
         let n = page.top.len() + page.items.len();
         if n == 0 {
-            self.empty_streak += 1;
-            if self.empty_streak >= MAX_EMPTY_BATCHES {
-                self.end = true;
+            lane.empty_streak += 1;
+            if lane.empty_streak >= MAX_EMPTY_BATCHES {
+                lane.end = true;
             }
         } else {
-            self.empty_streak = 0;
+            lane.empty_streak = 0;
         }
         Some(Loaded {
             top: page.top,
@@ -291,11 +326,13 @@ impl CommentsModel {
         })
     }
 
-    fn failed(&mut self, ticket: Ticket) -> bool {
+    fn failed(&mut self, ticket: Ticket, empty: bool) -> bool {
         if ticket.generation != self.generation {
             return false;
         }
-        self.phase = Phase::Failed;
+        let lane = self.active_mut();
+        lane.phase = Phase::Failed;
+        lane.loaded = !empty;
         true
     }
 
@@ -303,47 +340,50 @@ impl CommentsModel {
         if ticket.generation != self.generation {
             return false;
         }
-        self.phase = Phase::Closed;
-        self.end = true;
+        let lane = self.active_mut();
+        lane.phase = Phase::Closed;
+        lane.loaded = true;
+        lane.end = true;
         true
     }
 
-    /// The host has no comment subject: nothing loads until the next
-    /// `restart`, and whatever is in flight is discarded.
     fn no_target(&mut self) {
         self.restart();
-        self.phase = Phase::Closed;
-        self.end = true;
+        for lane in &mut self.lanes {
+            lane.phase = Phase::Closed;
+            lane.end = true;
+        }
     }
 
     fn restart(&mut self) {
-        self.phase = Phase::Idle;
         self.generation = self.generation.wrapping_add(1);
-        self.offset = None;
-        self.end = false;
-        self.empty_streak = 0;
-        self.scroll = ScrollTrigger::new();
+        self.lanes = Default::default();
     }
 
-    fn set_sort(&mut self, sort: ReplySort) -> bool {
+    fn set_sort(&mut self, sort: ReplySort, scroll_pos: f64) -> bool {
         if self.sort == sort {
             return false;
         }
+        let old = self.active_mut();
+        old.scroll_pos = scroll_pos;
+        if old.phase == Phase::Loading {
+            old.phase = Phase::Idle;
+        }
+        self.generation = self.generation.wrapping_add(1);
         self.sort = sort;
-        self.restart();
+        if !self.active().loaded {
+            *self.active_mut() = SortLane::default();
+        }
         true
     }
 
     fn scroll_should_load(&mut self, upper: f64, value: f64, page: f64) -> bool {
-        self.scroll.on_scroll(upper, value, page)
+        self.active_mut().scroll.on_scroll(upper, value, page)
     }
 
     fn can_autofill(&self) -> bool {
-        !self.end && self.phase != Phase::Loading && self.phase != Phase::Closed
-    }
-
-    fn offset(&self) -> Option<String> {
-        self.offset.clone()
+        let lane = self.active();
+        !lane.end && lane.phase == Phase::Idle
     }
 }
 
@@ -913,7 +953,9 @@ pub struct CommentsPanel {
     has_main_count: Cell<bool>,
     main_stack: gtk4::Stack,
     status: adw::StatusPage,
-    items: gio::ListStore,
+    stores: [gio::ListStore; 2],
+    main_selection: gtk4::NoSelection,
+    restoring_scroll: Cell<Option<f64>>,
     vadj: gtk4::Adjustment,
     model: RefCell<CommentsModel>,
     main_list: gtk4::ListView,
@@ -981,7 +1023,7 @@ impl CommentsPanel {
     }
 
     fn build(host: Rc<dyn CommentsHost>, weak: Weak<Self>) -> Self {
-        let items = gio::ListStore::new::<ReplyObject>();
+        let stores = std::array::from_fn(|_| gio::ListStore::new::<ReplyObject>());
         let hot = gtk4::ToggleButton::builder()
             .label("热度")
             .active(true)
@@ -1048,7 +1090,8 @@ impl CommentsPanel {
         main_header.append(&main_spacer);
         main_header.append(&sort);
 
-        let main_selection = gtk4::NoSelection::new(Some(items.clone()));
+        let main_selection =
+            gtk4::NoSelection::new(Some(stores[sort_index(ReplySort::Hot)].clone()));
         let list = build_list(&main_selection, host.cache(), &weak, false);
         list.set_single_click_activate(true);
         {
@@ -1312,7 +1355,9 @@ impl CommentsPanel {
             has_main_count: Cell::new(false),
             main_stack,
             status,
-            items,
+            stores,
+            main_selection,
+            restoring_scroll: Cell::new(None),
             vadj,
             model: RefCell::new(CommentsModel::new()),
             main_list: list,
@@ -1369,6 +1414,7 @@ impl CommentsPanel {
             let weak = Rc::downgrade(self);
             self.vadj.connect_changed(move |_| {
                 if let Some(this) = weak.upgrade() {
+                    this.restore_sort_scroll(true);
                     this.scroll_main_pending();
                     this.autofill_if_short();
                 }
@@ -1429,7 +1475,9 @@ impl CommentsPanel {
             on_first_map(&self.widget, move || {
                 if let Some(this) = weak.upgrade() {
                     this.mapped.set(true);
-                    this.reload();
+                    if !this.model.borrow().active().end || this.host.target().is_none() {
+                        this.reload();
+                    }
                 }
             });
         }
@@ -1451,14 +1499,27 @@ impl CommentsPanel {
         if self.torn_down.get() {
             return;
         }
-        self.main_job.cancel();
         self.close_thread();
         self.reset_composer();
+        self.reload();
+    }
+
+    fn items(&self) -> &gio::ListStore {
+        &self.stores[sort_index(self.model.borrow().sort)]
+    }
+
+    fn reset_main(&self) {
+        self.main_job.cancel();
+        self.main_pending_scroll.set(None);
+        self.restoring_scroll.set(None);
         self.set_main_count(None);
-        self.model.borrow_mut().restart();
-        if self.mapped.get() {
-            self.reload();
+        self.upper_mid.set(0);
+        self.input_disabled.set(false);
+        self.composer.set_pictures_hidden(false);
+        for store in &self.stores {
+            store.remove_all();
         }
+        self.vadj.set_value(0.0);
     }
 
     fn sync_main_header(&self) {
@@ -1469,29 +1530,77 @@ impl CommentsPanel {
     }
 
     fn set_main_count(&self, total: Option<u64>) {
-        match total {
-            Some(n) => {
-                self.main_count.set_label(&format_comment_count(n));
-                self.main_count.set_visible(true);
-                self.has_main_count.set(true);
-            }
-            None => {
-                self.main_count.set_label("");
-                self.main_count.set_visible(false);
-                self.has_main_count.set(false);
-            }
+        let text = total.map(format_comment_count).unwrap_or_default();
+        if self.main_count.label().as_str() != text {
+            self.main_count.set_label(&text);
         }
-        self.sync_main_header();
+        if self.has_main_count.replace(total.is_some()) != total.is_some() {
+            self.main_count.set_visible(total.is_some());
+            self.sync_main_header();
+        }
     }
 
     fn set_sort(self: &Rc<Self>, sort: ReplySort) {
-        if !self.model.borrow_mut().set_sort(sort) {
+        if self.torn_down.get() {
+            return;
+        }
+        let pos = self
+            .restoring_scroll
+            .get()
+            .unwrap_or_else(|| self.vadj.value());
+        if !self.model.borrow_mut().set_sort(sort, pos) {
             return;
         }
         self.close_thread();
         self.main_job.cancel();
-        if self.mapped.get() {
+        self.main_pending_scroll.set(None);
+        if self.current_viewer() != self.viewer_mid.get() || self.host.target().is_none() {
+            self.main_selection.set_model(Some(self.items()));
             self.reload();
+            return;
+        }
+        let (loaded, closed, pos) = {
+            let model = self.model.borrow();
+            let lane = model.active();
+            (lane.loaded, lane.phase == Phase::Closed, lane.scroll_pos)
+        };
+        self.restoring_scroll.set(Some(pos));
+        self.main_selection.set_model(Some(self.items()));
+        if !loaded {
+            self.vadj.set_value(0.0);
+            self.restoring_scroll.set(None);
+            self.show_status("评论", Some("加载中…"));
+            self.load_page();
+            return;
+        }
+        if closed || self.items().n_items() == 0 {
+            self.restoring_scroll.set(None);
+            self.show_status(
+                if closed {
+                    "评论区已关闭"
+                } else {
+                    "暂无评论"
+                },
+                None,
+            );
+        } else {
+            self.show_main("list");
+            self.restore_sort_scroll(false);
+        }
+        self.schedule_autofill();
+    }
+
+    // A newly attached ListView may not have its new scroll range until layout.
+    fn restore_sort_scroll(&self, after_layout: bool) {
+        if let Some(pos) = self.restoring_scroll.get() {
+            self.vadj.set_value(pos);
+            if (self.vadj.value() - pos).abs() <= 0.5
+                || (after_layout
+                    && self.vadj.page_size() > 0.0
+                    && self.vadj.upper() > self.vadj.page_size())
+            {
+                self.restoring_scroll.set(None);
+            }
         }
     }
 
@@ -1511,27 +1620,29 @@ impl CommentsPanel {
         self.show_main("status");
     }
 
+    fn current_viewer(&self) -> i64 {
+        let client = self.host.client();
+        client
+            .viewer_mid()
+            .filter(|_| client.has_cookie("bili_jct"))
+            .unwrap_or(0)
+    }
+
     fn reload(self: &Rc<Self>) {
         if self.torn_down.get() {
             return;
         }
-        self.main_job.cancel();
-        self.items.remove_all();
-        self.vadj.set_value(0.0);
-        self.main_pending_scroll.set(None);
-        self.set_main_count(None);
-        let client = self.host.client();
-        let viewer = client
-            .viewer_mid()
-            .filter(|_| client.has_cookie("bili_jct"))
-            .unwrap_or(0);
+        let viewer = self.current_viewer();
         if self.viewer_mid.replace(viewer) != viewer {
             self.reset_emotes();
-            // Uploaded with the other account (or none): start over.
             self.composer.clear_pictures();
         }
-        self.input_disabled.set(false);
-        self.composer.set_pictures_hidden(false);
+        if self.host.target().is_none() {
+            self.show_no_target();
+            return;
+        }
+        self.model.borrow_mut().restart();
+        self.reset_main();
         self.refresh_composer();
         self.show_status("评论", Some("加载中…"));
         self.load_page();
@@ -1550,7 +1661,7 @@ impl CommentsPanel {
         };
         let client = self.host.client().clone();
         let sort = self.model.borrow().sort;
-        let offset = self.model.borrow().offset();
+        let offset = self.model.borrow().active().offset.clone();
         let ticket_gen = self.host.generation();
         let job =
             runtime::spawn(async move { client.replies(target, sort, offset.as_deref()).await });
@@ -1593,11 +1704,14 @@ impl CommentsPanel {
         let object = |reply, pinned| {
             let obj = ReplyObject::new(reply, ReplyKind::Main, pinned, upper_mid);
             obj.set_viewer(viewer);
+            obj.set_busy(self.actions.is_busy(obj.rpid()));
             obj.set_write_allowed(self.host.write_allowed());
             obj
         };
-        if ticket.first {
+        if total.is_some() {
             self.set_main_count(total);
+        }
+        if ticket.first {
             self.upper_mid.set(upper_mid);
             self.input_disabled.set(input_disabled);
             self.composer.set_pictures_hidden(pictures_hidden);
@@ -1605,29 +1719,36 @@ impl CommentsPanel {
             let mut seen = std::collections::HashSet::new();
             for reply in top {
                 seen.insert(reply.rpid);
-                self.items.append(&object(reply, true));
+                self.items().append(&object(reply, true));
             }
             for reply in items {
                 if seen.contains(&reply.rpid) {
                     continue;
                 }
-                self.items.append(&object(reply, false));
+                self.items().append(&object(reply, false));
             }
         } else {
             for reply in items {
-                self.items.append(&object(reply, false));
+                self.items().append(&object(reply, false));
             }
         }
-        if self.items.n_items() > 0 {
+        if self.items().n_items() > 0 {
             self.show_main("list");
-        } else if self.model.borrow().end {
+        } else if self.model.borrow().active().end {
             self.show_status("暂无评论", None);
             return;
         }
+        self.schedule_autofill();
+    }
+
+    fn schedule_autofill(self: &Rc<Self>) {
         if self.model.borrow().can_autofill() {
-            let this = Rc::downgrade(self);
+            let generation = self.model.borrow().generation;
+            let weak = Rc::downgrade(self);
             glib::idle_add_local_once(move || {
-                if let Some(this) = this.upgrade() {
+                if let Some(this) = weak.upgrade()
+                    && this.model.borrow().generation == generation
+                {
                     this.autofill_if_short();
                 }
             });
@@ -1636,26 +1757,23 @@ impl CommentsPanel {
 
     fn show_no_target(&self) {
         self.model.borrow_mut().no_target();
-        self.items.remove_all();
-        self.set_main_count(None);
+        self.reset_main();
         self.refresh_composer();
         self.show_status("评论区不可用", None);
     }
 
     fn on_closed(&self, ticket: Ticket) {
-        if !self.model.borrow_mut().closed(ticket) {
-            return;
+        if self.model.borrow_mut().closed(ticket) {
+            self.show_status("评论区已关闭", None);
         }
-        self.set_main_count(None);
-        self.show_status("评论区已关闭", None);
     }
 
     fn on_failed(&self, ticket: Ticket, message: &str) {
-        if !self.model.borrow_mut().failed(ticket) {
+        let empty = self.items().n_items() == 0;
+        if !self.model.borrow_mut().failed(ticket, empty) {
             return;
         }
-        if self.items.n_items() == 0 {
-            self.set_main_count(None);
+        if empty {
             self.show_status("评论加载失败", Some(message));
         } else {
             self.host.toast(message);
@@ -1663,6 +1781,9 @@ impl CommentsPanel {
     }
 
     fn on_scroll(self: &Rc<Self>) {
+        if self.restoring_scroll.get().is_some() || !self.model.borrow().active().loaded {
+            return;
+        }
         let upper = self.vadj.upper();
         let value = self.vadj.value();
         let page = self.vadj.page_size();
@@ -1676,7 +1797,7 @@ impl CommentsPanel {
     }
 
     fn autofill_if_short(self: &Rc<Self>) {
-        if !self.model.borrow().can_autofill() {
+        if !self.model.borrow().active().loaded || !self.model.borrow().can_autofill() {
             return;
         }
         if content_shorter_than_viewport(self.vadj.upper(), self.vadj.page_size()) {
@@ -2826,7 +2947,7 @@ impl CommentsPanel {
 
     /// Every item of comment `rpid` in the main list and the open thread.
     fn items_of(&self, rpid: i64) -> Vec<ReplyObject> {
-        let mut stores = vec![self.items.clone()];
+        let mut stores = self.stores.to_vec();
         if let Some(view) = self.thread.borrow().as_ref() {
             stores.push(view.store.clone());
         }
@@ -2841,9 +2962,9 @@ impl CommentsPanel {
     }
 
     /// Main-list item of root comment `rpid` and its position.
-    fn main_item(&self, rpid: i64) -> Option<(u32, ReplyObject)> {
-        (0..self.items.n_items()).find_map(|i| {
-            let obj = self.items.item(i).and_downcast::<ReplyObject>()?;
+    fn main_item(store: &gio::ListStore, rpid: i64) -> Option<(u32, ReplyObject)> {
+        (0..store.n_items()).find_map(|i| {
+            let obj = store.item(i).and_downcast::<ReplyObject>()?;
             (obj.rpid() == rpid).then_some((i, obj))
         })
     }
@@ -2984,20 +3105,19 @@ impl CommentsPanel {
         }
         let root = i64::try_from(reply.root).unwrap_or(0);
         let shown = self.insert_thread(&reply, root);
-        let previewed = match self.main_item(root) {
-            Some((_, obj)) => {
-                let mut previewed = false;
+        let mut previewed = false;
+        for store in &self.stores {
+            if let Some((_, obj)) = Self::main_item(store, root) {
+                let active = store == self.items() && !self.thread_visible();
                 obj.update_reply(|r| {
                     r.reply_count = r.reply_count.saturating_add(1);
                     if r.preview.len() < 3 {
                         r.preview.push(reply.clone());
-                        previewed = true;
+                        previewed |= active;
                     }
                 });
-                previewed && !self.thread_visible()
             }
-            None => false,
-        };
+        }
         tracing::debug!(rpid = reply.rpid, root, shown, previewed, "comment posted");
         if !shown && !previewed {
             self.host.toast("发送成功");
@@ -3006,18 +3126,34 @@ impl CommentsPanel {
 
     fn insert_main(self: &Rc<Self>, reply: Reply) {
         let rpid = reply.rpid;
-        let obj = ReplyObject::new(reply, ReplyKind::Main, false, self.upper_mid.get());
-        obj.set_viewer(self.viewer_mid.get());
-        obj.set_write_allowed(self.host.write_allowed());
-        let pos = (0..self.items.n_items())
-            .find(|&i| {
-                self.items
-                    .item(i)
-                    .and_downcast::<ReplyObject>()
-                    .is_some_and(|o| !o.pinned())
-            })
-            .unwrap_or(self.items.n_items());
-        self.items.insert(pos, &obj);
+        let active = sort_index(self.model.borrow().sort);
+        let mut pos = 0;
+        for (i, store) in self.stores.iter().enumerate() {
+            if i != active && !self.model.borrow().lanes[i].loaded {
+                continue;
+            }
+            let index = if let Some((existing, _)) = Self::main_item(store, rpid) {
+                existing
+            } else {
+                let index = (0..store.n_items())
+                    .find(|&j| {
+                        store
+                            .item(j)
+                            .and_downcast::<ReplyObject>()
+                            .is_some_and(|o| !o.pinned())
+                    })
+                    .unwrap_or(store.n_items());
+                let obj =
+                    ReplyObject::new(reply.clone(), ReplyKind::Main, false, self.upper_mid.get());
+                obj.set_viewer(self.viewer_mid.get());
+                obj.set_write_allowed(self.host.write_allowed());
+                store.insert(index, &obj);
+                index
+            };
+            if i == active {
+                pos = index;
+            }
+        }
         self.show_main("list");
         let generation = self.model.borrow().generation;
         self.main_pending_scroll.set(Some((generation, pos)));
@@ -3111,7 +3247,7 @@ impl CommentsPanel {
         glib::idle_add_local_once(move || {
             if let Some(this) = this.upgrade()
                 && this.model.borrow().generation == generation
-                && pos < this.items.n_items()
+                && pos < this.items().n_items()
             {
                 this.main_list
                     .scroll_to(pos, gtk4::ListScrollFlags::NONE, None);
@@ -3164,8 +3300,10 @@ impl CommentsPanel {
     /// a「该评论已删除」placeholder in place, its children stay.
     fn on_deleted(self: &Rc<Self>, rpid: i64, root: u64) {
         if root == 0 {
-            if let Some((pos, _)) = self.main_item(rpid) {
-                self.items.remove(pos);
+            for store in &self.stores {
+                if let Some((pos, _)) = Self::main_item(store, rpid) {
+                    store.remove(pos);
+                }
             }
             let open = self
                 .thread
@@ -3175,7 +3313,7 @@ impl CommentsPanel {
             if open {
                 self.close_thread();
             }
-            if self.items.n_items() == 0 && self.model.borrow().end {
+            if self.items().n_items() == 0 && self.model.borrow().active().end {
                 self.show_status("暂无评论", None);
             }
             return;
@@ -3210,7 +3348,10 @@ impl CommentsPanel {
             apply_store_ops(&store, ops);
             self.refresh_thread_status();
         }
-        if let Some((_, obj)) = self.main_item(root) {
+        for store in &self.stores {
+            let Some((_, obj)) = Self::main_item(store, root) else {
+                continue;
+            };
             obj.update_reply(|r| {
                 r.reply_count = r.reply_count.saturating_sub(1);
                 r.preview.retain(|p| p.rpid != rpid);
@@ -3355,33 +3496,21 @@ impl Panel for CommentsPanel {
         if self.torn_down.get() {
             return;
         }
-        self.main_job.cancel();
         if content.is_pgc() {
             self.reset_emotes();
         }
-        self.items.remove_all();
-        self.close_thread();
-        self.reset_composer();
-        self.set_main_count(None);
-        self.refresh_composer();
-        self.model.borrow_mut().restart();
-        if self.host.target().is_none() {
-            self.show_no_target();
-        }
-        if self.mapped.get()
-            && let Some(this) = self.slf.borrow().as_ref().and_then(Weak::upgrade)
-        {
-            this.reload();
+        if let Some(this) = self.slf.borrow().as_ref().and_then(Weak::upgrade) {
+            this.reload_target();
         }
     }
 
     fn teardown(&self) {
         self.torn_down.set(true);
-        self.main_job.cancel();
+        self.model.borrow_mut().restart();
         self.reset_emotes();
         self.close_thread();
         self.reset_composer();
-        self.model.borrow_mut().restart();
+        self.reset_main();
     }
 }
 
@@ -3423,6 +3552,38 @@ mod tests {
     }
 
     #[test]
+    fn sorts_resume_independent_pages_and_reject_stale_tickets() {
+        let mut m = CommentsModel::new();
+        let first = m.begin_load().unwrap();
+        m.loaded(first, page(false, Some("hot"), 2)).unwrap();
+        let next = m.begin_load().unwrap();
+        assert!(m.set_sort(ReplySort::Time, 123.));
+        assert!(!m.active().loaded);
+        let time = m.begin_load().unwrap();
+        assert!(time.first);
+        assert!(m.failed(time, true));
+        assert!(m.set_sort(ReplySort::Hot, 0.));
+        assert!(m.loaded(next, page(true, None, 1)).is_none());
+        assert_eq!(m.active().phase, Phase::Idle);
+        assert_eq!(m.active().offset.as_deref(), Some("hot"));
+        assert_eq!(m.active().scroll_pos, 123.);
+        assert!(!m.begin_load().unwrap().first);
+        m.set_sort(ReplySort::Time, 50.);
+        assert_eq!(m.active().phase, Phase::Idle);
+        let time = m.begin_load().unwrap();
+        assert!(time.first && m.closed(time));
+        m.set_sort(ReplySort::Hot, 0.);
+        m.set_sort(ReplySort::Time, 0.);
+        assert!(m.active().loaded && m.active().phase == Phase::Closed);
+        m.restart();
+        assert!(
+            m.lanes
+                .iter()
+                .all(|l| !l.loaded && !l.end && l.offset.is_none() && l.scroll_pos == 0.)
+        );
+    }
+
+    #[test]
     fn first_page_then_end() {
         let mut m = CommentsModel::new();
         let t = m.begin_load().unwrap();
@@ -3431,7 +3592,7 @@ mod tests {
         p.total = Some(42);
         let loaded = m.loaded(t, p).unwrap();
         assert_eq!(loaded.total, Some(42));
-        assert!(m.end);
+        assert!(m.active().end);
         assert!(m.begin_load().is_none());
     }
 
@@ -3454,7 +3615,7 @@ mod tests {
         let t = m.begin_load().unwrap();
         m.no_target();
         assert!(m.loaded(t, page(false, Some("x"), 1)).is_none());
-        assert!(!m.failed(t));
+        assert!(!m.failed(t, true));
         assert!(!m.closed(t));
         assert!(m.begin_load().is_none(), "the late ticket must not reopen");
     }
@@ -4907,7 +5068,7 @@ mod tests {
             ..Default::default()
         };
         let root_obj = ReplyObject::new(root_reply, ReplyKind::Main, false, 0);
-        panel.items.append(&root_obj);
+        panel.items().append(&root_obj);
         panel.show_main("list");
         pump();
 
@@ -5168,9 +5329,8 @@ mod tests {
         let cache = CoverCache::new(client.clone());
         let host = Rc::new(LoadedHost { client, cache });
         let panel = CommentsPanel::new(host);
-        // Mark the main list finished so `on_first_map` and scrolling to the
-        // bottom keep `composer` visible without issuing network requests.
-        panel.model.borrow_mut().end = true;
+        // Keep the synthetic list local by suppressing the first-map read.
+        panel.model.borrow_mut().active_mut().end = true;
         let window = gtk4::Window::builder()
             .default_width(420)
             .default_height(520)
@@ -5216,7 +5376,7 @@ mod tests {
         for i in 1..last_rpid {
             let r = make_reply(i, "占满列表高度的测试评论内容");
             panel
-                .items
+                .items()
                 .append(&ReplyObject::new(r, ReplyKind::Main, false, 0));
         }
         let mut last = make_reply(last_rpid, "最底一楼评论正文");
@@ -5229,7 +5389,7 @@ mod tests {
         p2.parent = last_rpid as u64;
         last.preview = vec![p1, p2];
         panel
-            .items
+            .items()
             .append(&ReplyObject::new(last, ReplyKind::Main, false, 0));
 
         panel.show_main("list");
@@ -5243,7 +5403,7 @@ mod tests {
             settle(60);
         }
 
-        assert_eq!(panel.items.n_items(), last_rpid as u32);
+        assert_eq!(panel.items().n_items(), last_rpid as u32);
         assert!(panel.composer.widget().is_visible());
         assert!(panel.composer.widget().is_mapped());
         assert!(

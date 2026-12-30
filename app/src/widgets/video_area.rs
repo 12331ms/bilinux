@@ -101,6 +101,10 @@ impl VideoArea {
         *self.imp().picture_changed.borrow_mut() = Some(Rc::new(f));
     }
 
+    pub(crate) fn set_cell_resize_hook(&self, hook: Option<OnCellResized>) {
+        *self.imp().cell_resized.borrow_mut() = hook;
+    }
+
     pub fn clear_picture_changed(&self) {
         self.imp().picture_changed.borrow_mut().take();
     }
@@ -167,6 +171,7 @@ pub(crate) struct VideoOut {
 }
 
 type OnPictureChanged = Rc<dyn Fn(bool)>;
+type OnCellResized = Rc<dyn Fn(bool)>;
 
 impl VideoOut {
     /// `None` when there is no video output (no video, between files).
@@ -466,6 +471,7 @@ mod imp {
         pub(super) fb_size: Cell<Option<(i32, i32)>>,
         /// Last allocation (width, height, scale) seen by size_allocate.
         allocation: Cell<(i32, i32, i32)>,
+        pub(super) cell_resized: RefCell<Option<OnCellResized>>,
         loaded: Cell<bool>,
         hwdec_logged: Cell<bool>,
         /// mpv reported a new frame that no `render` has drawn yet.
@@ -561,7 +567,13 @@ mod imp {
             // size change; unchanged re-allocations do nothing, so this never
             // follows the display refresh.
             let key = (width, height, self.obj().scale_factor());
-            if self.allocation.replace(key) != key && self.state.borrow().is_some() {
+            let previous = self.allocation.replace(key);
+            if (previous.0, previous.1) != (width, height)
+                && let Some(hook) = self.cell_resized.borrow().clone()
+            {
+                hook(previous.1 != height);
+            }
+            if previous != key && self.state.borrow().is_some() {
                 self.obj().queue_render();
             }
         }

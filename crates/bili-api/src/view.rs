@@ -137,6 +137,19 @@ struct DimensionRaw {
     width: u32,
     #[serde(default)]
     height: u32,
+    #[serde(default)]
+    rotate: i32,
+}
+
+impl DimensionRaw {
+    fn display_size(self) -> (u32, u32) {
+        // The view endpoint uses quarter turns. Also accept rotations in degrees.
+        if matches!(self.rotate, -3 | -1 | 1 | 3) || self.rotate.rem_euclid(180) == 90 {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
+        }
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -221,13 +234,16 @@ impl Client {
             pages: data
                 .pages
                 .into_iter()
-                .map(|p| VideoPage {
-                    page: p.page,
-                    cid: p.cid,
-                    part: p.part,
-                    duration: p.duration,
-                    width: p.dimension.width,
-                    height: p.dimension.height,
+                .map(|p| {
+                    let (width, height) = p.dimension.display_size();
+                    VideoPage {
+                        page: p.page,
+                        cid: p.cid,
+                        part: p.part,
+                        duration: p.duration,
+                        width,
+                        height,
+                    }
                 })
                 .collect(),
             desc: data.desc,
@@ -278,6 +294,23 @@ mod tests {
     use serde_json::json;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn view_dimensions_follow_display_rotation() {
+        for rotate in [-270, -90, -1, 0, 1, 2, 3, 90, 180, 270, 360] {
+            let dim: DimensionRaw =
+                serde_json::from_value(json!({"width":1920,"height":1080,"rotate":rotate}))
+                    .unwrap();
+            let expected = if matches!(rotate, 0 | 2 | 180 | 360) {
+                (1920, 1080)
+            } else {
+                (1080, 1920)
+            };
+            assert_eq!(dim.display_size(), expected, "rotation {rotate}");
+        }
+        let dim: DimensionRaw = serde_json::from_value(json!({"width":640,"height":360})).unwrap();
+        assert_eq!(dim.display_size(), (640, 360));
+    }
 
     #[tokio::test]
     async fn view_pages_from_bvid() {

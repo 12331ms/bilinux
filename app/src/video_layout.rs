@@ -476,10 +476,23 @@ impl VideoLayoutHost {
     fn connect_fit_follows(self: &Rc<Self>) {
         let mut ids = Vec::new();
         for (paned, path) in &self.paneds {
-            if self.use_saved_ratios.get() {
+            let portrait_edge = self.family == FitFamily::Portrait
+                && paned.orientation() == gtk4::Orientation::Horizontal
+                && crate::layout_fit::split_video_side(&self.layout_root, path).is_some();
+            if self.use_saved_ratios.get() || portrait_edge {
                 let weak = Rc::downgrade(self);
                 let id = paned.connect_notify_local(Some("max-position"), move |_, _| {
                     let Some(page) = weak.upgrade() else { return };
+                    if portrait_edge {
+                        if matches!(
+                            page.fit_mode.get(),
+                            FitMode::Portrait | FitMode::PortraitCapped
+                        ) && !page.applying_fit.get()
+                        {
+                            page.schedule_width_refit();
+                        }
+                        return;
+                    }
                     if !page.use_saved_ratios.get()
                         || page.torn_down.get()
                         || page.is_fullscreen()
@@ -1145,7 +1158,7 @@ impl VideoLayoutHost {
     /// Video allocation changed. Landscape refits on any change outside a
     /// drag (a window width change moves no handle in some trees and
     /// leaves the height off the DAR); portrait realigns on height
-    /// changes only (its width is locked and drags are followed); Off
+    /// changes and rechecks width while capped; Off
     /// re-checks the crop rule on any change. All from the idle, which
     /// runs after this allocation.
     fn on_cell_resized(self: &Rc<Self>, height_changed: bool) {
@@ -1159,7 +1172,9 @@ impl VideoLayoutHost {
         }
         match self.fit_mode.get() {
             FitMode::Portrait | FitMode::PortraitCapped => {
-                if height_changed {
+                if height_changed
+                    || (self.fit_mode.get() == FitMode::PortraitCapped && !self.user_drag.get())
+                {
                     self.cell_resize_pending.set(true);
                     self.queue_fit_idle();
                 }
@@ -1504,7 +1519,11 @@ impl VideoLayoutHost {
         let h = layout_build::video_grid_cell(video, q).size.1;
         let prev = self.fit_height.get();
         let locked = self.fit_width.get();
-        if prev > 0.0 && locked > 0.0 && (h - prev).abs() <= 1.0 {
+        if self.fit_mode.get() == FitMode::Portrait
+            && prev > 0.0
+            && locked > 0.0
+            && (h - prev).abs() <= 1.0
+        {
             self.applying_fit.set(true);
             {
                 let saved = self.fit_limits.borrow();
