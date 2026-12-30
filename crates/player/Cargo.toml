@@ -1,6 +1,6 @@
 [package]
 name = "player"
-version = "0.1.0"
+version = "0.2.0"
 description = "libmpv wrapper: player instance, properties and OpenGL render context (no GTK)"
 edition.workspace = true
 rust-version.workspace = true

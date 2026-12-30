@@ -120,29 +120,40 @@ jobs:
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
           ver="${tag#v}"
-          notes=$(sed "s/__TAG__/${tag}/g; s/__VER__/${ver}/g" <<'EOF'
-          ## bilinux __TAG__
+          notes=$(python3 - "$tag" "$ver" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          tag, ver = sys.argv[1], sys.argv[2]
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+          changelog = m.group(1).strip() if m else "变更详情请参阅仓库中的 `CHANGELOG.md`。"
+          body = f"""## bilinux {tag}
+
+          {changelog}
+
+          ---
 
           ### 预编译安装包
 
-          - **Ubuntu 24.04 LTS**：`bilinux___VER__-1.ubuntu24.04_amd64.deb`
-          - **Ubuntu 26.04**：`bilinux___VER__-1.ubuntu26.04_amd64.deb`
-          - **Debian 13 (Trixie)**：`bilinux___VER__-1.debian13_amd64.deb`
-          - **Fedora 42**：`bilinux-__VER__-1.fc42.x86_64.rpm`（安装前需启用 RPM Fusion Free 以获取 `mpv-libs`）
+          - **Ubuntu 24.04 LTS**：`bilinux_{ver}-1.ubuntu24.04_amd64.deb`
+          - **Ubuntu 26.04**：`bilinux_{ver}-1.ubuntu26.04_amd64.deb`
+          - **Debian 13 (Trixie)**：`bilinux_{ver}-1.debian13_amd64.deb`
+          - **Fedora 42**：`bilinux-{ver}-1.fc42.x86_64.rpm`（安装前需启用 RPM Fusion Free 以获取 `mpv-libs`）
           - **Arch Linux / CachyOS**：使用仓库内 `packaging/arch/PKGBUILD` 执行 `makepkg -si`
 
           ### 校验与安装示例
 
           ```bash
-          sha256sum -c SHA256SUMS
-          # Ubuntu / Debian（替换为对应发行版文件）
-          sudo apt install ./bilinux___VER__-1.ubuntu24.04_amd64.deb
+          sha256sum -c --ignore-missing SHA256SUMS
+          # Ubuntu / Debian（在下载目录执行）
+          sudo apt install ./bilinux_{ver}-1.ubuntu24.04_amd64.deb
           # Fedora 42
-          sudo dnf install ./bilinux-__VER__-1.fc42.x86_64.rpm
-          ```
-
-          变更详情请参阅仓库中的 `CHANGELOG.md`。
-          EOF
+          sudo dnf install ./bilinux-{ver}-1.fc42.x86_64.rpm
+          ```"""
+          print(body)
+          PY
           )
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" dist/*.deb dist/*.rpm dist/SHA256SUMS --clobber

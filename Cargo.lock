@@ -187,7 +187,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bili-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "cookie_store",
@@ -214,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "bili-live"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bili-api",
  "brotli",
@@ -234,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "bilinux"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "danmaku"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "regex",
 ]
@@ -2154,7 +2154,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "player"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "khronos-egl",
  "libc",
