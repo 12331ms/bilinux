@@ -842,7 +842,8 @@ mod row_imp {
                     .height_request(AVATAR_NODE)
                     .visible(false)
                     .build(),
-                level: LevelBadge::new(14),
+                // Match the visible glyph height of the 14px nickname.
+                level: LevelBadge::new(11),
                 up: tag("UP", theme::REPLY_UP),
                 meta: label(&[theme::REPLY_META, "dim-label"]),
                 top_tag: tag("TOP", theme::REPLY_TOP),
@@ -2250,6 +2251,9 @@ mod tests {
             obj.set_highlight(highlight);
             let row = ReplyRow::new(&cache);
             row.bind(&obj);
+            let badge = &row.imp().level;
+            assert_eq!(badge.measure(gtk4::Orientation::Vertical, -1).1, 11);
+            assert_eq!(badge.valign(), gtk4::Align::Center);
             column.append(&row);
             row
         };
@@ -2278,6 +2282,22 @@ mod tests {
         };
         pump();
         assert!(rows.iter().all(|r| r.height() > 0));
+        for row in &rows {
+            let imp = row.imp();
+            if !imp.level.is_mapped() {
+                continue;
+            }
+            let badge = imp
+                .level
+                .compute_bounds(&imp.name_row)
+                .expect("badge bounds");
+            let name = imp.name.compute_bounds(&imp.name_row).expect("name bounds");
+            assert_eq!(badge.height(), 11.);
+            assert!(
+                (badge.y() + badge.height() / 2. - name.y() - name.height() / 2.).abs() <= 1.,
+                "badge and nickname must share their vertical centre"
+            );
+        }
         assert!(rows.iter().any(|r| {
             matches!(r.imp().kind.get(), ReplyKind::More { child_count: 1, .. })
                 && r.imp().more_btn.is_visible()

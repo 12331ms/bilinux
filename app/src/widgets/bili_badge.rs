@@ -370,17 +370,17 @@ mod tests {
         let window = gtk4::Window::new();
         gtk4::prelude::WidgetExt::realize(&window);
         let renderer = window.renderer().expect("GSK renderer");
-        let render = |widget: &gtk4::Widget, draw: &dyn Fn(&gtk4::Snapshot)| {
+        let render = |widget: &gtk4::Widget, scale: i32, draw: &dyn Fn(&gtk4::Snapshot)| {
             let w = widget.measure(gtk4::Orientation::Horizontal, -1).1;
             let h = widget.measure(gtk4::Orientation::Vertical, -1).1;
             widget.allocate(w, h, -1, None);
             let snapshot = gtk4::Snapshot::new();
-            snapshot.scale(2., 2.);
+            snapshot.scale(scale as f32, scale as f32);
             draw(&snapshot);
-            let bounds = graphene::Rect::new(0., 0., 2. * w as f32, 2. * h as f32);
+            let bounds = graphene::Rect::new(0., 0., (scale * w) as f32, (scale * h) as f32);
             let texture = renderer.render_texture(snapshot.to_node().unwrap(), Some(&bounds));
-            let mut pixels = vec![0; (w * h * 16) as usize];
-            texture.download(&mut pixels, w as usize * 8);
+            let mut pixels = vec![0; (w * h * scale * scale * 4) as usize];
+            texture.download(&mut pixels, (w * scale * 4) as usize);
             pixels
                 .as_chunks::<4>()
                 .0
@@ -397,7 +397,7 @@ mod tests {
         ];
         for (i, argb) in expected.into_iter().enumerate() {
             level.set_level(i.min(6) as u8, i == SENIOR);
-            let pixels = render(level.upcast_ref(), &|s| level.imp().snapshot(s));
+            let pixels = render(level.upcast_ref(), 2, &|s| level.imp().snapshot(s));
             assert!(pixels.contains(&argb), "level {i}");
             assert!(pixels.contains(&0xffffffff), "level {i}");
             assert_eq!(pixels[0], 0);
@@ -412,6 +412,24 @@ mod tests {
         }
         assert_eq!(level.tooltip_text().as_deref(), Some("Lv6 硬核会员"));
 
+        // Comment-size cutouts retain opaque white pixels at both scales.
+        for height in [11, 12] {
+            let compact = LevelBadge::new(height);
+            for scale in [1, 2] {
+                for i in 0..=SENIOR {
+                    compact.set_level(i.min(6) as u8, i == SENIOR);
+                    let pixels =
+                        render(compact.upcast_ref(), scale, &|s| compact.imp().snapshot(s));
+                    assert!(
+                        pixels.contains(&0xffffffff),
+                        "height {height}, scale {scale}, level {i}"
+                    );
+                    assert_eq!(compact.height(), height);
+                    assert_eq!(compact.width(), level_size(i, height).0);
+                }
+            }
+        }
+
         for (kind, color) in [
             (VerifyKind::Personal, 0xffffc62e),
             (VerifyKind::Organization, 0xff4ac7ff),
@@ -423,7 +441,7 @@ mod tests {
                     OfficialBadge::inline(22)
                 };
                 badge.set_kind(Some(kind));
-                let pixels = render(badge.upcast_ref(), &|s| badge.imp().snapshot(s));
+                let pixels = render(badge.upcast_ref(), 2, &|s| badge.imp().snapshot(s));
                 assert_eq!(pixels[0], 0);
                 assert_eq!(pixels[22 * 44 + 1], if ring { 0xffffffff } else { color });
                 assert_eq!(pixels[22 * 44 + 7], color);
