@@ -16,6 +16,8 @@
 
 ![bilinux 首页推荐界面](./docs/images/home.webp)
 
+![bilinux 独立播放窗口与垂直标签页](./docs/images/player.webp)
+
 ## 核心特性
 
 ### 1. 原生、轻量与高性能

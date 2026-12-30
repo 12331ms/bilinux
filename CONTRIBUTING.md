@@ -44,6 +44,9 @@ python3 -B -m unittest scripts/dev/test_ui_audit.py
 
 ## 提交与 PR 约定
 
+- `main` 分支已启用 GitHub Ruleset 保护，**禁止直接向 `main` 提交或推送**；所有改动（含发版与文档更新）均须按「独立分支（`feat/`、`fix/`、`docs/`、`chore/`）→ 推送远端并创建 PR → `CI / check` 绿灯 → 合并至 `main`」推进，并在合入后清理分支。
+- 可选启用本地防误推钩子：`git config core.hooksPath scripts/dev/git-hooks`（拦截直接推送 `main`，放行特性分支与 `v*` 标签）。
+- 发版须先合入 `chore/release-vX.Y.Z` Release PR，再在 `main` 对应提交上打附注标签 `vX.Y.Z` 推送以触发 `.github/workflows/release.yml`；发布完成后另开小 PR 锁定 `packaging/arch/PKGBUILD` 的 tarball SHA-256。
 - 代码、标识符、注释、commit message 使用**英文**（建议 Conventional Commits，如 `fix(video_surface): ...`、`feat: ...`、`docs: ...`）。
 - 中文文档与 UI 文案保持自然、简洁、带单位。
 - 每个 PR 尽量聚焦单一问题，填写 `.github/PULL_REQUEST_TEMPLATE.md` 的验证清单。
