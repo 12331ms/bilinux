@@ -253,13 +253,38 @@ fn view_change(old: Option<View>, new: View, attached: bool, layout: bool) -> Vi
 /// slots and stall the video.
 const MAX_SYNCED_FRAMES: u8 = 2;
 
+/// Determines the picture DAR baked into an incoming `frame` so [`view_for`]
+/// knows whether that buffer contains mpv letterbox/pillarbox bars if it later
+/// becomes stale after a resize or fill-crop change.
+fn next_buf_dar(
+    prev_buf: Option<(u32, u32)>,
+    prev_buf_dar: Option<f64>,
+    prev_placement: Option<((u32, u32), Option<f64>)>,
+    frame: (u32, u32),
+    placement: Option<&Placement>,
+) -> Option<f64> {
+    let p = placement?;
+    if p.buffer == frame {
+        p.dar
+    } else if prev_buf == Some(frame) {
+        prev_buf_dar
+    } else if let Some((size, dar)) = prev_placement
+        && size == frame
+    {
+        dar
+    } else {
+        p.dar
+    }
+}
+
 /// How a `buf` buffer is shown for placement `p`. A buffer of the size
 /// `p` renders (or of the same aspect within 1%) covers the whole rect.
 /// A stale one (the frame of the new size is still being rendered after
-/// a fullscreen switch or resize) shows its picture at its own aspect,
-/// centred in the rect: the source crops mpv's bars off, the destination
-/// keeps the aspect. Never stretched.
-fn view_for(p: &Placement, buf: Option<(u32, u32)>) -> View {
+/// a fullscreen / window-fill switch or resize) shows its picture at its
+/// own aspect, centred in the rect: `buf_dar` (the DAR baked into `buf`,
+/// not `p.dar`) crops mpv's bars off, and the destination keeps the aspect.
+/// Never stretched.
+fn view_for(p: &Placement, buf: Option<(u32, u32)>, buf_dar: Option<f64>) -> View {
     let r = p.rect;
     let full = View {
         pos: (r.x, r.y),
@@ -271,11 +296,9 @@ fn view_for(p: &Placement, buf: Option<(u32, u32)>) -> View {
     };
     let (bw, bh) = (f64::from(bw), f64::from(bh));
     // The picture inside the old buffer, on whole buffer pixels (exact in
-    // wl_fixed, never past the buffer edge). A buffer already at the DAR
+    // wl_fixed, never past the buffer edge). A buffer already at `buf_dar`
     // (within 1%: cropped to fill, or a grid step off) is all picture.
-    let dar = p
-        .dar
-        .filter(|d| d.is_finite() && *d > 0.0 && ((bw / bh) / d - 1.0).abs() > 0.01);
+    let dar = buf_dar.filter(|d| d.is_finite() && *d > 0.0 && ((bw / bh) / d - 1.0).abs() > 0.01);
     let (cw, ch) = match dar {
         Some(d) if bw / bh > d => ((bh * d).round().clamp(1.0, bw), bh),
         Some(d) => (bw, (bw / d).round().clamp(1.0, bh)),
@@ -727,6 +750,14 @@ struct Inner {
     placement: Option<Placement>,
     /// Size of the attached buffer (`None` after attach null).
     buf: Option<(u32, u32)>,
+    /// Picture DAR baked into the attached `buf` (`None`: fills `buf`, or no
+    /// buffer attached). Kept across placement updates while `buf` stays on
+    /// screen so stale-buffer cropping tracks `buf`'s actual bars even when
+    /// the new placement sets `dar = None` (e.g. fill crop restored on exit).
+    buf_dar: Option<f64>,
+    /// Last `(buffer, dar)` before a placement buffer-size change, so an
+    /// in-flight frame of that size keeps its DAR even on a fresh attach.
+    prev_placement: Option<((u32, u32), Option<f64>)>,
     /// What [`Inner::apply_view`] last requested.
     view: Option<View>,
     /// Switched to synchronized mode for a view change ([`view_change`]);
@@ -822,7 +853,15 @@ impl Inner {
     fn commit_ready(&mut self, desc: FrameDesc, release: FrameRelease, buffer: WlBuffer) -> bool {
         // The source rectangle must fit this buffer: recompute before the
         // attach, both go out in one commit.
-        self.buf = Some((desc.width, desc.height));
+        let frame_size = (desc.width, desc.height);
+        self.buf_dar = next_buf_dar(
+            self.buf,
+            self.buf_dar,
+            self.prev_placement,
+            frame_size,
+            self.placement.as_ref(),
+        );
+        self.buf = Some(frame_size);
         self.attached = true;
         // GTK has not committed the held view for a while (no paint):
         // stop holding frames rather than starve the render thread. The
@@ -937,7 +976,7 @@ impl Inner {
         let Some(p) = self.placement else {
             return false;
         };
-        let v = view_for(&p, self.buf);
+        let v = view_for(&p, self.buf, self.buf_dar);
         let old = self.view.replace(v);
         let change = view_change(old, v, self.attached, layout);
         if old == Some(v) {
@@ -1050,6 +1089,8 @@ impl VideoSurface {
             on_pending: None,
             placement: None,
             buf: None,
+            buf_dar: None,
+            prev_placement: None,
             view: None,
             sync: false,
             synced_frames: 0,
@@ -1150,6 +1191,14 @@ impl VideoSurface {
             return false;
         }
         tracing::debug!(r = ?p.rect, buffer = ?p.buffer, "video surface: placement");
+        if let Some(old) = inner.placement
+            && old.buffer != p.buffer
+        {
+            inner.prev_placement = Some((old.buffer, old.dar));
+        }
+        if inner.buf == Some(p.buffer) && inner.buf_dar.is_none() {
+            inner.buf_dar = p.dar;
+        }
         inner.placement = Some(p);
         let needs_parent_commit = inner.apply_view(true);
         inner.surface.commit();
@@ -1239,6 +1288,7 @@ impl VideoSurface {
             return;
         }
         inner.buf = None;
+        inner.buf_dar = None;
         // Unmapping takes effect at once, not with GTK's next paint (a
         // held view would cache the null attach; nothing to keep in step
         // with once the video is gone).
@@ -1297,7 +1347,7 @@ struct FrameDesc {
 
 #[cfg(test)]
 mod tests {
-    use super::{Placement, Rect, View, ViewChange, view_change, view_for};
+    use super::{Placement, Rect, View, ViewChange, next_buf_dar, view_change, view_for};
 
     fn placement(
         x: i32,
@@ -1327,11 +1377,11 @@ mod tests {
             dest: (1707, 1067),
             src: None,
         };
-        assert_eq!(view_for(&p, Some((2561, 1601))), full);
-        assert_eq!(view_for(&p, None), full);
+        assert_eq!(view_for(&p, Some((2561, 1601)), p.dar), full);
+        assert_eq!(view_for(&p, None, None), full);
         // Same aspect within 1% (drag one step behind): stretched as before.
         let p = placement(100, 20, 832, 468, (1248, 702), Some(16.0 / 9.0));
-        assert_eq!(view_for(&p, Some((1275, 717))).dest, (832, 468));
+        assert_eq!(view_for(&p, Some((1275, 717)), p.dar).dest, (832, 468));
     }
 
     #[test]
@@ -1339,7 +1389,7 @@ mod tests {
         // Windowed portrait cell 560x996 (buffer = picture), now the whole
         // 1707x1067 screen: the old buffer stays 9:16, centred.
         let p = placement(0, 0, 1707, 1067, (2561, 1601), Some(0.5625));
-        let v = view_for(&p, Some((840, 1494)));
+        let v = view_for(&p, Some((840, 1494)), None);
         assert_eq!(v.src, None);
         assert_eq!(v.dest, (600, 1067));
         assert_eq!(v.pos, (553, 0));
@@ -1350,7 +1400,7 @@ mod tests {
         // Fullscreen buffer with mpv's pillarbox bars, back to the 560x996
         // cell: only the picture part of the old buffer fills the cell.
         let p = placement(528, 20, 560, 996, (840, 1494), Some(0.5625));
-        let v = view_for(&p, Some((2561, 1601)));
+        let v = view_for(&p, Some((2561, 1601)), Some(0.5625));
         assert_eq!(v.src, Some([830, 0, 901, 1601]));
         assert_eq!(v.dest, (560, 996));
         assert_eq!(v.pos, (528, 20));
@@ -1359,7 +1409,7 @@ mod tests {
     #[test]
     fn unknown_dar_fits_the_whole_buffer() {
         let p = placement(10, 10, 1000, 400, (1000, 400), None);
-        let v = view_for(&p, Some((800, 800)));
+        let v = view_for(&p, Some((800, 800)), None);
         assert_eq!(v.src, None);
         assert_eq!(v.dest, (400, 400));
         assert_eq!(v.pos, (310, 10));
@@ -1367,22 +1417,77 @@ mod tests {
 
     #[test]
     fn picture_only_vs_full_cell_stale_buffer_scaling() {
-        // Picture-only (`cover_letterbox = false`): `dar = None` because the
+        // Picture-only (`cover_letterbox = false`): `buf_dar = None` because the
         // buffer holds only the picture (no mpv bars). Switching aspect from
         // 16:9 to 4:3 fits the entire old 16:9 buffer centred without cropping.
         let pic_only = placement(200, 50, 800, 600, (1200, 900), None);
-        let v = view_for(&pic_only, Some((1600, 900)));
+        let v = view_for(&pic_only, Some((1600, 900)), None);
         assert_eq!(v.src, None);
         assert_eq!(v.dest, (800, 450));
         assert_eq!(v.pos, (200, 125));
 
-        // Full-cell (`cover_letterbox = true`): `dar = Some(4/3)` crops mpv's
+        // Full-cell (`cover_letterbox = true`): `buf_dar = Some(4/3)` crops mpv's
         // bars out of a stale wider cell buffer before fitting into the cell.
         let full_cell = placement(66, 48, 1200, 676, (1800, 1014), Some(4.0 / 3.0));
-        let v = view_for(&full_cell, Some((1920, 1080)));
+        let v = view_for(&full_cell, Some((1920, 1080)), Some(4.0 / 3.0));
         assert_eq!(v.src, Some([240, 0, 1440, 1080]));
         assert_eq!(v.dest, (901, 676));
         assert_eq!(v.pos, (215, 48));
+    }
+
+    #[test]
+    fn window_fill_exit_keeps_cropping_stale_buffer_when_fill_crop_clears_p_dar() {
+        // Window-fill rendered a 16:10 full-window buffer (2100x1350) with
+        // 16:9 top/bottom letterbox bars (`buf_dar = Some(16/9)`). After
+        // exiting window-fill back to a locked-fit 16:9 cell (860x484),
+        // `refresh_fill_crop` sets `fills_cell = true` -> `p.dar = None`.
+        // Until the new 1290x726 buffer arrives, `view_for` must keep cropping
+        // the old buffer's letterbox bars instead of windowboxing it.
+        let restored = placement(80, 48, 860, 484, (1290, 726), None);
+        let v = view_for(&restored, Some((2100, 1350)), Some(16.0 / 9.0));
+        assert_eq!(v.src, Some([0, 84, 2100, 1181]));
+        assert_eq!(v.dest, (860, 484));
+        assert_eq!(v.pos, (80, 48));
+    }
+
+    #[test]
+    fn next_buf_dar_preserves_stale_dar_across_fill_crop_and_resizes() {
+        let dar = Some(16.0 / 9.0);
+        let restored = placement(80, 48, 860, 484, (1290, 726), None);
+        // An in-flight full-window frame arriving after `p.dar` became `None`
+        // keeps the letterboxed buffer's DAR.
+        assert_eq!(
+            next_buf_dar(
+                Some((2100, 1350)),
+                dar,
+                Some(((2100, 1350), dar)),
+                (2100, 1350),
+                Some(&restored),
+            ),
+            dar
+        );
+        // Same if it lands on the first attach right after `clear()`.
+        assert_eq!(
+            next_buf_dar(
+                None,
+                None,
+                Some(((2100, 1350), dar)),
+                (2100, 1350),
+                Some(&restored),
+            ),
+            dar
+        );
+        // Once a frame of the new cell size arrives, `buf_dar` takes `p.dar`.
+        assert_eq!(
+            next_buf_dar(
+                Some((2100, 1350)),
+                dar,
+                Some(((2100, 1350), dar)),
+                (1290, 726),
+                Some(&restored),
+            ),
+            None
+        );
     }
 
     fn view(x: i32, y: i32, w: i32, h: i32) -> View {

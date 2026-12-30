@@ -32,7 +32,7 @@
   - 新帧（`attach`）引起的 view 变化：位置变了（旧缓冲曾居中显示）同上；位置不变（只是旧缓冲视图结束）随这一帧自己的提交 desync 生效，不要父提交。view 不变的普通帧一律 desync、不强制 GTK 提交（[硬规定 1](./frame-pacing.md)：静止播放不增加主 surface 提交）。
   - 未挂缓冲时只有位置变化需要父提交，不 `set_sync`。
   - GTK 下一次 `after-paint` 再 `set_desync` 并空提交一次子 surface（那次 paint 没提交父 surface 时，缓存的帧也不会滞留）。同步等待期间已挂上 `MAX_SYNCED_FRAMES`（2）帧仍没等到 paint（帧时钟停住）时，下一帧先 `set_desync` 再提交，不让缓存的帧占住渲染线程的槽；不加定时器。同步等待中 attach null（`clear`）先 `set_desync`，立即生效。
-- 尺寸不符的旧缓冲（全屏进出、缩放后，新尺寸帧还在渲染）：`VideoSurface` 按 `Placement { rect, buffer, dar }` 和已挂缓冲尺寸算 viewport（`view_for`）：比例差 ≤ 1% 时铺满；否则全格模式（`cover_letterbox` 且非铺满）按 `dar` 裁掉旧黑边，纯画面模式 `dar = None` 不误裁，均按自身比例居中。新尺寸首帧在同次提交换回满目标 viewport。弹幕子 surface 仍按 `own_picture` 定位。
+- 尺寸不符的旧缓冲（全屏 / 铺满窗口进出、缩放后，新尺寸帧还在渲染）：`VideoSurface` 记录当前已挂缓冲自身烘焙的 DAR（`buf_dar`，随该尺寸缓冲提交更新，并在尺寸切换时保留上一次 `placement` 的 `(buffer, dar)` 供在途旧帧复用），按 `Placement`、已挂缓冲尺寸与 `buf_dar` 算 viewport（`view_for`）：比例差 ≤ 1% 时铺满；否则全格模式旧缓冲按自身 `buf_dar` 裁掉旧黑边（即使新 `Placement` 因恢复贴紧裁切已将 `dar` 置为 `None`，仍继续裁旧缓冲黑边、不出现四面黑边闪缩），纯画面模式 `buf_dar = None` 不误裁，均按自身比例居中。新尺寸首帧在同次提交换回满目标 viewport。弹幕子 surface 仍按 `own_picture` 定位。
 - 视频子 surface 在 `map` 时创建（弹幕子 surface 才能叠在它上面），`unmap` / `unrealize` 时销毁（desync，立即生效并归还全部槽）。
 
 ### 两种呈现

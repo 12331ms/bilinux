@@ -784,7 +784,6 @@ impl VideoLayoutHost {
                         self.refit_off_anchored(None, true);
                     }
                 }
-                self.refresh_fill_crop();
             }
             FitMode::Landscape => {
                 if self.user_drag.get() {
@@ -815,6 +814,7 @@ impl VideoLayoutHost {
                 }
             }
         }
+        self.refresh_fill_crop();
     }
 
     fn schedule_width_refit(self: &Rc<Self>) {
@@ -1640,11 +1640,11 @@ impl VideoLayoutHost {
             let saved = self.hidden_siblings.borrow_mut().drain(..).collect();
             layout_build::restore_siblings(saved);
             self.player_page.set_fit_visible(true);
-            // Locked: crop back at once. Off waits for the restored cell
-            // (the fit idle after the next allocation applies its rule).
-            if self.fit_mode.get().crops() {
-                self.set_crop(true);
-            }
+            // Defer restoring `panscan=1` until the restored cell allocates
+            // (`run_fit_idle`): enabling fill crop while the video view still
+            // holds its expanded allocation triggers a zoomed full-window
+            // redraw (immediately visible on the desync own subsurface once
+            // OSD auto-hides) before GTK shrinks the cell back.
             self.cell_resize_pending.set(true);
             // A HIGH_IDLE queued now runs before the restored layout and
             // would fit against the expanded allocation; wait for it.
@@ -1657,6 +1657,7 @@ impl VideoLayoutHost {
             }));
             if hooked {
                 self.fit_wait_layout.set(true);
+                let _ = self.player_page.queue_video_allocate();
             } else {
                 self.queue_fit_idle();
             }
@@ -1711,12 +1712,11 @@ fn wants_fill_crop(
         return false;
     }
     match mode {
-        FitMode::Landscape | FitMode::Portrait => true,
-        FitMode::PortraitCapped => false,
         FitMode::Off => match (cell, dar) {
             (Some((w, h)), Some(dar)) => crate::layout_fit::holds_dar(w, h, dar, q),
             _ => false,
         },
+        other => other.crops(),
     }
 }
 
@@ -2737,6 +2737,10 @@ mod live_tests {
         assert!(!siblings.is_empty());
         assert!(siblings.iter().all(|(w, _)| !w.is_visible()));
         key(Key::Escape);
+        assert!(
+            !host.fill_crop.get(),
+            "exit must not re-enable panscan before the restored cell allocates"
+        );
         settle(160);
         assert_eq!(cell(&host), normal);
         assert!(host.fill_crop.get());
