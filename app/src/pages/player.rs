@@ -244,10 +244,10 @@ popover.bilinux-osd-popover label.bilinux-osd-time { font-feature-settings: 'tnu
 }
 .bilinux-osd button:hover:not(:disabled) { background-color: var(--osd-fill-hover); }
 .bilinux-osd button:active:not(:disabled) { background-color: var(--osd-fill-press); }
-popover.bilinux-osd-popover button:not(.bilinux-dm-swatch):not(:checked):hover:not(:disabled) {
+popover.bilinux-osd-popover button:not(.bilinux-dm-swatch):not(.bilinux-dm-send-btn):not(:checked):hover:not(:disabled) {
   background-color: var(--osd-fill-hover);
 }
-popover.bilinux-osd-popover button:not(.bilinux-dm-swatch):not(:checked):active:not(:disabled) {
+popover.bilinux-osd-popover button:not(.bilinux-dm-swatch):not(.bilinux-dm-send-btn):not(:checked):active:not(:disabled) {
   background-color: var(--osd-fill-press);
 }
 .bilinux-osd button.bilinux-osd-icon,
@@ -329,35 +329,45 @@ popover.bilinux-osd-popover label.bilinux-osd-reason { font-size: 12px; }
 .bilinux-osd menubutton:disabled > button { opacity: 0.5; }
 popover.bilinux-osd-popover .bilinux-osd-item-dis label:not(.bilinux-osd-reason) { opacity: 0.5; }
 popover.bilinux-osd-popover .bilinux-osd-item-dis:disabled { background-color: transparent; }
-.bilinux-osd .bilinux-dm-entry-box,
 popover.bilinux-osd-popover .bilinux-dm-entry-box {
-  min-width: 120px; min-height: 32px; padding: 0 8px; border-radius: var(--bilinux-radius-md);
+  min-width: 120px; min-height: 34px; padding: 0 10px; border-radius: var(--bilinux-radius-md);
   background-color: var(--osd-field); background-image: none; border: 0; box-shadow: none;
 }
-.bilinux-osd entry.bilinux-dm-entry,
 popover.bilinux-osd-popover entry.bilinux-dm-entry {
   min-width: 0; min-height: 0; padding: 0; border: 0; outline: none; box-shadow: none;
   background-color: transparent; background-image: none; color: var(--osd-fg);
 }
-.bilinux-osd entry.bilinux-dm-entry text placeholder,
 popover.bilinux-osd-popover entry.bilinux-dm-entry text placeholder { color: var(--osd-dim); }
-.bilinux-osd .bilinux-dm-entry-box.bilinux-dm-focused,
 popover.bilinux-osd-popover .bilinux-dm-entry-box.bilinux-dm-focused {
   box-shadow: inset 0 0 0 2px var(--osd-focus-ring);
 }
-.bilinux-osd .bilinux-dm-entry-box.bilinux-dm-sending,
 popover.bilinux-osd-popover .bilinux-dm-entry-box.bilinux-dm-sending { box-shadow: none; }
-.bilinux-osd .bilinux-dm-sending text,
 popover.bilinux-osd-popover .bilinux-dm-sending text { color: var(--osd-dim); }
-.bilinux-osd .bilinux-dm-disabled, .bilinux-osd .bilinux-dm-disabled *,
 popover.bilinux-osd-popover .bilinux-dm-disabled,
 popover.bilinux-osd-popover .bilinux-dm-disabled * { opacity: 1; filter: none; }
-.bilinux-osd label.bilinux-dm-count,
 popover.bilinux-osd-popover label.bilinux-dm-count {
   font-size: 12px; color: var(--osd-dim); font-feature-settings: 'tnum';
 }
+popover.bilinux-osd-popover button.bilinux-dm-send-btn {
+  min-height: 34px; padding: 0 14px; border-radius: var(--bilinux-radius-md);
+  background-color: var(--osd-accent); color: #ffffff; font-weight: 600;
+}
+popover.bilinux-osd-popover button.bilinux-dm-send-btn:hover:not(:disabled) {
+  background-color: var(--osd-accent);
+  background-image: image(rgb(255 255 255 / 0.14));
+}
+popover.bilinux-osd-popover button.bilinux-dm-send-btn:active:not(:disabled) {
+  background-color: var(--osd-accent);
+  background-image: image(rgb(0 0 0 / 0.14));
+}
+popover.bilinux-osd-popover button.bilinux-dm-send-btn:disabled {
+  background-color: var(--osd-fill); color: var(--osd-dim);
+}
 .bilinux-osd-bottom.bilinux-osd-fullscreen {
   padding: 32px 20px 14px 20px;
+}
+.bilinux-osd-bottom.bilinux-osd-portrait {
+  padding-left: 4px; padding-right: 4px;
 }
 .bilinux-osd-top.bilinux-osd-fullscreen {
   padding: 14px 20px 32px 20px;
@@ -404,13 +414,8 @@ popover.bilinux-osd-popover label.bilinux-dm-count {
 .bilinux-osd-fullscreen scale.bilinux-osd-seek.bilinux-osd-dragging slider {
   min-width: 18px; min-height: 18px; margin: -6px 0;
 }
-.bilinux-osd-fullscreen .bilinux-dm-entry-box {
-  min-height: 40px; padding: 0 10px;
-}
-.bilinux-osd-fullscreen label.bilinux-dm-count {
-  font-size: 13px;
-}
-popover.bilinux-dm-style-popover > contents { padding: 8px 12px; }
+popover.bilinux-dm-compose-popover > contents { padding: 10px 12px; }
+popover.bilinux-dm-compose-popover separator.bilinux-osd-hsep { margin: 8px 0 4px 0; }
 popover.bilinux-osd-popover .bilinux-dm-style-content { min-width: 316px; }
 popover.bilinux-osd-popover .bilinux-dm-style-seg button {
   min-height: 28px; padding: 0 14px; border-radius: 0;
@@ -1504,6 +1509,8 @@ impl PlayerPage {
     pub fn set_on_cell_resized(&self, f: Rc<dyn Fn(bool)>) {
         if let Some(view) = self.video_view() {
             view.set_on_cell_resized(f);
+        } else if let Some(area) = self.video_area() {
+            area.set_cell_resize_hook(Some(f));
         }
     }
 
@@ -1553,6 +1560,8 @@ impl PlayerPage {
     pub fn clear_on_cell_resized(&self) {
         if let Some(view) = self.video_view() {
             view.clear_on_cell_resized();
+        } else if let Some(area) = self.video_area() {
+            area.set_cell_resize_hook(None);
         }
     }
 
@@ -1719,6 +1728,11 @@ impl PlayerPage {
                 false
             }
         }
+    }
+
+    /// Subscribe to concurrent and cumulative viewer counts when a live danmaku layer exists.
+    pub fn live_audience(&self) -> Option<tokio::sync::watch::Receiver<bili_live::LiveAudience>> {
+        self.danmaku.as_ref()?.live_audience()
     }
 
     /// Live state changes (loading, playing, reconnecting, offline,
@@ -2427,7 +2441,7 @@ impl OwnerChrome {
             *self.request_url.borrow_mut() = None;
             return;
         }
-        let url = bili_api::cover_url(&owner.face, 96, 96);
+        let url = crate::cover_cache::avatar_url(&owner.face);
         *self.request_url.borrow_mut() = Some(url.clone());
         let weak = Rc::downgrade(self);
         let guard = url.clone();
@@ -2439,7 +2453,7 @@ impl OwnerChrome {
                 return;
             }
             if let Some(texture) = texture {
-                this.avatar.set_custom_image(Some(texture));
+                crate::cover_cache::set_avatar_image(&this.avatar, texture);
             }
         });
     }

@@ -6,7 +6,9 @@ use std::rc::{Rc, Weak};
 
 use crate::vod::VodContent;
 use bili_api::VideoInfo;
+use gtk4::glib::subclass::types::ObjectSubclassIsExt;
 use gtk4::prelude::*;
+use gtk4::subclass::prelude::*;
 use gtk4::{gio, glib};
 use libadwaita as adw;
 
@@ -18,11 +20,11 @@ use crate::runtime;
 use crate::theme;
 use crate::watch_later;
 use crate::widgets::interact_bar::InteractBar;
+use crate::widgets::space_header::collapse_to_lines;
 use crate::widgets::stat_icon::{StatGlyph, StatIcon};
 use crate::widgets::wrap_box::WrapBox;
 
 const COLLAPSED_LINES: i32 = 3;
-const EXPAND_CHARS: usize = 75;
 const STAT_ICON_PX: i32 = 18;
 
 /// Watch-later toggle of the current archive. The initial state is
@@ -41,6 +43,9 @@ pub struct IntroPanel {
     widget: gtk4::Widget,
     avatar: adw::Avatar,
     owner_name: gtk4::Label,
+    owner_followers: gtk4::Label,
+    card_gen: Cell<u32>,
+    card_pending: Cell<bool>,
     owner_link: gtk4::Box,
     owner_mid: Cell<i64>,
     owner_group: gtk4::Box,
@@ -54,7 +59,8 @@ pub struct IntroPanel {
     /// Follow button of the current UP (rebuilt only when the mid changes).
     follow_slot: gtk4::Box,
     follow: RefCell<Option<(i64, Rc<FollowButton>)>>,
-    stats_row: gtk4::Box,
+    stats_col: gtk4::Box,
+    bvid_label: gtk4::Label,
     stat_views: gtk4::Label,
     stat_danmaku: gtk4::Label,
     stat_date_box: gtk4::Box,
@@ -77,6 +83,10 @@ pub struct IntroPanel {
     /// bvid whose tags were last requested (only requested while mapped).
     tags_bvid: RefCell<String>,
     desc: gtk4::Label,
+    full_desc: RefCell<String>,
+    desc_bin: gtk4::Box,
+    desc_layout: DescLayout,
+    desc_check_pending: Cell<bool>,
     expand: gtk4::Button,
     expanded: Cell<bool>,
     mapped: Cell<bool>,
@@ -88,7 +98,7 @@ pub struct IntroPanel {
 
 impl IntroPanel {
     pub fn new(ctx: Rc<DetailCtx>) -> Rc<Self> {
-        let avatar = adw::Avatar::new(32, None, true);
+        let avatar = adw::Avatar::new(48, None, true);
         let avatar_ring = gtk4::Box::builder()
             .halign(gtk4::Align::Center)
             .valign(gtk4::Align::Center)
@@ -98,19 +108,30 @@ impl IntroPanel {
         let owner_name = gtk4::Label::builder()
             .xalign(0.0)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .max_width_chars(20)
             .css_classes([theme::DETAIL_OWNER_NAME])
             .build();
-        // Only avatar + name open the space; the follow button sits outside
+        let owner_followers = gtk4::Label::builder()
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .xalign(0.0)
+            .visible(false)
+            .css_classes(["dim-label", theme::LIVE_META])
+            .build();
+        let owner_text = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        owner_text.set_valign(gtk4::Align::Center);
+        owner_text.append(&owner_name);
+        owner_text.append(&owner_followers);
+        // Only avatar + owner text open the space; the follow button sits outside
         // that click target. Long names ellipsize before wrapping.
         let owner_link = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(8)
+            .spacing(12)
             .halign(gtk4::Align::Start)
             .valign(gtk4::Align::Center)
             .css_classes([theme::DETAIL_OWNER])
             .build();
         owner_link.append(&avatar_ring);
-        owner_link.append(&owner_name);
+        owner_link.append(&owner_text);
         let follow_slot = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .valign(gtk4::Align::Center)
@@ -118,7 +139,7 @@ impl IntroPanel {
             .build();
         let owner_group = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(8)
+            .spacing(16)
             .valign(gtk4::Align::Center)
             .build();
         owner_group.append(&owner_link);
@@ -143,20 +164,31 @@ impl IntroPanel {
         let (views_box, stat_views) = stat_item(StatGlyph::Play);
         let (danmaku_box, stat_danmaku) = stat_item(StatGlyph::Danmaku);
         let (stat_date_box, stat_date) = stat_item(StatGlyph::Clock);
-        let stats_row = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(12)
-            .margin_top(0)
-            .valign(gtk4::Align::Center)
-            .css_classes([theme::DETAIL_STATS, "dim-label"])
-            .build();
+        let stats_row = WrapBox::new(4, 12);
+        stats_row.set_valign(gtk4::Align::Center);
+        stats_row.add_css_class(theme::DETAIL_STATS);
+        stats_row.add_css_class("dim-label");
         stats_row.append(&views_box);
         stats_row.append(&danmaku_box);
         stats_row.append(&stat_date_box);
 
+        let bvid_label = gtk4::Label::builder()
+            .xalign(0.0)
+            .halign(gtk4::Align::Start)
+            .visible(false)
+            .tooltip_text("点击复制 BV 号")
+            .css_classes(["dim-label", theme::DETAIL_STATS])
+            .build();
+        bvid_label.set_cursor_from_name(Some("pointer"));
+        let stats_col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        stats_col.set_valign(gtk4::Align::Center);
+        stats_col.set_halign(gtk4::Align::Start);
+        stats_col.append(&stats_row);
+        stats_col.append(&bvid_label);
+
         let meta_row = WrapBox::new(8, 12);
         meta_row.set_justify_between(true);
-        meta_row.append(&stats_row);
+        meta_row.append(&stats_col);
         meta_row.append(&owner_group);
 
         let actions = InteractBar::new(&ctx.interactions);
@@ -190,9 +222,16 @@ impl IntroPanel {
             .selectable(true)
             .lines(COLLAPSED_LINES)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
-            .margin_top(16)
             .css_classes([theme::DETAIL_DESC])
             .build();
+        let desc_layout: DescLayout = glib::Object::new();
+        let desc_bin = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .margin_top(16)
+            .visible(false)
+            .build();
+        desc_bin.set_layout_manager(Some(desc_layout.clone()));
+        desc_bin.append(&desc);
         let expand = gtk4::Button::builder()
             .label("展开")
             .css_classes(["flat", theme::DETAIL_EXPAND])
@@ -231,7 +270,7 @@ impl IntroPanel {
         column.append(&meta_row);
         column.append(actions.widget());
         column.append(&tags);
-        column.append(&desc);
+        column.append(&desc_bin);
         column.append(&expand);
         let scroll = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -250,6 +289,9 @@ impl IntroPanel {
             widget: root.upcast(),
             avatar,
             owner_name,
+            owner_followers,
+            card_gen: Cell::new(0),
+            card_pending: Cell::new(false),
             owner_link: owner_link.clone(),
             owner_mid: Cell::new(0),
             owner_group,
@@ -262,7 +304,8 @@ impl IntroPanel {
             share,
             follow_slot,
             follow: RefCell::new(None),
-            stats_row,
+            stats_col,
+            bvid_label,
             stat_views,
             stat_danmaku,
             stat_date_box,
@@ -277,6 +320,10 @@ impl IntroPanel {
             tags,
             tags_bvid: RefCell::new(String::new()),
             desc,
+            full_desc: RefCell::new(String::new()),
+            desc_bin,
+            desc_layout,
+            desc_check_pending: Cell::new(false),
             expand,
             expanded: Cell::new(false),
             mapped: Cell::new(false),
@@ -285,6 +332,14 @@ impl IntroPanel {
             me: OnceCell::new(),
         });
         let _ = this.me.set(Rc::downgrade(&this));
+        {
+            let weak = Rc::downgrade(&this);
+            *this.desc_layout.imp().on_width.borrow_mut() = Some(Box::new(move || {
+                if let Some(this) = weak.upgrade() {
+                    this.schedule_desc_overflow_check();
+                }
+            }));
+        }
         {
             let weak = Rc::downgrade(&this);
             on_first_map(&this.widget, move || {
@@ -297,6 +352,27 @@ impl IntroPanel {
                     this.load_tags(&bvid);
                 }
             });
+        }
+        {
+            let weak = Rc::downgrade(&this);
+            this.widget.connect_map(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.load_owner_card();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&this);
+            let click = gtk4::GestureClick::new();
+            click.connect_released(move |_, _, _, _| {
+                if let Some(this) = weak.upgrade()
+                    && !this.bvid.borrow().is_empty()
+                {
+                    this.widget.clipboard().set_text(&this.bvid.borrow());
+                    crate::toasts::show_replacing(&this.ctx.toasts, "已复制", &this.copy_toast);
+                }
+            });
+            this.bvid_label.add_controller(click);
         }
         {
             let weak = Rc::downgrade(&this);
@@ -464,6 +540,48 @@ impl IntroPanel {
         };
         self.widget.clipboard().set_text(&url);
         crate::toasts::show_replacing(&self.ctx.toasts, "已复制", &self.copy_toast);
+    }
+
+    fn bind_owner(&self, mid: i64) {
+        if self.owner_mid.replace(mid) == mid {
+            return;
+        }
+        self.card_gen.set(self.card_gen.get().wrapping_add(1));
+        self.owner_followers.set_visible(false);
+        self.card_pending.set(mid > 0);
+        self.owner_link
+            .set_cursor_from_name((mid > 0).then_some("pointer"));
+        self.bind_follow(mid);
+        if self.widget.is_mapped() {
+            self.load_owner_card();
+        }
+    }
+
+    // A change while hidden waits for the next map. Remapping the same UP
+    // keeps both a completed card and any request already in flight.
+    fn load_owner_card(&self) {
+        if !self.card_pending.replace(false) {
+            return;
+        }
+        let mid = self.owner_mid.get();
+        let generation = self.card_gen.get();
+        let client = self.ctx.client.clone();
+        let weak = self.weak();
+        glib::spawn_future_local(async move {
+            let result = runtime::spawn(async move { client.card(mid).await }).await;
+            let Some(this) = weak.upgrade() else { return };
+            if this.owner_mid.get() != mid || this.card_gen.get() != generation {
+                return;
+            }
+            match result {
+                Ok(Ok(card)) => {
+                    this.owner_followers
+                        .set_label(&format!("粉丝 {}", format_views(card.follower)));
+                    this.owner_followers.set_visible(true);
+                }
+                _ => tracing::debug!("owner card unavailable"),
+            }
+        });
     }
 
     /// Rebuild the follow button when the UP changes; hide it without a
@@ -674,7 +792,7 @@ impl IntroPanel {
                 self.pgc_season_id.set(0);
                 self.pgc_row.set_visible(false);
                 self.owner_group.set_visible(true);
-                self.stats_row.set_visible(true);
+                self.stats_col.set_visible(true);
                 self.meta_row.set_visible(true);
                 self._actions.widget().set_visible(true);
                 self.watch_later.set_visible(true);
@@ -688,15 +806,13 @@ impl IntroPanel {
                 self.pgc_channel
                     .set(bili_api::PgcChannel::from_season_type(season.season_type));
                 self.bvid.borrow_mut().clear();
+                self.bvid_label.set_visible(false);
                 self.tags_bvid.borrow_mut().clear();
                 self.clear_tags();
                 self.watch_state.set(WatchLater::Idle);
                 self.watch_later.set_visible(false);
                 let has_up = if let Some(up) = season.up_info.as_ref() {
-                    self.owner_mid.set(up.mid);
-                    self.owner_link
-                        .set_cursor_from_name((up.mid > 0).then_some("pointer"));
-                    self.bind_follow(up.mid);
+                    self.bind_owner(up.mid);
                     self.owner_name.set_label(&up.name);
                     self.avatar.set_text(Some(&up.name));
                     self.avatar
@@ -709,9 +825,7 @@ impl IntroPanel {
                     self.owner_group.set_visible(true);
                     true
                 } else {
-                    self.bind_follow(0);
-                    self.owner_mid.set(0);
-                    self.owner_link.set_cursor_from_name(None);
+                    self.bind_owner(0);
                     self.owner_name.set_label("");
                     self.avatar.set_text(None);
                     self.avatar
@@ -724,13 +838,13 @@ impl IntroPanel {
                     self.stat_views.set_label(&format_views(stat.views));
                     self.stat_danmaku.set_label(&format_views(stat.danmakus));
                     self.stat_date_box.set_visible(false);
-                    self.stats_row.set_visible(true);
+                    self.stats_col.set_visible(true);
                     true
                 } else {
                     self.stat_views.set_label("");
                     self.stat_danmaku.set_label("");
                     self.stat_date_box.set_visible(false);
-                    self.stats_row.set_visible(false);
+                    self.stats_col.set_visible(false);
                     false
                 };
                 self.meta_row.set_visible(has_up || has_stat);
@@ -744,16 +858,7 @@ impl IntroPanel {
                 self.phase.set_visible(true);
                 self.pgc_row.set_visible(true);
                 self.sync_pgc_follow_button();
-                let eval = season.evaluate.trim();
-                self.desc.set_label(eval);
-                self.desc.set_visible(!eval.is_empty());
-                self.expanded.set(false);
-                self.desc.set_lines(COLLAPSED_LINES);
-                self.desc.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                let long = eval.chars().count() > EXPAND_CHARS
-                    || eval.lines().count() > COLLAPSED_LINES as usize;
-                self.expand.set_visible(long && !eval.is_empty());
-                self.expand.set_label("展开");
+                self.apply_desc(&season.evaluate);
             }
         }
     }
@@ -764,10 +869,9 @@ impl IntroPanel {
     }
 
     fn bind(&self, info: &VideoInfo) {
-        self.owner_mid.set(info.owner_mid);
-        self.owner_link
-            .set_cursor_from_name((info.owner_mid > 0).then_some("pointer"));
-        self.bind_follow(info.owner_mid);
+        self.bind_owner(info.owner_mid);
+        self.bvid_label.set_label(&info.bvid);
+        self.bvid_label.set_visible(!info.bvid.is_empty());
         if *self.bvid.borrow() != info.bvid {
             *self.bvid.borrow_mut() = info.bvid.clone();
             self.archive_gen.set(self.archive_gen.get().wrapping_add(1));
@@ -797,16 +901,7 @@ impl IntroPanel {
             self.stat_date.set_label(&date);
             self.stat_date_box.set_visible(true);
         }
-        let desc = info.desc.trim();
-        self.desc.set_label(desc);
-        self.desc.set_visible(!desc.is_empty());
-        self.expanded.set(false);
-        self.desc.set_lines(COLLAPSED_LINES);
-        self.desc.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        let long =
-            desc.chars().count() > EXPAND_CHARS || desc.lines().count() > COLLAPSED_LINES as usize;
-        self.expand.set_visible(long && !desc.is_empty());
-        self.expand.set_label("展开");
+        self.apply_desc(&info.desc);
     }
 
     fn load_avatar(&self, name: &str, face: &str) {
@@ -817,7 +912,7 @@ impl IntroPanel {
             *self.request_url.borrow_mut() = None;
             return;
         }
-        let url = bili_api::cover_url(face, 80, 80);
+        let url = crate::cover_cache::avatar_url(face);
         *self.request_url.borrow_mut() = Some(url.clone());
         let avatar = self.avatar.downgrade();
         let request_url = Rc::clone(&self.request_url);
@@ -830,21 +925,99 @@ impl IntroPanel {
                 return;
             };
             if let Some(texture) = texture {
-                avatar.set_custom_image(Some(texture));
+                crate::cover_cache::set_avatar_image(&avatar, texture);
             }
         });
+    }
+
+    fn apply_desc(&self, raw: &str) {
+        let text = raw.trim();
+        *self.full_desc.borrow_mut() = text.to_owned();
+        self.expanded.set(false);
+        self.desc.set_lines(COLLAPSED_LINES);
+        self.desc.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        self.expand.set_label("展开");
+        if self.desc.label().as_str() != text {
+            self.desc.set_label(text);
+        }
+        self.desc_bin.set_visible(!text.is_empty());
+        if text.is_empty() {
+            self.expand.set_visible(false);
+            return;
+        }
+        self.desc_layout.imp().dirty.set(true);
+        if self.desc.width() > 0 {
+            self.sync_desc_overflow();
+        } else {
+            // Explicit newlines are the only safe lower bound before allocation.
+            self.expand
+                .set_visible(text.lines().count() > COLLAPSED_LINES as usize);
+        }
+        self.desc_bin.queue_allocate();
+    }
+
+    fn schedule_desc_overflow_check(&self) {
+        if self.desc_check_pending.replace(true) {
+            return;
+        }
+        let weak = self.weak();
+        glib::idle_add_local_once(move || {
+            if let Some(this) = weak.upgrade() {
+                this.desc_check_pending.set(false);
+                this.sync_desc_overflow();
+            }
+        });
+    }
+
+    fn sync_desc_overflow(&self) {
+        let width = self.desc.width();
+        if width <= 0 || !self.desc_bin.is_visible() {
+            return;
+        }
+        let full = self.full_desc.borrow();
+        let collapsed = collapse_to_lines(&self.desc, &full, width, COLLAPSED_LINES);
+        let overflows = collapsed.is_some();
+        if !overflows && self.expanded.get() {
+            self.expanded.set(false);
+            self.desc.set_lines(COLLAPSED_LINES);
+            self.desc.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            self.expand.set_label("展开");
+        }
+        let target = if self.expanded.get() {
+            full.as_str()
+        } else {
+            collapsed.as_deref().unwrap_or(full.as_str())
+        };
+        if self.desc.label().as_str() != target {
+            self.desc.set_label(target);
+        }
+        self.expand.set_visible(overflows);
     }
 
     fn toggle_expand(&self) {
         let next = !self.expanded.get();
         self.expanded.set(next);
+        let full = self.full_desc.borrow();
         if next {
             self.desc.set_lines(0);
             self.desc.set_ellipsize(gtk4::pango::EllipsizeMode::None);
+            if self.desc.label().as_str() != full.as_str() {
+                self.desc.set_label(&full);
+            }
             self.expand.set_label("收起");
         } else {
             self.desc.set_lines(COLLAPSED_LINES);
             self.desc.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            let width = self.desc.width();
+            let collapsed = if width > 0 {
+                collapse_to_lines(&self.desc, &full, width, COLLAPSED_LINES)
+            } else {
+                None
+            };
+            let target = collapsed.as_deref().unwrap_or(full.as_str());
+            if self.desc.label().as_str() != target {
+                self.desc.set_label(target);
+            }
             self.expand.set_label("展开");
         }
     }
@@ -868,6 +1041,8 @@ impl Panel for IntroPanel {
     }
 
     fn teardown(&self) {
+        self.card_pending.set(false);
+        self.card_gen.set(self.card_gen.get().wrapping_add(1));
         // Late tag / watch-later answers drop (toasts still show).
         self.archive_gen.set(self.archive_gen.get().wrapping_add(1));
     }
@@ -877,17 +1052,76 @@ fn pgc_phase_text(playback_status: &str) -> String {
     playback_status.to_owned()
 }
 
+type WidthObserver = Box<dyn Fn()>;
+
+mod desc_layout_imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct DescLayout {
+        pub(super) width: Cell<i32>,
+        pub(super) dirty: Cell<bool>,
+        pub(super) on_width: RefCell<Option<WidthObserver>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for DescLayout {
+        const NAME: &'static str = "BilinuxIntroDescLayout";
+        type Type = super::DescLayout;
+        type ParentType = gtk4::LayoutManager;
+    }
+
+    impl ObjectImpl for DescLayout {}
+
+    impl LayoutManagerImpl for DescLayout {
+        fn request_mode(&self, _widget: &gtk4::Widget) -> gtk4::SizeRequestMode {
+            gtk4::SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(
+            &self,
+            widget: &gtk4::Widget,
+            orientation: gtk4::Orientation,
+            for_size: i32,
+        ) -> (i32, i32, i32, i32) {
+            widget
+                .first_child()
+                .filter(|child| child.should_layout())
+                .map_or((0, 0, -1, -1), |child| child.measure(orientation, for_size))
+        }
+
+        fn allocate(&self, widget: &gtk4::Widget, width: i32, height: i32, baseline: i32) {
+            if let Some(child) = widget.first_child().filter(|child| child.should_layout()) {
+                child.allocate(width, height, baseline, None);
+            }
+            let width_changed = self.width.replace(width) != width;
+            let dirty = self.dirty.replace(false);
+            if width > 0
+                && (width_changed || dirty)
+                && let Some(on_width) = self.on_width.borrow().as_ref()
+            {
+                on_width();
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct DescLayout(ObjectSubclass<desc_layout_imp::DescLayout>) @extends gtk4::LayoutManager;
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    use super::{IntroPanel, pgc_phase_text};
+    use super::{COLLAPSED_LINES, IntroPanel, collapse_to_lines, pgc_phase_text};
     use crate::interact::Interactions;
     use crate::link_open::{LinkHooks, LinkRouter};
     use crate::panels::{DetailCtx, Panel};
     use crate::pgc_follow::PgcFollowStore;
     use crate::vod::VodContent;
+    use crate::widgets::stat_icon::{StatGlyph, StatIcon};
     use gtk4::prelude::*;
     use libadwaita as adw;
 
@@ -940,8 +1174,14 @@ mod tests {
     fn intro_pgc_follow_widget_checks() {
         adw::init().expect("display");
         crate::theme::install();
-        let client =
-            bili_api::Client::new(bili_api::ClientConfig::default()).expect("bili-api client");
+        let server = crate::vod::playback::tests::LocalMock::new(vec![(
+            "/x/web-interface/card",
+            vec![
+                serde_json::json!({"code":0,"data":{"card":{"mid":"12345","name":"UP"},"follower":678}}),
+                serde_json::json!({"code":0,"data":{"card":{"mid":"222","name":"PGC"},"follower":123}}),
+            ],
+        )]);
+        let client = server.client();
         let toasts = adw::ToastOverlay::new();
         let pgc_follow = PgcFollowStore::new();
         let season = test_season(42290, 1, true);
@@ -986,6 +1226,17 @@ mod tests {
         });
         let panel = IntroPanel::new(Rc::clone(&ctx));
 
+        // Before allocation, only explicit newlines prove overflow.
+        let description = "用于验证简介按实际宽度换行".repeat(6);
+        assert!(description.chars().count() > 75);
+        panel.apply_desc("一\n二\n三\n四");
+        assert!(panel.expand.is_visible());
+        panel.apply_desc(&description);
+        assert!(!panel.expand.is_visible());
+        panel.apply_desc("  ");
+        assert!(!panel.desc_bin.is_visible());
+        assert!(!panel.expand.is_visible());
+
         // Logged out -> visible, disabled, label 追番.
         assert!(panel.pgc_row.is_visible());
         assert!(panel.pgc_follow_btn.is_visible());
@@ -994,7 +1245,8 @@ mod tests {
 
         // Logged in & not followed -> suggested-action, enabled.
         pgc_follow.reset_identity(true, 1001);
-        let unfollowed = test_season(42290, 1, true);
+        let mut unfollowed = test_season(42290, 1, true);
+        unfollowed.evaluate = format!("  {description}  ");
         let cur = unfollowed.episodes[0].clone();
         let content = VodContent::Pgc {
             season: unfollowed,
@@ -1003,6 +1255,8 @@ mod tests {
         *ctx.content.borrow_mut() = content.clone();
         pgc_follow.seed_status(42290, Some(false));
         panel.on_video_changed(&content);
+        assert_eq!(panel.desc.label(), description);
+        assert!(!panel.expand.is_visible(), "PGC waits for its first width");
         assert!(panel.pgc_follow_btn.is_sensitive());
         assert!(panel.pgc_follow_btn.has_css_class("suggested-action"));
         assert_eq!(panel.pgc_follow_btn.label().as_deref(), Some("追番"));
@@ -1034,7 +1288,7 @@ mod tests {
             aid: 1,
             title: "t".into(),
             pic: String::new(),
-            desc: String::new(),
+            desc: description.clone(),
             pubdate: 1_766_660_000,
             owner_mid: 12345,
             owner_name: "测试UP主名称".into(),
@@ -1054,7 +1308,14 @@ mod tests {
         assert!(panel.meta_row.is_visible());
         assert!(panel.owner_group.is_visible());
         assert!(panel.follow_slot.is_visible());
-        assert!(panel.stats_row.is_visible());
+        assert!(panel.stats_col.is_visible());
+        assert!(panel.bvid_label.is_visible());
+        assert_eq!(panel.bvid_label.label(), "BV1GJ411x7h7");
+        assert!(!panel.bvid_label.is_selectable());
+        assert!(panel.bvid_label.has_css_class(crate::theme::DETAIL_STATS));
+        assert!(panel.bvid_label.has_css_class("dim-label"));
+        assert!(!panel.owner_followers.is_visible());
+        assert!(server.requests().is_empty());
 
         // No redundant "简介" header label and no `.bilinux-detail-title` label.
         fn walk(w: &gtk4::Widget, found_intro_hdr: &mut bool, found_title_cls: &mut bool) {
@@ -1093,6 +1354,8 @@ mod tests {
                 kind: String::new(),
             },
         ];
+        // Keep the first-map loader from replacing fixtures with live tags.
+        *panel.tags_bvid.borrow_mut() = panel.bvid.borrow().clone();
         panel.show_tags(&test_tags);
         let win = gtk4::Window::builder()
             .default_width(600)
@@ -1110,7 +1373,83 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
         };
-        pump(120);
+        pump(160);
+        assert!(panel.owner_followers.is_visible());
+        assert_eq!(panel.owner_followers.label(), "粉丝 678");
+        panel.on_video_changed(&archive);
+        assert!(panel.owner_followers.is_visible());
+        assert!(!panel.card_pending.get());
+        pump(50);
+        assert_eq!(panel.desc.width(), panel.desc_bin.width());
+        assert!(
+            collapse_to_lines(
+                &panel.desc,
+                &panel.full_desc.borrow(),
+                panel.desc.width(),
+                COLLAPSED_LINES
+            )
+            .is_none()
+        );
+        assert!(
+            !panel.expand.is_visible(),
+            "wide description fits three lines"
+        );
+
+        fn find_icon(widget: &gtk4::Widget, glyph: StatGlyph) -> Option<StatIcon> {
+            if let Some(icon) = widget.downcast_ref::<StatIcon>()
+                && icon.glyph() == glyph
+            {
+                return Some(icon.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(current) = child {
+                if let Some(icon) = find_icon(&current, glyph) {
+                    return Some(icon);
+                }
+                child = current.next_sibling();
+            }
+            None
+        }
+        let bv_font = panel.bvid_label.pango_context().font_description().unwrap();
+        assert_eq!(bv_font.size(), 14 * gtk4::pango::SCALE);
+        assert_eq!(
+            bv_font,
+            panel.stat_views.pango_context().font_description().unwrap()
+        );
+        let assert_toolbar = |wrapped: bool| {
+            let play = find_icon(panel.stats_col.upcast_ref(), StatGlyph::Play).expect("play icon");
+            let like = find_icon(panel._actions.widget().upcast_ref(), StatGlyph::Like)
+                .expect("like icon");
+            let play_bounds = play.compute_bounds(&panel.widget).expect("play bounds");
+            let like_bounds = like.compute_bounds(&panel.widget).expect("like bounds");
+            assert!(
+                (play_bounds.x() - like_bounds.x()).abs() <= 1.0,
+                "like must align with play: {like_bounds:?} vs {play_bounds:?}"
+            );
+            let bar = panel._actions.widget();
+            let end = panel._actions.end().compute_bounds(bar).unwrap();
+            assert!((end.x() + end.width() - bar.width() as f32).abs() <= 1.0);
+            assert!(
+                bar.compute_bounds(&panel.widget).unwrap().x() + bar.width() as f32
+                    <= panel.widget.width() as f32
+            );
+            assert_eq!(
+                end.y() >= 48.0,
+                wrapped,
+                "unexpected toolbar layout: {end:?}"
+            );
+            let watch = panel.watch_later.compute_bounds(bar).unwrap();
+            let share = panel.share.compute_bounds(bar).unwrap();
+            for button in [watch, share] {
+                assert!(
+                    button.width() >= 48.0 && button.height() >= 48.0,
+                    "{button:?}"
+                );
+                assert!(button.x() >= end.x() && button.x() + button.width() <= bar.width() as f32);
+            }
+            assert!(watch.x() + watch.width() <= share.x());
+        };
+        assert_toolbar(false);
 
         let tag1 = panel.tags.first_child().expect("first tag");
         let tag2 = tag1.next_sibling().expect("second tag");
@@ -1122,7 +1461,7 @@ mod tests {
         );
         let meta_w = panel.meta_row.width() as f32;
         let stats_b = panel
-            .stats_row
+            .stats_col
             .compute_bounds(&panel.meta_row)
             .expect("stats bounds");
         let owner_b = panel
@@ -1143,7 +1482,7 @@ mod tests {
         win.set_default_size(360, 400);
         pump(150);
         let stats_n = panel
-            .stats_row
+            .stats_col
             .compute_bounds(&panel.meta_row)
             .expect("stats narrow");
         let owner_n = panel
@@ -1154,6 +1493,141 @@ mod tests {
             owner_n.y() >= stats_n.y() + stats_n.height(),
             "owner_group must wrap cleanly on narrow panel: {stats_n:?} vs {owner_n:?}"
         );
+        assert!(
+            collapse_to_lines(
+                &panel.desc,
+                &panel.full_desc.borrow(),
+                panel.desc.width(),
+                COLLAPSED_LINES
+            )
+            .is_some()
+        );
+        assert!(panel.expand.is_visible(), "narrow description overflows");
+        assert!(panel.desc.label().ends_with('…'));
+        assert!(!panel.desc.label().ends_with("……"));
+        assert!(panel.desc.layout().line_count() <= COLLAPSED_LINES);
+        assert!(!panel.desc.layout().is_ellipsized());
+        assert!(panel.widget.width() <= 360);
+        assert_toolbar(false);
+
+        // Long counts must not force a wider window or clip the trailing actions.
+        let VodContent::Archive(mut popular) = archive.clone() else {
+            unreachable!()
+        };
+        popular.stat.like = 123_456;
+        popular.stat.coin = 8_888;
+        popular.stat.favorite = 98_765;
+        ctx.interactions.reset(&popular);
+        pump(120);
+        assert!(panel.widget.width() <= 360);
+        assert_toolbar(true);
+        panel.expand.emit_clicked();
+        assert!(panel.expanded.get());
+        assert_eq!(panel.desc.label(), description);
+        assert_eq!(panel.desc.ellipsize(), gtk4::pango::EllipsizeMode::None);
+        win.set_default_size(600, 400);
+        pump(160);
+        assert_toolbar(false);
+        assert!(
+            !panel.expanded.get(),
+            "widening must collapse a fitting description"
+        );
+        assert!(!panel.expand.is_visible());
+        assert_eq!(panel.desc.label(), description);
+        assert_eq!(panel.desc.lines(), COLLAPSED_LINES);
+        assert_eq!(panel.expand.label().as_deref(), Some("展开"));
+
+        // Multi-paragraph newline-separated descriptions must genuinely collapse
+        // to three total lines instead of displaying all lines alongside 展开.
+        let multiline = "00:00 开场\n01:20 正片\n05:40 总结\n09:00 彩蛋";
+        panel.apply_desc(multiline);
+        pump(120);
+        assert!(panel.expand.is_visible());
+        assert_eq!(panel.desc.layout().line_count(), COLLAPSED_LINES);
+        assert!(panel.desc.label().ends_with('…'));
+        assert!(!panel.desc.label().contains("彩蛋"));
+        panel.expand.emit_clicked();
+        pump(80);
+        assert_eq!(panel.desc.label(), multiline);
+        assert_eq!(panel.desc.layout().line_count(), 4);
+        panel.expand.emit_clicked();
+        pump(80);
+        assert_eq!(panel.desc.layout().line_count(), COLLAPSED_LINES);
+        assert!(!panel.desc.label().contains("彩蛋"));
+
+        // Content changes at a settled width must also remeasure; <75 chars
+        // can exceed three lines (wide CJK glyphs in a narrow allocation).
+        win.set_default_size(360, 400);
+        pump(160);
+        let short = "宽".repeat(74);
+        panel.apply_desc(&short);
+        pump(120);
+        assert!(
+            collapse_to_lines(
+                &panel.desc,
+                &panel.full_desc.borrow(),
+                panel.desc.width(),
+                COLLAPSED_LINES
+            )
+            .is_some()
+        );
+        assert!(panel.expand.is_visible());
+        assert!(panel.desc.label().ends_with('…'));
+        assert!(panel.desc.layout().line_count() <= COLLAPSED_LINES);
+        panel.apply_desc("简短简介");
+        pump(120);
+        assert!(!panel.expand.is_visible());
+        panel.apply_desc(" ");
+        pump(120);
+        assert!(
+            !panel.desc_bin.is_visible(),
+            "empty description hides its top margin"
+        );
+
+        let mut published = content.clone();
+        let VodContent::Pgc { season, .. } = &mut published else {
+            unreachable!()
+        };
+        season.up_info = Some(bili_api::PgcUpInfo {
+            mid: 222,
+            name: "PGC".into(),
+            avatar: String::new(),
+        });
+        panel.on_video_changed(&published);
+        assert!(!panel.bvid_label.is_visible());
+        assert!(!panel.owner_followers.is_visible());
+        pump(160);
+        assert!(panel.owner_followers.is_visible());
+        assert_eq!(panel.owner_followers.label(), "粉丝 123");
+
+        // Repeat real allocation checks through the PGC binding path.
+        panel.on_video_changed(&content);
+        assert!(!panel.bvid_label.is_visible());
+        assert!(!panel.owner_followers.is_visible());
+        assert_eq!(
+            server
+                .requests()
+                .iter()
+                .filter(|r| r.contains("/x/web-interface/card"))
+                .count(),
+            2
+        );
+        pump(160);
+        assert!(panel.expand.is_visible());
+        panel.expand.emit_clicked();
+        win.set_default_size(600, 400);
+        pump(160);
+        assert!(!panel.expand.is_visible());
+        assert!(!panel.expanded.get());
+        assert!(!panel.desc_check_pending.get());
+        let paints = Rc::new(Cell::new(0u32));
+        let clock = win.surface().expect("surface").frame_clock();
+        {
+            let paints = Rc::clone(&paints);
+            clock.connect_paint(move |_| paints.set(paints.get() + 1));
+        }
+        pump(300);
+        assert_eq!(paints.get(), 0, "settled intro must emit zero paints");
         win.destroy();
     }
 }

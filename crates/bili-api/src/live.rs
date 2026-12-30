@@ -49,6 +49,7 @@ pub struct LiveRoom {
     /// best-effort lookup failed.
     pub uname: Option<String>,
     pub uid: u64,
+    /// Popularity score from get_info, not a concurrent viewer count.
     pub online: Option<u64>,
     pub status: LiveStatus,
     /// `live_time` as sent (`YYYY-MM-DD hh:mm:ss`); `None` when not live.

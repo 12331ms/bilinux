@@ -25,14 +25,20 @@ const COVER_W: i32 = 102;
 const COVER_H: i32 = 64;
 const COVER_RADIUS: f32 = 8.0;
 
-/// Device-pixel request size for the cover at `scale`, each side rounded up
-/// to an even number.
+/// Device-pixel request size bucket for the small 16:10 cover, keeping the
+/// `width:height` ratio with even integer dimensions.
 fn request_size(scale: f64, width: i32, height: i32) -> (u32, u32) {
-    let even = |logical: i32| {
-        let c = (f64::from(logical) * scale.max(1.0)).ceil().max(1.0) as u32;
-        c + (c % 2)
+    let px = (f64::from(width) * scale.max(1.0)).ceil() as u32;
+    let min_w = match px {
+        0..=119 => 160,
+        120..=159 => 240,
+        160..=239 => 320,
+        _ => 480,
     };
-    (even(width), even(height))
+    let ratio = f64::from(height.max(1)) / f64::from(width.max(1));
+    let raw_h = (f64::from(min_w) * ratio).ceil().max(1.0) as u32;
+    let h = raw_h + (raw_h % 2);
+    (min_w, h)
 }
 
 mod imp {
@@ -130,11 +136,7 @@ mod imp {
             let Some(cache) = self.cache.borrow().clone() else {
                 return;
             };
-            let scale = self
-                .obj()
-                .native()
-                .and_then(|n| n.surface())
-                .map_or(1.0, |s| s.scale());
+            let scale = crate::cover_cache::widget_scale(&*self.obj());
             let (w, h) = request_size(
                 scale,
                 if self.narrow.get() { 80 } else { COVER_W },
@@ -267,12 +269,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn request_size_is_even_device_pixels() {
-        assert_eq!(request_size(1.0, 102, 64), (102, 64));
-        assert_eq!(request_size(1.25, 102, 64), (128, 80));
-        assert_eq!(request_size(1.5, 102, 64), (154, 96));
-        assert_eq!(request_size(2.0, 102, 64), (204, 128));
-        assert_eq!(request_size(0.5, 102, 64), (102, 64), "never below 1×");
-        assert_eq!(request_size(1.0, 80, 50), (80, 50));
+    fn request_size_snaps_to_sharp_even_buckets() {
+        assert_eq!(request_size(1.0, 102, 64), (160, 102));
+        assert_eq!(request_size(1.25, 102, 64), (240, 152));
+        assert_eq!(request_size(1.5, 102, 64), (240, 152));
+        assert_eq!(request_size(2.0, 102, 64), (320, 202));
+        assert_eq!(request_size(0.5, 102, 64), (160, 102), "never below 1×");
+        assert_eq!(request_size(1.0, 80, 50), (160, 100));
     }
 }

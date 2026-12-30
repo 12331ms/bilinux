@@ -439,10 +439,186 @@ fn pgc_detail_page_reuses_player_tree_and_rebinds_capabilities_widget_checks() {
     assert_eq!(server.count("/x/click-interface/web/heartbeat"), 0);
 }
 
+fn orientation_info(bvid: &str, aid: u64, cid: u64, w: u32, h: u32) -> bili_api::VideoInfo {
+    bili_api::VideoInfo {
+        bvid: bvid.into(),
+        aid,
+        title: format!("video {bvid}"),
+        pic: String::new(),
+        owner_name: "UP".into(),
+        owner_mid: 1,
+        owner_face: String::new(),
+        pages: vec![bili_api::VideoPage {
+            page: 1,
+            cid,
+            part: "P1".into(),
+            duration: 30,
+            width: w,
+            height: h,
+        }],
+        desc: String::new(),
+        pubdate: 0,
+        stat: Default::default(),
+        season: None,
+        copyright: 1,
+    }
+}
+
+#[test]
+#[ignore = "Xvfb only, local media and isolated profile"]
+fn portrait_real_panels_fit() {
+    use crate::layout_config::Node;
+    use crate::pages::settings::tests::{isolate_widget_test, settle};
+    if isolate_widget_test("pages::detail::tests::portrait_real_panels_fit") {
+        return;
+    }
+    adw::init().unwrap();
+    crate::pin_c_numeric_locale();
+    crate::theme::install();
+    let profile = crate::config::config_dir();
+    // A small raw 9:16 stream lets libmpv report its own DAR without a
+    // network source, encoder dependency or hardware decoder.
+    let media = profile.join("portrait.y4m");
+    let mut frames = b"YUV4MPEG2 W90 H160 F1:1 Ip A1:1 C420jpeg\n".to_vec();
+    for _ in 0..30 {
+        frames.extend_from_slice(b"FRAME\n");
+        frames.resize(frames.len() + 90 * 160 * 3 / 2, 128);
+    }
+    std::fs::write(&media, frames).unwrap();
+    let audio = profile.join("portrait.wav");
+    silent_wav(&audio);
+    let mut dash = local_dash(archive_body(), media.to_str().unwrap(), false);
+    for item in dash["data"]["dash"]["audio"].as_array_mut().unwrap() {
+        item["baseUrl"] = serde_json::json!(audio);
+        item["base_url"] = serde_json::json!(audio);
+    }
+    let server = LocalMock::new(vec![
+        ("/x/player/wbi/playurl", vec![dash; 2]),
+        (
+            "/x/player/wbi/v2",
+            vec![serde_json::json!({"code":0,"data":{"subtitle":{"subtitles":[]}}}); 2],
+        ),
+    ]);
+    for cramped in [false, true] {
+        let mut info = orientation_info("BV1port01", 103, 203, 1080, 1920);
+        info.stat.view = 9876543;
+        info.stat.danmaku = 123456;
+        info.pubdate = 1700000000;
+        info.owner_name = "这是非常长的测试用户名".into();
+        let prepared = run(vod::prepare_cid(
+            server.client(),
+            info,
+            203,
+            Preference::default(),
+            ProgressMode::switch(true, false),
+        ))
+        .unwrap();
+        let mut config = crate::layout_config::LayoutConfig::default();
+        if cramped {
+            let Node::Split { ratio, start, .. } = &mut config.detail.portrait.root else {
+                panic!()
+            };
+            *ratio = 0.5857;
+            let Node::Split { ratio, .. } = start.as_mut() else {
+                panic!()
+            };
+            *ratio = 0.7484;
+        }
+        let (page, window) = configured_page(prepared, &profile, config);
+        window.set_decorated(false);
+        let (initial_w, initial_h) = if cramped { (1070, 735) } else { (730, 961) };
+        window.set_default_size(initial_w, initial_h);
+        window.present();
+        pump(|| page.player_page.test_session().borrow().is_loaded());
+        pump(|| page.player_page.video_display_aspect().is_some());
+        assert!((page.player_page.video_display_aspect().unwrap() - 9.0 / 16.0).abs() < 0.001);
+        assert_eq!(page.test_kind(), DetailKind::Portrait);
+        let video = page.player_page.widget();
+        let surface = &page.chrome.as_ref().unwrap().surface;
+        let outer = surface
+            .first_child()
+            .unwrap()
+            .downcast::<gtk4::Paned>()
+            .unwrap();
+        let inner = outer
+            .start_child()
+            .unwrap()
+            .downcast::<gtk4::Paned>()
+            .unwrap();
+        let left = inner.start_child().unwrap();
+        let right = outer.end_child().unwrap();
+        settle(250);
+        let dw = initial_w - outer.width();
+        let dh = initial_h - outer.height();
+        // Include a capped first allocation and a height-only resize.
+        let initial = (outer.width(), outer.height());
+        for (w, h) in [
+            initial,
+            (1440, initial.1),
+            (1060, 674),
+            (1200, 720),
+            (1440, 900),
+            (1440, 1080),
+            (1920, 1080),
+            (720, 900),
+            (1440, 900),
+        ] {
+            outer.set_size_request(w, h);
+            window.set_default_size(w + dw, h + dh);
+            settle(250);
+            let min = |x: &gtk4::Widget| x.measure(gtk4::Orientation::Horizontal, outer.height()).0;
+            eprintln!(
+                "portrait cramped={cramped} requested={w}x{h} detail={}x{} min={}/{} allocated={}/{}/{} expected={:.1} positions={}/{}",
+                outer.width(),
+                outer.height(),
+                min(&left),
+                min(&right),
+                left.width(),
+                video.width(),
+                right.width(),
+                video.height() as f64 * 9.0 / 16.0,
+                inner.position(),
+                outer.position()
+            );
+            assert_eq!((outer.width(), outer.height()), (w, h));
+            assert!(min(&left) <= 240 && min(&right) <= 240);
+            let handles = outer.width() - left.width() - video.width() - right.width();
+            let expected = (h * 9 / 16).min(w - min(&left) - min(&right) - handles);
+            assert!((video.width() - expected).abs() <= 1);
+        }
+        page.teardown();
+        window.destroy();
+    }
+}
+
 fn readonly_page(
     prepared: PreparedVod,
     profile: &std::path::Path,
     panels: bool,
+) -> (Rc<DetailPage>, adw::ApplicationWindow) {
+    use crate::layout_config::{Node, Orientation};
+    let mut config = crate::layout_config::LayoutConfig::default();
+    config.detail.landscape.root = if panels {
+        Node::Split {
+            orientation: Orientation::Vertical,
+            ratio: 0.6,
+            start: Box::new(Node::Panel(PanelId::Video)),
+            end: Box::new(Node::Split {
+                orientation: Orientation::Horizontal,
+                ratio: 0.5,
+                start: Box::new(Node::Panel(PanelId::Comments)),
+                end: Box::new(Node::Panel(PanelId::Related)),
+            }),
+        }
+    } else {
+        Node::Panel(PanelId::Video)
+    };
+    configured_page(prepared, profile, config)
+}
+fn configured_page(
+    prepared: PreparedVod,
+    profile: &std::path::Path,
+    config: crate::layout_config::LayoutConfig,
 ) -> (Rc<DetailPage>, adw::ApplicationWindow) {
     let client = prepared.session.client();
     let player = player::Player::new(&player::PlayerOptions {
@@ -471,23 +647,6 @@ fn readonly_page(
             toast: Rc::new(|_| {}),
         },
     );
-    use crate::layout_config::{Node, Orientation};
-    let mut config = crate::layout_config::LayoutConfig::default();
-    config.detail.landscape.root = if panels {
-        Node::Split {
-            orientation: Orientation::Vertical,
-            ratio: 0.6,
-            start: Box::new(Node::Panel(PanelId::Video)),
-            end: Box::new(Node::Split {
-                orientation: Orientation::Horizontal,
-                ratio: 0.5,
-                start: Box::new(Node::Panel(PanelId::Comments)),
-                end: Box::new(Node::Panel(PanelId::Related)),
-            }),
-        }
-    } else {
-        Node::Panel(PanelId::Video)
-    };
     let page = DetailPage::new(DetailOpen {
         player,
         prepared,
@@ -1955,10 +2114,7 @@ fn pgc_interactions_danmaku_comments_share_and_up_info_widget_checks() {
     assert_eq!(sender.test_target_vod(), Some((4001, 5001)));
 
     // Post PGC danmaku via actual entry widget.
-    let dm_entry = widgets(&sender.root.clone().upcast())
-        .into_iter()
-        .find_map(|w| w.downcast::<gtk4::Entry>().ok())
-        .expect("sender entry");
+    let dm_entry = sender.test_entry();
     dm_entry.set_text("hello pgc danmaku");
     dm_entry.emit_activate();
     pump(|| server.post_bodies("/x/v2/dm/post").len() == 1);
@@ -2224,29 +2380,6 @@ fn detail_orientation_rebuild_reuses_player_and_defers_fullscreen() {
     let media_str = media.to_str().expect("utf8 path");
     let dash_body = local_dash(archive_body(), media_str, false);
 
-    let make_info = |bvid: &str, aid: u64, cid: u64, w: u32, h: u32| bili_api::VideoInfo {
-        bvid: bvid.into(),
-        aid,
-        title: format!("video {bvid}"),
-        pic: String::new(),
-        owner_name: "UP".into(),
-        owner_mid: 1,
-        owner_face: String::new(),
-        pages: vec![bili_api::VideoPage {
-            page: 1,
-            cid,
-            part: "P1".into(),
-            duration: 30,
-            width: w,
-            height: h,
-        }],
-        desc: String::new(),
-        pubdate: 0,
-        stat: Default::default(),
-        season: None,
-        copyright: 1,
-    };
-
     let server = LocalMock::new(vec![
         (
             "/x/player/wbi/playurl",
@@ -2271,7 +2404,7 @@ fn detail_orientation_rebuild_reuses_player_and_defers_fullscreen() {
     let prep = |bvid: &str, aid: u64, cid: u64, w: u32, h: u32| {
         run(vod::prepare_cid(
             server.client(),
-            make_info(bvid, aid, cid, w, h),
+            orientation_info(bvid, aid, cid, w, h),
             cid,
             Preference::default(),
             ProgressMode::switch(true, false),
@@ -3044,7 +3177,7 @@ fn player_focus_parking_click_recovery_and_idle_paints_widget_checks() {
 
     // Root page simulates SearchPage with a focused SearchEntry.
     let search_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    let search_entry = gtk4::SearchEntry::new();
+    let search_entry = crate::widgets::search_entry::new("搜索关键词，回车");
     search_box.append(&search_entry);
     let root_page = adw::NavigationPage::with_tag(&search_box, "Search", "search");
     nav.add(&root_page);
@@ -3207,7 +3340,7 @@ fn player_focus_parking_click_recovery_and_idle_paints_widget_checks() {
     let cx = f64::from(player_root.width()) / 2.0;
     let cy = f64::from(player_root.height()) / 2.0;
 
-    // 2a. Focus on a normal button (HeaderBar back button / intro button) -> click video returns focus without pausing.
+    // 2a. Focus on a normal button (HeaderBar back button / intro button) -> press recovers focus immediately, release toggles once.
     let nav_root = page.nav_page.child().expect("nav child");
     let normal_btn = widgets(&nav_root)
         .into_iter()
@@ -3229,11 +3362,20 @@ fn player_focus_parking_click_recovery_and_idle_paints_widget_checks() {
     assert_eq!(
         player.get::<bool>("pause").expect("pause"),
         pause_before_click,
-        "single click on video picture must not toggle pause"
+        "press must wait for release"
+    );
+
+    primary_click.emit_by_name::<()>("released", &[&1i32, &cx, &cy]);
+    settle(280);
+    assert_eq!(player.get::<bool>("pause").unwrap(), !pause_before_click);
+    assert!(
+        widgets(&player_root)
+            .iter()
+            .any(|w| w.has_css_class("bilinux-osd-bottom") && w.is_mapped())
     );
 
     // 2b. Focus on ReplyComposer (TextView) with draft text -> shortcuts proceed while typing,
-    //     clicking video returns focus to player while preserving draft text and pause state.
+    //     clicking video returns focus to player while preserving draft text.
     let composer_tv = widgets(&nav_root)
         .into_iter()
         .filter_map(|w| w.downcast::<gtk4::TextView>().ok())
@@ -3255,7 +3397,7 @@ fn player_focus_parking_click_recovery_and_idle_paints_widget_checks() {
     );
     assert_eq!(
         player.get::<bool>("pause").expect("pause"),
-        pause_before_click
+        !pause_before_click
     );
     primary_click.emit_by_name::<()>("pressed", &[&1i32, &cx, &cy]);
     assert_eq!(
@@ -3272,7 +3414,14 @@ fn player_focus_parking_click_recovery_and_idle_paints_widget_checks() {
     );
     assert_eq!(
         player.get::<bool>("pause").expect("pause"),
-        pause_before_click
+        !pause_before_click
+    );
+    primary_click.emit_by_name::<()>("released", &[&1i32, &cx, &cy]);
+    settle(280);
+    assert_eq!(player.get::<bool>("pause").unwrap(), pause_before_click);
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+        "hello draft"
     );
     assert_eq!(
         page.player_page

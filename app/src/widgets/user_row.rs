@@ -151,10 +151,7 @@ mod imp {
             obj.append(&lines);
             obj.append(&self.more);
 
-            let items = gtk4::Box::builder()
-                .orientation(gtk4::Orientation::Vertical)
-                .spacing(2)
-                .build();
+            let items = crate::widgets::popup_menu::body();
             let set_groups_btn = menu_item_button("设置分组…");
             {
                 let weak = obj.downgrade();
@@ -168,7 +165,7 @@ mod imp {
                     }
                 });
             }
-            let sep = gtk4::Separator::new(gtk4::Orientation::Horizontal);
+            let sep = crate::widgets::popup_menu::separator();
             let unfollow_btn = menu_item_button("取关");
             {
                 let weak = obj.downgrade();
@@ -186,8 +183,7 @@ mod imp {
             items.append(&sep);
             items.append(&unfollow_btn);
 
-            let popover = gtk4::Popover::builder().has_arrow(false).build();
-            popover.set_child(Some(&items));
+            let popover = crate::widgets::popup_menu::popover(&items);
             {
                 let weak = obj.downgrade();
                 popover.connect_show(move |_| {
@@ -213,11 +209,7 @@ mod imp {
 }
 
 fn menu_item_button(label: &str) -> gtk4::Button {
-    gtk4::Button::builder()
-        .child(&gtk4::Label::builder().label(label).xalign(0.0).build())
-        .css_classes(["flat"])
-        .hexpand(true)
-        .build()
+    crate::widgets::popup_menu::text_button(label)
 }
 
 glib::wrapper! {
@@ -301,7 +293,7 @@ impl UserRow {
             *imp.request_url.borrow_mut() = None;
             return;
         }
-        let url = bili_api::cover_url(data.face, 96, 96);
+        let url = crate::cover_cache::avatar_url(data.face);
         *imp.request_url.borrow_mut() = Some(url.clone());
         let alive_weak = self.downgrade();
         let alive_guard = url.clone();
@@ -319,7 +311,7 @@ impl UserRow {
                     && row.imp().request_url.borrow().as_deref() == Some(guard.as_str())
                     && let Some(texture) = texture
                 {
-                    row.imp().avatar.set_custom_image(Some(texture));
+                    crate::cover_cache::set_avatar_image(&row.imp().avatar, texture);
                 }
             },
         );

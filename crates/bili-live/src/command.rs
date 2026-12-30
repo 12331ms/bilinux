@@ -1,7 +1,7 @@
 //! Command projection: `op 5` JSON body → [`LiveDanmakuEvent`],
 //! [`LiveScEvent`] or a counted drop. Only `cmd` is used for dispatch;
-//! everything except `DANMU_MSG` and the three Super Chat commands is counted
-//! by name and discarded.
+//! danmaku, Super Chats and audience counts are projected; other
+//! commands are counted by name and discarded.
 
 use std::time::Instant;
 
@@ -20,6 +20,12 @@ pub(crate) const CMD_NAME_MAX: usize = 64;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Projected {
     Danmaku(LiveDanmakuEvent),
+    /// Cumulative viewers from `WATCHED_CHANGE`, never concurrent viewers.
+    Watched(u64),
+    /// Concurrent viewers from `ONLINE_RANK_COUNT.data.online_count`.
+    Online(u64),
+    /// A supported legacy command with no usable audience field.
+    Ignored,
     /// `SUPER_CHAT_MESSAGE` / `_JPN` / `_DELETE`.
     SuperChat(LiveScEvent),
     /// A command this crate does not project, by (truncated) name.
@@ -27,8 +33,8 @@ pub(crate) enum Projected {
     /// `DANMU_MSG` with a server mode we do not draw (e.g. 6 reverse, 7
     /// advanced).
     UnsupportedMode,
-    /// Not JSON, no `cmd`, or a `DANMU_MSG` / Super Chat command with
-    /// missing / mistyped fields.
+    /// Not JSON, no `cmd`, or a supported command with missing / mistyped
+    /// required fields.
     Malformed,
 }
 
@@ -54,11 +60,48 @@ fn sc_data(body: &[u8]) -> Option<Value> {
         .map(|e| e.data)
 }
 
+/// Missing online counts are compatible legacy messages; a present field
+/// must be an unsigned integer (including zero), never null or a string.
+fn present_u64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(d).map(Some)
+}
+
 pub(crate) fn project(body: &[u8], received: Instant) -> Projected {
     let Ok(env) = serde_json::from_slice::<Envelope>(body) else {
         return Projected::Malformed;
     };
     match env.cmd.as_str() {
+        "ONLINE_RANK_COUNT" => {
+            #[derive(Deserialize)]
+            struct OnlineData {
+                #[serde(default, deserialize_with = "present_u64")]
+                online_count: Option<u64>,
+            }
+            #[derive(Deserialize)]
+            struct OnlineEnvelope {
+                data: OnlineData,
+            }
+            return serde_json::from_slice::<OnlineEnvelope>(body).map_or(
+                Projected::Malformed,
+                |e| {
+                    e.data
+                        .online_count
+                        .map_or(Projected::Ignored, Projected::Online)
+                },
+            );
+        }
+        "WATCHED_CHANGE" => {
+            #[derive(Deserialize)]
+            struct WatchedData {
+                num: u64,
+            }
+            #[derive(Deserialize)]
+            struct WatchedEnvelope {
+                data: WatchedData,
+            }
+            return serde_json::from_slice::<WatchedEnvelope>(body)
+                .map_or(Projected::Malformed, |e| Projected::Watched(e.data.num));
+        }
         "SUPER_CHAT_MESSAGE" | "SUPER_CHAT_MESSAGE_JPN" => {
             return sc_data(body)
                 .and_then(|data| super_chat(&data))
@@ -455,6 +498,85 @@ pub(crate) mod tests {
 
     fn proj(v: &Value) -> Projected {
         project(&serde_json::to_vec(v).expect("json"), Instant::now())
+    }
+
+    #[test]
+    fn watched_count_is_numeric_and_distinct_from_popularity_and_rank() {
+        for count in [0, 12_345, u64::MAX] {
+            assert_eq!(
+                proj(&json!({"cmd": "WATCHED_CHANGE", "data": {"num": count}})),
+                Projected::Watched(count)
+            );
+        }
+        for data in [
+            json!({}),
+            json!({"num": -1}),
+            json!({"num": "123"}),
+            json!(null),
+        ] {
+            assert_eq!(
+                proj(&json!({"cmd": "WATCHED_CHANGE", "data": data})),
+                Projected::Malformed
+            );
+        }
+        assert_eq!(
+            proj(&json!({"cmd": "ONLINE_RANK_COUNT", "data": {"count": 42}})),
+            Projected::Ignored,
+            "legacy rank counts must not become audience updates"
+        );
+    }
+
+    #[test]
+    fn online_count_uses_only_the_unsigned_numeric_online_field() {
+        for count in [0, 137, 11_072, u64::MAX] {
+            assert_eq!(
+                proj(&json!({"cmd": "ONLINE_RANK_COUNT", "data": {
+                    "count": 42, "online_count": count, "online_count_text": "1万+"
+                }})),
+                Projected::Online(count)
+            );
+        }
+        for data in [
+            json!({}),
+            json!({"count": 42}),
+            json!({"online_count_text": "1万+"}),
+        ] {
+            assert_eq!(
+                proj(&json!({"cmd": "ONLINE_RANK_COUNT", "data": data})),
+                Projected::Ignored
+            );
+        }
+        for value in [
+            json!(-1),
+            json!(1.5),
+            json!(137.0),
+            json!("137"),
+            json!(true),
+            json!(null),
+            json!({}),
+            json!([]),
+        ] {
+            assert_eq!(
+                proj(&json!({"cmd": "ONLINE_RANK_COUNT", "data": {
+                    "online_count": value, "count": 42, "online_count_text": "1万+"
+                }})),
+                Projected::Malformed,
+                "invalid online_count {value}"
+            );
+        }
+        for value in [
+            json!({"cmd": "ONLINE_RANK_COUNT"}),
+            json!({"cmd": "ONLINE_RANK_COUNT", "data": null}),
+        ] {
+            assert_eq!(proj(&value), Projected::Malformed);
+        }
+        assert_eq!(
+            project(
+                br#"{"cmd":"ONLINE_RANK_COUNT","data":{"online_count":}}"#,
+                Instant::now()
+            ),
+            Projected::Malformed
+        );
     }
 
     #[test]

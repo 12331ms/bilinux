@@ -145,11 +145,11 @@ mod imp {
             }
             row.append(&all);
             let scrolled = gtk4::ScrolledWindow::builder()
-                .hscrollbar_policy(gtk4::PolicyType::Automatic)
+                .hscrollbar_policy(gtk4::PolicyType::Always)
                 .vscrollbar_policy(gtk4::PolicyType::Never)
                 .margin_start(32)
                 .margin_end(32)
-                .overlay_scrolling(true)
+                .overlay_scrolling(false)
                 .propagate_natural_height(true)
                 .child(&row)
                 .build();
@@ -344,11 +344,11 @@ impl DynUpStrip {
         button.add_controller(secondary);
 
         if !up.face.is_empty() {
-            let url = bili_api::cover_url(&up.face, 80, 80);
+            let url = crate::cover_cache::avatar_url(&up.face);
             let weak = avatar.downgrade();
             cache.request_once(&url, move |texture| {
                 if let (Some(avatar), Some(texture)) = (weak.upgrade(), texture) {
-                    avatar.set_custom_image(Some(texture));
+                    crate::cover_cache::set_avatar_image(&avatar, texture);
                 }
             });
         }
@@ -515,6 +515,12 @@ mod tests {
                 .unwrap()
                 .has_css_class(crate::theme::UP_STRIP_SCROLL)
         );
+        let scrolled = strip.imp().scrolled.get().unwrap();
+        assert!(
+            !scrolled.is_overlay_scrolling(),
+            "scrollbar must reserve its own lane"
+        );
+        assert_eq!(scrolled.hscrollbar_policy(), gtk4::PolicyType::Always);
         strip.set_items(&[up(1, true), up(2, false)], None, &cache);
         strip.set_columns(1);
         assert_eq!(

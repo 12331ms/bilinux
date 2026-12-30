@@ -533,7 +533,7 @@ fn build_list(items: &gio::ListStore, cache: &Rc<CoverCache>) -> gtk4::ListView 
         if !data.user.face.is_empty()
             && let Some(cache) = cache.upgrade()
         {
-            let url = bili_api::cover_url(&data.user.face, 64, 64);
+            let url = crate::cover_cache::avatar_url(&data.user.face);
             let expected = object.downgrade();
             let weak_item = item.downgrade();
             let avatar = row.avatar.downgrade();
@@ -542,7 +542,7 @@ fn build_list(items: &gio::ListStore, cache: &Rc<CoverCache>) -> gtk4::ListView 
                     && item.item().as_ref() == expected.upgrade().as_ref().map(|o| o.upcast_ref())
                     && let (Some(avatar), Some(texture)) = (avatar.upgrade(), texture)
                 {
-                    avatar.set_custom_image(Some(texture));
+                    crate::cover_cache::set_avatar_image(&avatar, texture);
                 }
             });
         }

@@ -6,7 +6,7 @@
 //!   widths (clamped to container width) and wrap cleanly onto the next row,
 //!   leaving tag chips compact and symmetrically padded.
 //! - Justify-between mode (`justify_between = true`): used for `IntroPanel`'s
-//!   `[stats_row, owner_group]` row so the trailing item aligns flush to the
+//!   metadata and interaction rows so the trailing item aligns flush to the
 //!   right edge when both fit (allowing long ellipsizable items down to
 //!   [`JUSTIFY_FIT_FLOOR`]) and wraps cleanly to the next row on narrow widths.
 
@@ -248,7 +248,18 @@ mod layout_imp {
                 let for_w = p.width.max(items[p.index].min_w);
                 let h = child_heights[slot];
                 let y = row_y[p.row] + (row_heights[p.row] - h) / 2;
-                children[p.index].size_allocate(&gtk4::Allocation::new(p.x, y, for_w, h), -1);
+                let child = &children[p.index];
+                // A trailing group with explicit end alignment keeps its
+                // edge even when it wraps onto a row of its own.
+                let x = if self.justify_between.get()
+                    && p.index + 1 == children.len()
+                    && child.halign() == gtk4::Align::End
+                {
+                    (width - for_w).max(p.x)
+                } else {
+                    p.x
+                };
+                child.size_allocate(&gtk4::Allocation::new(x, y, for_w, h), -1);
             }
         }
     }
@@ -310,7 +321,8 @@ impl WrapBox {
     }
 
     /// Enable or disable right-edge alignment for the trailing item on rows
-    /// containing two or more items.
+    /// containing two or more items. An explicit end-aligned last child
+    /// keeps that alignment when wrapped onto its own row.
     pub fn set_justify_between(&self, enabled: bool) {
         if let Some(layout) = self.layout_manager().and_downcast::<WrapLayout>()
             && layout.imp().justify_between.replace(enabled) != enabled

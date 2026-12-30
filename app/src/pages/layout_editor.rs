@@ -1389,26 +1389,22 @@ impl LayoutEditor {
         if others.is_empty() {
             return btn.upcast();
         }
-        let pop = gtk4::Popover::builder().has_arrow(false).build();
-        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-        col.set_margin_start(8);
-        col.set_margin_end(8);
-        col.set_margin_top(8);
-        col.set_margin_bottom(8);
+        let col = crate::widgets::popup_menu::body();
+        let pop = crate::widgets::popup_menu::popover(&col);
         for other in others {
-            let item = gtk4::Button::with_label(other.title());
-            item.add_css_class("flat");
+            let item = crate::widgets::popup_menu::text_button(other.title());
             let this = Rc::downgrade(self);
-            let popover = pop.clone();
+            let popover = pop.downgrade();
             item.connect_clicked(move |_| {
-                popover.popdown();
+                if let Some(popover) = popover.upgrade() {
+                    popover.popdown();
+                }
                 if let Some(this) = this.upgrade() {
                     this.apply_tree(move |d| d.swap_panels(id, other));
                 }
             });
             col.append(&item);
         }
-        pop.set_child(Some(&col));
         btn.set_popover(Some(&pop));
         btn.upcast()
     }

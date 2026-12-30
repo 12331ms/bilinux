@@ -502,20 +502,26 @@ pub fn header_state_text(state: LiveState, opened_offline: bool) -> String {
 }
 
 /// Structured info-line segments for the live info panel: room id, optional
-/// online count, and optional live duration (each wraps intact).
+/// concurrent viewers, popularity, cumulative viewers, and live duration (each wraps intact).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveInfoParts {
     pub room_id: String,
-    pub online: Option<String>,
+    pub popularity: Option<String>,
+    pub concurrent: Option<String>,
+    pub watched: Option<String>,
     pub elapsed: Option<String>,
 }
 
-/// Room panel info segments: room id, online count and live duration (each
+/// Room panel info segments: room id, popularity, cumulative viewers and live duration (each
 /// only when known). `now_unix` is read once per room refresh, so the
 /// duration only moves with the 30 s refresh.
-pub fn header_info_parts(room: &LiveRoom, now_unix: i64) -> LiveInfoParts {
+pub fn header_info_parts(
+    room: &LiveRoom,
+    now_unix: i64,
+    audience: bili_live::LiveAudience,
+) -> LiveInfoParts {
     let room_id = format!("房间号 {}", room.room_id);
-    let online = room
+    let popularity = room
         .online
         .map(|n| format!("人气 {}", crate::feed_model::format_views(n)));
     let elapsed = (room.status == LiveStatus::Live)
@@ -525,25 +531,47 @@ pub fn header_info_parts(room: &LiveRoom, now_unix: i64) -> LiveInfoParts {
         .map(live_elapsed_text);
     LiveInfoParts {
         room_id,
-        online,
+        popularity,
+        concurrent: audience.online.map(online_text),
+        watched: audience.watched.map(watched_text),
         elapsed,
     }
 }
 
-/// Room panel info line: room id, online count and live duration (each
+/// Room panel info line: room id, popularity, cumulative viewers and live duration (each
 /// only when known). `now_unix` is read once per room refresh, so the
 /// duration only moves with the 30 s refresh.
 #[cfg_attr(not(test), allow(dead_code))]
-pub fn header_info_text(room: &LiveRoom, now_unix: i64) -> String {
-    let parts = header_info_parts(room, now_unix);
+pub fn header_info_text(
+    room: &LiveRoom,
+    now_unix: i64,
+    audience: bili_live::LiveAudience,
+) -> String {
+    let parts = header_info_parts(room, now_unix, audience);
     let mut items = vec![parts.room_id];
-    if let Some(online) = parts.online {
-        items.push(online);
+    if let Some(concurrent) = parts.concurrent {
+        items.push(concurrent);
+    }
+    if let Some(popularity) = parts.popularity {
+        items.push(popularity);
+    }
+    if let Some(watched) = parts.watched {
+        items.push(watched);
     }
     if let Some(elapsed) = parts.elapsed {
         items.push(elapsed);
     }
-    items.join(" · ")
+    items.join(" | ")
+}
+
+/// Platform-reported concurrent viewers from ONLINE_RANK_COUNT.online_count.
+pub fn online_text(count: u64) -> String {
+    format!("{} 人在线", crate::feed_model::format_views(count))
+}
+
+/// Cumulative viewers reported by WATCHED_CHANGE, not concurrent online users.
+pub fn watched_text(count: u64) -> String {
+    format!("累计 {} 人看过", crate::feed_model::format_views(count))
 }
 
 /// Whole minutes since `live_time` (`YYYY-MM-DD hh:mm:ss`, UTC+8 as the
@@ -1178,25 +1206,102 @@ mod tests {
     }
 
     #[test]
+    fn online_count_uses_shared_number_format_and_explicit_units() {
+        assert_eq!(online_text(0), "0 人在线");
+        assert_eq!(online_text(137), "137 人在线");
+        assert_eq!(online_text(9_999), "9999 人在线");
+        assert_eq!(online_text(11_072), "1.1万 人在线");
+        assert_eq!(online_text(123_456), "12.3万 人在线");
+    }
+
+    #[test]
+    fn header_info_keeps_three_metrics_independent_and_hides_unknown_fields() {
+        let mut room = session(1).room().clone();
+        room.online = Some(451_301);
+        room.live_time = None;
+        let audience = bili_live::LiveAudience {
+            online: Some(11_072),
+            watched: Some(29_210),
+        };
+        let before = header_info_parts(&room, 0, audience);
+        assert_eq!(before.concurrent.as_deref(), Some("1.1万 人在线"));
+        assert_eq!(before.popularity.as_deref(), Some("人气 45.1万"));
+        assert_eq!(before.watched.as_deref(), Some("累计 2.9万 人看过"));
+        assert_eq!(
+            header_info_text(&room, 0, audience),
+            "房间号 23929781 | 1.1万 人在线 | 人气 45.1万 | 累计 2.9万 人看过"
+        );
+        room.online = Some(900_000);
+        let after = header_info_parts(&room, 0, audience);
+        assert_eq!(after.concurrent, before.concurrent);
+        assert_eq!(after.watched, before.watched);
+        assert_ne!(after.popularity, before.popularity);
+        room.online = None;
+        assert_eq!(
+            header_info_text(&room, 0, bili_live::LiveAudience::default()),
+            "房间号 23929781"
+        );
+        assert_eq!(
+            header_info_text(
+                &room,
+                0,
+                bili_live::LiveAudience {
+                    online: Some(0),
+                    watched: None
+                }
+            ),
+            "房间号 23929781 | 0 人在线"
+        );
+        assert_eq!(
+            header_info_text(
+                &room,
+                0,
+                bili_live::LiveAudience {
+                    online: None,
+                    watched: Some(0)
+                }
+            ),
+            "房间号 23929781 | 累计 0 人看过"
+        );
+    }
+
+    #[test]
+    fn watched_count_has_explicit_units() {
+        assert_eq!(watched_text(0), "累计 0 人看过");
+        assert_eq!(watched_text(42), "累计 42 人看过");
+        assert_eq!(watched_text(12_345), "累计 1.2万 人看过");
+    }
+
+    #[test]
     fn header_info_line() {
         let mut room = session(1).room().clone();
         room.online = None;
         room.live_time = None;
-        assert_eq!(header_info_text(&room, 0), "房间号 23929781");
+        assert_eq!(
+            header_info_text(&room, 0, bili_live::LiveAudience::default()),
+            "房间号 23929781"
+        );
         room.online = Some(123_456);
         room.status = LiveStatus::Live;
         // 2026-11-10 17:43:18 UTC+8 = 09:43:18 UTC.
         room.live_time = Some("2026-11-10 17:43:18".into());
         let start = 1_794_303_798;
         assert_eq!(
-            header_info_text(&room, start + 42 * 60 + 59),
-            "房间号 23929781 · 人气 12.3万 · 已开播 42 分钟"
+            header_info_text(
+                &room,
+                start + 42 * 60 + 59,
+                bili_live::LiveAudience {
+                    online: Some(137),
+                    watched: Some(12_345)
+                }
+            ),
+            "房间号 23929781 | 137 人在线 | 人气 12.3万 | 累计 1.2万 人看过 | 已开播 42 分钟"
         );
         // Not live: no duration even with a stale live_time.
         room.status = LiveStatus::Round;
         assert_eq!(
-            header_info_text(&room, start + 600),
-            "房间号 23929781 · 人气 12.3万"
+            header_info_text(&room, start + 600, bili_live::LiveAudience::default()),
+            "房间号 23929781 | 人气 12.3万"
         );
     }
 

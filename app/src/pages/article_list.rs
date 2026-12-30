@@ -772,7 +772,7 @@ impl ArticleListPage {
             self.header_author_row
                 .set_cursor_from_name((list.author.mid > 0).then_some("pointer"));
             if !list.author.face.is_empty() {
-                let url = bili_api::cover_url(&list.author.face, 64, 64);
+                let url = crate::cover_cache::avatar_url(&list.author.face);
                 let weak_avatar = self.header_avatar.downgrade();
                 let gen_alive = Rc::downgrade(&self.generation);
                 let gen_cb = Rc::downgrade(&self.generation);
@@ -784,7 +784,7 @@ impl ArticleListPage {
                             return;
                         }
                         if let (Some(avatar), Some(texture)) = (weak_avatar.upgrade(), texture) {
-                            avatar.set_custom_image(Some(texture));
+                            crate::cover_cache::set_avatar_image(&avatar, texture);
                         }
                     },
                 );

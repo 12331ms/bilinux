@@ -21,8 +21,6 @@ use crate::theme;
 /// List width and avatar size (px).
 const WIDTH: i32 = 240;
 const AVATAR: i32 = 24;
-/// Avatar request size (device px, square; 2 × [`AVATAR`]).
-const AVATAR_PX: u32 = 48;
 /// Rows shown before the list scrolls (row ≈ 32 px, plus a header).
 const VISIBLE_ROWS: i32 = 8;
 const ROW_HEIGHT: i32 = 32;
@@ -322,7 +320,7 @@ impl MentionPopup {
         if face.is_empty() {
             return;
         }
-        let url = bili_api::cover_url(face, AVATAR_PX, AVATAR_PX);
+        let url = crate::cover_cache::avatar_url(face);
         let weak = avatar.downgrade();
         let popup = self.slf.borrow().clone();
         let generation = self.generation.get();
@@ -334,7 +332,7 @@ impl MentionPopup {
                 .upgrade()
                 .is_some_and(|p| p.generation.get() == generation);
             if current && let Some(texture) = texture {
-                avatar.set_custom_image(Some(texture));
+                crate::cover_cache::set_avatar_image(&avatar, texture);
             }
         });
     }

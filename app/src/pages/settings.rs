@@ -43,6 +43,7 @@ const GROUP_TITLES: [&str; 10] = [
 pub struct SettingsCtx {
     pub layout: Rc<LayoutStore>,
     pub toast: Rc<dyn Fn(&str)>,
+    pub toasts: Option<adw::ToastOverlay>,
     pub push: Rc<dyn Fn(adw::NavigationPage)>,
     pub load_source: LoadSource,
 }
@@ -52,6 +53,7 @@ pub fn build_page(ctx: SettingsCtx) -> adw::NavigationPage {
     let SettingsCtx {
         layout,
         toast,
+        toasts,
         push,
         load_source,
     } = ctx;
@@ -78,9 +80,14 @@ pub fn build_page(ctx: SettingsCtx) -> adw::NavigationPage {
         dynamics_group(Rc::clone(&toast)),
         search_group(Rc::clone(&toast)),
         messages_group(Rc::clone(&toast)),
-        shortcuts_group(Rc::clone(&toast), Rc::clone(&push)),
-        experimental_group(Rc::clone(&layout), Rc::clone(&toast), push, load_source),
-        about_group(toast),
+        shortcuts_group(Rc::clone(&toast), toasts.clone(), Rc::clone(&push)),
+        experimental_group(
+            Rc::clone(&layout),
+            Rc::clone(&toast),
+            Rc::clone(&push),
+            load_source,
+        ),
+        about_group(toast, toasts, push),
     ];
     for group in &groups {
         column.append(group);
@@ -134,7 +141,6 @@ struct ChipSync {
     clamp: glib::WeakRef<adw::Clamp>,
     groups: Vec<glib::WeakRef<adw::PreferencesGroup>>,
     chips: Vec<glib::WeakRef<gtk4::ToggleButton>>,
-    chip_scroll: glib::WeakRef<gtk4::ScrolledWindow>,
     syncing_chip: Cell<bool>,
     programmatic_scroll: Cell<bool>,
     animation: RefCell<Option<adw::TimedAnimation>>,
@@ -176,34 +182,7 @@ impl ChipSync {
                 chip.set_active(true);
             }
             self.syncing_chip.set(false);
-            self.ensure_visible(&chip);
         }
-    }
-
-    fn ensure_visible(&self, chip: &gtk4::ToggleButton) {
-        let Some(scroll) = self.chip_scroll.upgrade() else {
-            return;
-        };
-        let Some(row) = chip.parent() else {
-            return;
-        };
-        let Some(bounds) = chip.compute_bounds(&row) else {
-            return;
-        };
-        let adj = scroll.hadjustment();
-        let left = f64::from(bounds.x());
-        let right = left + f64::from(bounds.width());
-        let value = if left < adj.value() {
-            left
-        } else if right > adj.value() + adj.page_size() {
-            right - adj.page_size()
-        } else {
-            return;
-        };
-        adj.set_value(value.clamp(
-            adj.lower(),
-            (adj.upper() - adj.page_size()).max(adj.lower()),
-        ));
     }
 
     fn select(self: &Rc<Self>, index: usize) {
@@ -221,9 +200,6 @@ impl ChipSync {
             return;
         };
         self.cancel();
-        if let Some(chip) = self.chips[index].upgrade() {
-            self.ensure_visible(&chip);
-        }
         let adj = scroll.vadjustment();
         let from = adj.value();
         let to = scroll_target_for_group(f64::from(bounds.y()), adj.upper(), adj.page_size());
@@ -262,11 +238,11 @@ fn build_group_chips(
             .css_classes([theme::CHIP_BTN])
             .build()
     });
-    let row = gtk4::Box::builder()
-        .spacing(8)
-        .margin_top(8)
-        .margin_bottom(8)
-        .build();
+    let row = crate::widgets::wrap_box::WrapBox::new(8, 8);
+    row.set_margin_top(8);
+    row.set_margin_bottom(8);
+    row.set_margin_start(16);
+    row.set_margin_end(16);
     for (i, chip) in chips.iter().enumerate() {
         if i > 0 {
             chip.set_group(Some(&chips[0]));
@@ -274,31 +250,16 @@ fn build_group_chips(
         row.append(chip);
     }
     chips[0].set_active(true);
-    let chip_scroll = gtk4::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk4::PolicyType::Automatic)
-        .vscrollbar_policy(gtk4::PolicyType::Never)
-        .hexpand(true)
-        .child(&row)
-        .css_classes([theme::FOLLOW_CHIP_SCROLL])
-        .build();
-    let inset = gtk4::Box::builder().margin_start(16).margin_end(16).build();
-    inset.append(&chip_scroll);
-    let chip_clamp = adw::Clamp::builder()
-        .maximum_size(600)
-        .tightening_threshold(600)
-        .child(&inset)
-        .build();
     let bar = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .css_classes([theme::LIBRARY_CHIP_BAR])
         .build();
-    bar.append(&chip_clamp);
+    bar.append(&row);
     let sync = Rc::new(ChipSync {
         scroll: scroll.downgrade(),
         clamp: clamp.downgrade(),
         groups: groups.iter().map(ObjectExt::downgrade).collect(),
         chips: chips.iter().map(ObjectExt::downgrade).collect(),
-        chip_scroll: chip_scroll.downgrade(),
         syncing_chip: Cell::new(false),
         programmatic_scroll: Cell::new(false),
         animation: RefCell::new(None),
@@ -454,19 +415,15 @@ fn playback_group(toast: Rc<dyn Fn(&str)>) -> adw::PreferencesGroup {
             .collect(),
         current.codec.index(),
     );
-    let shortcut_state = crate::shortcuts::settings();
     let speed_row = combo(
         "倍速",
-        &speed_row_subtitle(&shortcut_state),
+        "默认播放倍速",
         (0..Speed::VALUES.len() as u32)
             .map(|i| Speed::from_index(i).label().to_owned())
             .collect(),
         current.speed.index(),
     );
     let subtitle_row = SubtitleRow::new(&current.subtitle, Rc::clone(&toast));
-    subtitle_row
-        .row
-        .set_subtitle(&subtitle_row_subtitle(&shortcut_state));
     let aspect_row = combo(
         "画面比例",
         "新视频或直播的默认显示比例；播放条「更多」中可临时调整",
@@ -515,28 +472,9 @@ fn playback_group(toast: Rc<dyn Fn(&str)>) -> adw::PreferencesGroup {
         }
     });
     playback_mode::subscribe(&listener);
-    let speed_sync = speed_row.downgrade();
-    let subtitle_row_sync = subtitle_row.row.downgrade();
-    let shortcut_listener: crate::shortcuts::Listener = Rc::new(move |s| {
-        if let Some(row) = speed_sync.upgrade() {
-            let text = speed_row_subtitle(s);
-            if row.subtitle().as_deref() != Some(text.as_str()) {
-                row.set_subtitle(&text);
-            }
-        }
-        if let Some(row) = subtitle_row_sync.upgrade() {
-            let text = subtitle_row_subtitle(s);
-            if row.subtitle().as_deref() != Some(text.as_str()) {
-                row.set_subtitle(&text);
-            }
-        }
-    });
-    crate::shortcuts::subscribe(&shortcut_listener);
-    // The listeners and the subtitle row state live as long as the group
-    // (owned by its destroy handler).
     let subtitle_keep = Rc::clone(&subtitle_row);
     group.connect_destroy(move |_| {
-        let _keep = (&listener, &shortcut_listener, &subtitle_keep);
+        let _keep = (&listener, &subtitle_keep);
     });
     let bind = |row: &adw::ComboRow, apply: fn(&mut PlaybackSettings, u32)| {
         let toast = Rc::clone(&toast);
@@ -587,7 +525,7 @@ impl SubtitleRow {
     fn new(current: &SubtitlePref, toast: Rc<dyn Fn(&str)>) -> Rc<Self> {
         let row = adw::ComboRow::builder()
             .title("字幕")
-            .subtitle("有这种字幕的视频自动显示；播放时也可用 C 开关")
+            .subtitle("有这种字幕的视频自动显示")
             .build();
         theme::style_combo_row(&row);
         let this = Rc::new(Self {
@@ -1191,80 +1129,25 @@ fn column_subtitle(max_shown: u8, configured: u8) -> String {
     }
 }
 
-fn speed_row_subtitle(s: &crate::shortcuts::ShortcutSettings) -> String {
-    use crate::shortcuts::ShortcutAction;
-    match (
-        s.binding(ShortcutAction::SpeedDown),
-        s.binding(ShortcutAction::SpeedUp),
-    ) {
-        (Some(down), Some(up)) => {
-            format!(
-                "播放时也可用 {} / {} 调整",
-                down.display_string(),
-                up.display_string()
-            )
-        }
-        (Some(down), None) => format!("播放时也可用 {} 降低", down.display_string()),
-        (None, Some(up)) => format!("播放时也可用 {} 提高", up.display_string()),
-        (None, None) => "默认播放倍速".to_owned(),
-    }
-}
-
-fn subtitle_row_subtitle(s: &crate::shortcuts::ShortcutSettings) -> String {
-    match s.binding(crate::shortcuts::ShortcutAction::ToggleSubtitle) {
-        Some(chord) => format!(
-            "有这种字幕的视频自动显示；播放时也可用 {} 开关",
-            chord.display_string()
-        ),
-        None => "有这种字幕的视频自动显示".to_owned(),
-    }
-}
-
-fn shortcuts_summary_subtitle(s: &crate::shortcuts::ShortcutSettings) -> String {
-    let total = crate::shortcuts::ShortcutAction::COUNT;
-    let customized = s.customized_count();
-    if customized == 0 {
-        format!("共 {total} 项可自定义快捷键（均为默认）")
-    } else {
-        format!("共 {total} 项可自定义快捷键（已自定义 {customized} 项）")
-    }
-}
-
 /// 「快捷键」: entry to the dedicated keyboard shortcuts sub-page synced live
 /// to `shortcuts.json`. Reset-all lives inside the sub-page header.
 fn shortcuts_group(
     toast: Rc<dyn Fn(&str)>,
+    toasts: Option<adw::ToastOverlay>,
     push: Rc<dyn Fn(adw::NavigationPage)>,
 ) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title("快捷键").build();
-    let current = crate::shortcuts::settings();
-
     let entry = adw::ActionRow::builder()
         .title("键盘快捷键")
-        .subtitle(shortcuts_summary_subtitle(&current))
         .activatable(true)
         .build();
     entry.add_suffix(&chevron());
     entry.connect_activated(move |_| {
         push(crate::pages::shortcuts::build_page(
             crate::pages::shortcuts::ShortcutsCtx {
-                toast: Rc::clone(&toast),
+                toast: subpage_toast(&toast, toasts.as_ref()),
             },
         ));
-    });
-
-    let entry_weak = entry.downgrade();
-    let listener: crate::shortcuts::Listener = Rc::new(move |s| {
-        if let Some(row) = entry_weak.upgrade() {
-            let text = shortcuts_summary_subtitle(s);
-            if row.subtitle().as_deref() != Some(text.as_str()) {
-                row.set_subtitle(&text);
-            }
-        }
-    });
-    crate::shortcuts::subscribe(&listener);
-    group.connect_destroy(move |_| {
-        let _keep = &listener;
     });
 
     group.add(&entry);
@@ -1364,41 +1247,44 @@ fn experimental_group(
     group
 }
 
-fn about_group(toast: Rc<dyn Fn(&str)>) -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::builder().title("关于").build();
+fn subpage_toast(
+    fallback: &Rc<dyn Fn(&str)>,
+    overlay: Option<&adw::ToastOverlay>,
+) -> Rc<dyn Fn(&str)> {
+    let Some(overlay) = overlay else {
+        return Rc::clone(fallback);
+    };
+    let overlay = overlay.clone();
+    let slot: crate::toasts::ToastSlot = Rc::default();
+    Rc::new(move |message| crate::toasts::show_replacing(&overlay, message, &slot))
+}
 
-    let version = adw::ActionRow::builder().title("版本").build();
-    version.add_suffix(
+fn about_group(
+    toast: Rc<dyn Fn(&str)>,
+    toasts: Option<adw::ToastOverlay>,
+    push: Rc<dyn Fn(adw::NavigationPage)>,
+) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("关于").build();
+    let row = adw::ActionRow::builder()
+        .title("关于 bilinux")
+        .activatable(true)
+        .build();
+    row.add_suffix(
         &gtk4::Label::builder()
             .label(env!("CARGO_PKG_VERSION"))
             .valign(gtk4::Align::Center)
             .css_classes(["dim-label", theme::SETTINGS_ROW_VALUE])
             .build(),
     );
-    group.add(&version);
-
-    let path = crate::config::config_dir().display().to_string();
-    let dir = adw::ActionRow::builder()
-        .title("配置目录")
-        .subtitle(&path)
-        .subtitle_lines(2)
-        .activatable(true)
-        .css_classes([theme::SETTINGS_MONO_ROW])
-        .build();
-    let copy = gtk4::Button::builder()
-        .icon_name(crate::icons::COPY)
-        .valign(gtk4::Align::Center)
-        .css_classes(["flat", theme::ICON_BTN])
-        .tooltip_text("复制路径")
-        .build();
-    copy.connect_clicked(move |btn| {
-        btn.clipboard().set_text(&path);
-        toast("已复制");
+    row.add_suffix(&chevron());
+    row.connect_activated(move |_| {
+        push(crate::pages::about::build_page(
+            crate::pages::about::AboutCtx {
+                toast: subpage_toast(&toast, toasts.as_ref()),
+            },
+        ));
     });
-    dir.add_suffix(&copy);
-    dir.set_activatable_widget(Some(&copy));
-    group.add(&dir);
-
+    group.add(&row);
     group
 }
 
@@ -1563,6 +1449,7 @@ pub(crate) mod tests {
         let tags_sink = Rc::clone(&pushed_tags);
         let page = build_page(SettingsCtx {
             layout: Rc::clone(&layout),
+            toasts: None,
             toast: Rc::new(move |text| message_sink.borrow_mut().push(text.to_owned())),
             push: Rc::new(move |p| {
                 if let Some(tag) = p.tag() {
@@ -1666,13 +1553,17 @@ pub(crate) mod tests {
         settle(100);
         drop(color_popover);
         drop(combo_rows);
+        let index = chips[0].parent().expect("index wraps naturally");
+        assert!(index.is::<crate::widgets::wrap_box::WrapBox>());
         assert!(
-            (groups[0].compute_bounds(&page).unwrap().x()
-                - chips[0].compute_bounds(&page).unwrap().x())
-            .abs()
-                < 1.0,
-            "chips align with group titles"
+            index.width() > groups[0].width(),
+            "index uses available page width"
         );
+        for chip in &chips {
+            let bounds = chip.compute_bounds(&page).expect("chip bounds");
+            assert!(bounds.x() >= 0.0 && bounds.x() + bounds.width() <= page.width() as f32);
+            assert!(chip.is_mapped(), "every index item stays visible");
+        }
         let scroll = widgets
             .iter()
             .filter_map(|w| w.clone().downcast::<gtk4::ScrolledWindow>().ok())
@@ -1769,24 +1660,31 @@ pub(crate) mod tests {
                 .set_active(false);
         }
         assert_eq!(preview.subtitle().as_deref(), Some("不显示统计项"));
-        let version = rows.iter().find(|r| r.title() == "版本").unwrap();
-        assert!(version.subtitle().is_none_or(|s| s.is_empty()));
+        let about_entry = rows.iter().find(|r| r.title() == "关于 bilinux").unwrap();
+        assert!(about_entry.subtitle().as_deref().unwrap_or("").is_empty());
         assert!(
-            descendants(version.upcast_ref())
+            !descendants(about_entry.upcast_ref())
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk4::Image>().ok())
+                .any(|img| img.icon_name().as_deref() == Some(crate::app_icon::NAME))
+        );
+        assert!(
+            descendants(about_entry.upcast_ref())
                 .iter()
                 .any(|w| w.has_css_class(theme::SETTINGS_ROW_VALUE))
         );
-        assert!(
-            rows.iter()
-                .any(|r| r.title() == "配置目录" && r.has_css_class(theme::SETTINGS_MONO_ROW))
+        about_entry.emit_by_name::<()>("activated", &[]);
+        assert_eq!(
+            pushed_tags.borrow().last().map(String::as_str),
+            Some("about")
         );
-        let copy = widgets
-            .iter()
-            .filter_map(|w| w.clone().downcast::<gtk4::Button>().ok())
-            .find(|b| b.tooltip_text().as_deref() == Some("复制路径"))
-            .unwrap();
-        copy.emit_clicked();
-        assert_eq!(messages.borrow().last().map(String::as_str), Some("已复制"));
+        for (title, subtitle) in [
+            ("倍速", "默认播放倍速"),
+            ("字幕", "有这种字幕的视频自动显示"),
+        ] {
+            let row = rows.iter().find(|r| r.title() == title).unwrap();
+            assert_eq!(row.subtitle().as_deref(), Some(subtitle));
+        }
         let mut cfg = layout.current();
         cfg.home.feed_columns = 6;
         layout.replace_in_memory(cfg);
@@ -1884,10 +1782,7 @@ pub(crate) mod tests {
         drop(search_focus_row);
 
         let shortcuts_entry = rows.iter().find(|r| r.title() == "键盘快捷键").unwrap();
-        assert_eq!(
-            shortcuts_entry.subtitle().as_deref(),
-            Some("共 24 项可自定义快捷键（均为默认）")
-        );
+        assert!(shortcuts_entry.subtitle().is_none_or(|s| s.is_empty()));
         assert!(
             !rows.iter().any(|r| r.title() == "恢复默认快捷键"),
             "reset-all shortcuts row belongs only on the shortcuts sub-page"
@@ -1905,15 +1800,9 @@ pub(crate) mod tests {
             ),
         )
         .expect("set test binding");
-        assert_eq!(
-            shortcuts_entry.subtitle().as_deref(),
-            Some("共 24 项可自定义快捷键（已自定义 1 项）")
-        );
+        assert!(shortcuts_entry.subtitle().is_none_or(|s| s.is_empty()));
         crate::shortcuts::reset_all().expect("reset test shortcuts");
-        assert_eq!(
-            shortcuts_entry.subtitle().as_deref(),
-            Some("共 24 项可自定义快捷键（均为默认）")
-        );
+        assert!(shortcuts_entry.subtitle().is_none_or(|s| s.is_empty()));
 
         let exp_toggle = widgets
             .iter()
@@ -1964,7 +1853,6 @@ pub(crate) mod tests {
         drop(exp_toggle);
         let _ = (editor_row, restore_row);
         drop(feed);
-        drop(copy);
         drop(restore);
         // Count only actual paints, never request continuous frame-clock updates.
         gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&gtk4::Widget>);

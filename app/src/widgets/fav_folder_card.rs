@@ -675,11 +675,7 @@ impl FavFolderRow {
             *imp.request_url.borrow_mut() = None;
             return;
         }
-        let scale = self
-            .native()
-            .and_then(|n| n.surface())
-            .map(|s| s.scale())
-            .unwrap_or(1.0);
+        let scale = crate::cover_cache::widget_scale(self);
         let (rw, rh) = cover_size(OVERVIEW_COVER_W, scale);
         let url = bili_api::cover_url(raw_cover, rw, rh);
         *imp.request_url.borrow_mut() = Some(url.clone());

@@ -14,14 +14,13 @@ use gtk4::{gdk, gio, glib};
 use libadwaita as adw;
 
 use crate::cover_cache::CoverCache;
-use crate::dyn_alert::badge_text;
 use crate::icons;
 use crate::theme;
 use crate::whisper_model::{SessionProfile, format_session_time};
 use crate::widgets::bili_badge::OfficialBadge;
+use crate::widgets::unread_badge;
 
 const AVATAR_SIZE: i32 = 40;
-const AVATAR_PX: u32 = 96;
 
 /// Sidebar session management action triggered from the row context/trailing menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,9 +89,10 @@ impl WhisperSessionObject {
     }
 
     /// Return a distinct object with both unread counters zeroed after `update_ack`.
-    pub fn with_cleared_unread(&self) -> Self {
+    pub fn with_cleared_unread(&self, ack_seqno: u64) -> Self {
         let d = self.data();
         let mut session = d.session.clone();
+        session.ack_seqno = session.ack_seqno.max(ack_seqno);
         session.unread_count = 0;
         session.biz_msg_unread_count = 0;
         Self::new(session, d.profile.clone(), d.selected)
@@ -186,11 +186,7 @@ mod row_imp {
                 .hexpand(true)
                 .css_classes([theme::WHISPER_SESSION_PREVIEW, "dim-label"])
                 .build();
-            let unread_badge = gtk4::Label::builder()
-                .valign(gtk4::Align::Center)
-                .css_classes([theme::WHISPER_UNREAD_BADGE])
-                .visible(false)
-                .build();
+            let unread_badge = unread_badge::new(theme::WHISPER_UNREAD_BADGE);
             let biz_dot = gtk4::Box::builder()
                 .width_request(8)
                 .height_request(8)
@@ -330,19 +326,13 @@ impl WhisperSessionRow {
             .unwrap_or_default();
         imp.preview.set_label(&preview_text);
 
-        if let Some(badge) = badge_text(session.unread_count) {
-            imp.unread_badge.set_label(&badge);
-            imp.unread_badge.set_visible(true);
-            imp.biz_dot.set_visible(false);
-        } else {
-            imp.unread_badge.set_label("");
-            imp.unread_badge.set_visible(false);
-            imp.biz_dot.set_visible(session.biz_msg_unread_count > 0);
-        }
+        unread_badge::update(&imp.unread_badge, session.unread_count);
+        imp.biz_dot
+            .set_visible(session.unread_count == 0 && session.biz_msg_unread_count > 0);
 
         imp.avatar.set_text(Some(profile.name.as_str()));
         if !profile.avatar_url.is_empty() {
-            let url = bili_api::cover_url(&profile.avatar_url, AVATAR_PX, AVATAR_PX);
+            let url = crate::cover_cache::avatar_url(&profile.avatar_url);
             *imp.avatar_url.borrow_mut() = Some(url.clone());
             let alive_weak = self.downgrade();
             let alive_guard = url.clone();
@@ -360,7 +350,7 @@ impl WhisperSessionRow {
                         && row.imp().avatar_url.borrow().as_deref() == Some(guard.as_str())
                         && let Some(texture) = texture
                     {
-                        row.imp().avatar.set_custom_image(Some(texture));
+                        crate::cover_cache::set_avatar_image(&row.imp().avatar, texture);
                     }
                 },
             );
@@ -393,8 +383,7 @@ impl WhisperSessionRow {
         imp.dnd_icon.set_visible(false);
         imp.time.set_label("");
         imp.preview.set_label("");
-        imp.unread_badge.set_label("");
-        imp.unread_badge.set_visible(false);
+        unread_badge::update(&imp.unread_badge, 0);
         imp.biz_dot.set_visible(false);
     }
 
@@ -646,7 +635,7 @@ mod tests {
         assert_eq!(renamed.profile().name, "乙");
         assert!(renamed.selected());
 
-        let cleared = renamed.with_cleared_unread();
+        let cleared = renamed.with_cleared_unread(2);
         assert_ne!(renamed, cleared);
         assert_eq!(renamed.session().unread_count, 3);
         assert_eq!(cleared.session().unread_count, 0);

@@ -19,6 +19,7 @@
 //! home shell window, a selftest, or the mpv playback window.
 
 mod app_coordinator;
+mod app_icon;
 mod app_window;
 mod appearance;
 mod article_interact;

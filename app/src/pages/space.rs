@@ -62,12 +62,8 @@ use crate::widgets::space_header::SpaceHeader;
 /// Narrow breakpoint matching the space design draft (`max-width: 560sp`).
 const NARROW_BREAKPOINT: &str = "max-width: 560sp";
 
-/// Scroll offset (px) past which the header collapses; expands again at 0.
-pub(crate) const SPACE_HEADER_COLLAPSE_AT: f64 = 48.0;
-
-/// Fallback header height (px) used before layout settles if already
-/// collapsed when switching tabs.
-const DEFAULT_HEADER_HEIGHT: f64 = 220.0;
+/// Scroll offset (px) past which the banner collapses; expands again at 0.
+pub(crate) const SPACE_BANNER_COLLAPSE_AT: f64 = 64.0;
 
 fn shows_space_follow(mid: i64, own_mid: i64) -> bool {
     mid > 0 && mid != own_mid
@@ -77,22 +73,19 @@ fn shows_space_whisper(mid: i64, own_mid: i64) -> bool {
     own_mid > 0 && mid > 0 && own_mid != mid
 }
 
-/// Decide whether the space header revealer should collapse or expand.
-/// Short lists whose remaining travel is smaller than `header_height + 48`
-/// never collapse so hiding the header cannot shrink `upper - page_size`
-/// back to 0 and bounce. Focus inside the header also keeps it open.
-pub(crate) fn space_header_reveal(
+/// Decide whether the banner should collapse or expand. Reserve enough
+/// scroll travel for the banner's height so collapsing cannot bounce back
+/// to zero. Profile actions stay visible and may keep keyboard focus.
+pub(crate) fn space_banner_reveal(
     revealed: bool,
     value: f64,
     upper: f64,
     page_size: f64,
-    header_height: f64,
-    focus_within: bool,
+    banner_height: f64,
 ) -> Option<bool> {
     if revealed
-        && value > SPACE_HEADER_COLLAPSE_AT
-        && !focus_within
-        && (upper - page_size) > header_height + SPACE_HEADER_COLLAPSE_AT
+        && value > SPACE_BANNER_COLLAPSE_AT
+        && (upper - page_size) > banner_height + SPACE_BANNER_COLLAPSE_AT
     {
         Some(false)
     } else if !revealed && value <= 0.0 {
@@ -532,6 +525,12 @@ enum SpaceMode {
     PgcCinema,
 }
 
+struct BannerScrollAnchor {
+    adjustment: gtk4::Adjustment,
+    page_size: f64,
+    value: f64,
+}
+
 pub struct SpacePage {
     nav_page: adw::NavigationPage,
     header_bar: adw::HeaderBar,
@@ -543,6 +542,9 @@ pub struct SpacePage {
     own_mid: i64,
     owner_name: RefCell<String>,
     owner_face: RefCell<String>,
+    top_photo_settled: Cell<bool>,
+    top_photo_banner: RefCell<Option<String>>,
+    card_banner: RefCell<Option<String>>,
     model: RefCell<SpaceModel>,
     handlers: Rc<RefCell<Handlers>>,
     pgc_follow: Rc<PgcFollowStore>,
@@ -550,9 +552,8 @@ pub struct SpacePage {
     spinner: gtk4::Spinner,
     order: gtk4::DropDown,
     article_order: gtk4::DropDown,
-    header_revealer: gtk4::Revealer,
     header: Rc<SpaceHeader>,
-    last_header_height: Cell<f64>,
+    banner_scroll_anchor: RefCell<Option<BannerScrollAnchor>>,
     mode_bar: gtk4::Box,
     /// Drives `header`'s follow button; kept alive by the page.
     _follow: Option<Rc<FollowButton>>,
@@ -866,8 +867,8 @@ impl SpacePage {
             crate::widgets::grid_end::GridEndOverlay::for_widget(&dyn_scrolled, &dyn_grid.view);
         let dvadj = dyn_scrolled.vadjustment().clone();
 
-        // Cardless header inside a SlideUp Revealer so the upload GridView
-        // stays a direct child of its ScrolledWindow (virtualization).
+        // Only the banner collapses; profile information and actions stay
+        // above the tabs. Grids retain their ScrolledWindow virtualization.
         let header = SpaceHeader::new(mid, owner_name);
         let show_follow = shows_space_follow(mid, own_mid);
         header.set_action_visibility(show_follow, shows_space_whisper(mid, own_mid));
@@ -882,12 +883,6 @@ impl SpacePage {
                 None,
             )
         });
-        let header_revealer = gtk4::Revealer::builder()
-            .transition_type(gtk4::RevealerTransitionType::SlideUp)
-            .transition_duration(200)
-            .reveal_child(true)
-            .child(header.widget())
-            .build();
 
         // Upload GridView is the direct child of its ScrolledWindow so GTK
         // keeps widget recycling active.
@@ -986,7 +981,7 @@ impl SpacePage {
         stack.set_visible_child_name("status");
 
         let page_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        page_box.append(&header_revealer);
+        page_box.append(header.widget());
         page_box.append(&mode_bar);
         page_box.append(&stack);
 
@@ -1023,15 +1018,17 @@ impl SpacePage {
             own_mid,
             owner_name: RefCell::new(owner_name.to_owned()),
             owner_face: RefCell::new(String::new()),
+            top_photo_settled: Cell::new(false),
+            top_photo_banner: RefCell::new(None),
+            card_banner: RefCell::new(None),
             model: RefCell::new(SpaceModel::new()),
             handlers,
             pgc_follow: Rc::clone(&pgc_follow),
             spinner,
             order: order.clone(),
             article_order: article_order.clone(),
-            header_revealer,
             header,
-            last_header_height: Cell::new(DEFAULT_HEADER_HEIGHT),
+            banner_scroll_anchor: RefCell::new(None),
             mode_bar,
             _follow: follow,
             stack,
@@ -1210,6 +1207,22 @@ impl SpacePage {
     }
 
     fn bind_widgets(self: &Rc<Self>, retry_btn: gtk4::Button, order: gtk4::DropDown) {
+        for adj in [
+            &self.vadj,
+            &self.dvadj,
+            &self.svadj,
+            &self.avadj,
+            &self.fvadj,
+            &self.bvadj,
+            &self.cvadj,
+        ] {
+            let this = Rc::downgrade(self);
+            adj.connect_changed(move |adj| {
+                if let Some(this) = this.upgrade() {
+                    this.preserve_banner_scroll(adj);
+                }
+            });
+        }
         {
             let this = Rc::downgrade(self);
             self.header.whisper_button().connect_clicked(move |_| {
@@ -1458,16 +1471,11 @@ impl SpacePage {
         }
     }
 
-    fn set_header_revealed(&self, revealed: bool) {
-        if self.header_revealer.reveals_child() {
-            let h = self.header.widget().height();
-            if h > 0 {
-                self.last_header_height.set(f64::from(h));
-            }
+    fn set_banner_revealed(&self, revealed: bool) {
+        if revealed {
+            self.banner_scroll_anchor.replace(None);
         }
-        if self.header_revealer.reveals_child() != revealed {
-            self.header_revealer.set_reveal_child(revealed);
-        }
+        self.header.set_banner_revealed(revealed);
         if revealed {
             self.mode_bar.remove_css_class(theme::SPACE_BAR_STUCK);
         } else {
@@ -1475,39 +1483,54 @@ impl SpacePage {
         }
     }
 
-    fn header_height(&self) -> f64 {
-        let h = self.header.widget().height();
-        if h > 0 {
-            let h = f64::from(h);
-            self.last_header_height.set(h);
-            h
-        } else {
-            self.last_header_height.get()
-        }
-    }
-
-    fn update_header_reveal_for(&self, adj: &gtk4::Adjustment) {
-        let focus_within = self
-            .header
-            .widget()
-            .state_flags()
-            .contains(gtk4::StateFlags::FOCUS_WITHIN);
-        if let Some(reveal) = space_header_reveal(
-            self.header_revealer.reveals_child(),
+    fn update_banner_reveal_for(&self, adj: &gtk4::Adjustment) {
+        self.remember_banner_scroll(adj);
+        if let Some(reveal) = space_banner_reveal(
+            self.header.banner_revealed(),
             adj.value(),
             adj.upper(),
             adj.page_size(),
-            self.header_height(),
-            focus_within,
+            self.header.banner_height(),
         ) {
-            self.set_header_revealed(reveal);
+            self.set_banner_revealed(reveal);
+            self.remember_banner_scroll(adj);
         }
     }
 
+    fn remember_banner_scroll(&self, adj: &gtk4::Adjustment) {
+        self.banner_scroll_anchor.replace(Some(BannerScrollAnchor {
+            adjustment: adj.clone(),
+            page_size: adj.page_size(),
+            value: adj.value(),
+        }));
+    }
+
+    fn preserve_banner_scroll(&self, adj: &gtk4::Adjustment) {
+        let value = {
+            let mut anchor = self.banner_scroll_anchor.borrow_mut();
+            let Some(anchor) = anchor.as_mut() else {
+                return;
+            };
+            if anchor.adjustment != *adj || anchor.page_size == adj.page_size() {
+                return;
+            }
+            anchor.page_size = adj.page_size();
+            anchor.value
+        };
+        // GridView anchors rows within the viewport during allocation.
+        // As the banner resizes, that can move a long list across either
+        // reveal threshold and reverse the animation indefinitely.
+        // Preserve the user's offset on viewport changes; ordinary scroll
+        // events still update the anchor and can reveal the banner at zero.
+        adj.set_value(value);
+    }
+
     fn sync_header_for_tab(&self, adj: &gtk4::Adjustment) {
-        let should_collapse = adj.value() > SPACE_HEADER_COLLAPSE_AT
-            && (adj.upper() - adj.page_size()) > self.header_height() + SPACE_HEADER_COLLAPSE_AT;
-        self.set_header_revealed(!should_collapse);
+        let should_collapse = adj.value() > SPACE_BANNER_COLLAPSE_AT
+            && (adj.upper() - adj.page_size())
+                > self.header.banner_height() + SPACE_BANNER_COLLAPSE_AT;
+        self.set_banner_revealed(!should_collapse);
+        self.remember_banner_scroll(adj);
     }
 
     /// Order change restarts the list from page 1; late answers of the
@@ -1820,9 +1843,10 @@ impl SpacePage {
         }
     }
 
-    /// Fill the profile header once from `card` (anonymous usable; the
-    /// follow button calibrates `relation` itself, in parallel). Event-
-    /// driven, nothing here can retrigger a video redraw.
+    /// Fill the profile header once from `card` and `space_top_photo`
+    /// concurrently (the follow button calibrates `relation` itself, in
+    /// parallel). `card.banner` is used only if `space_top_photo` finishes
+    /// without a higher-resolution banner so the banner is never fetched twice.
     fn load_header(self: &Rc<Self>) {
         let client = self.client.clone();
         let mid = self.mid;
@@ -1839,6 +1863,26 @@ impl SpacePage {
                 Err(e) => tracing::debug!(error = %e, "space card join failed"),
             }
         });
+
+        let client = self.client.clone();
+        let this = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = runtime::spawn(async move { client.space_top_photo(mid).await }).await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            match result {
+                Ok(Ok(banner)) => this.on_top_photo_loaded(banner),
+                Ok(Err(e)) => {
+                    tracing::debug!(error = %e, "space top photo failed");
+                    this.on_top_photo_loaded(None);
+                }
+                Err(e) => {
+                    tracing::debug!(error = %e, "space top photo join failed");
+                    this.on_top_photo_loaded(None);
+                }
+            }
+        });
     }
 
     fn on_card_loaded(self: &Rc<Self>, card: bili_api::SpaceCard) {
@@ -1846,8 +1890,37 @@ impl SpacePage {
             *self.owner_name.borrow_mut() = card.name.clone();
         }
         *self.owner_face.borrow_mut() = card.face.clone();
-        self.header.set_card(&card, &self.cache);
+        if self.offline {
+            let mut offline_card = card.clone();
+            offline_card.face.clear();
+            offline_card.banner.clear();
+            self.header.set_card(&offline_card, &self.cache);
+        } else {
+            self.header.set_card_profile(&card, &self.cache);
+            let fallback = (!card.banner.is_empty()).then(|| card.banner.clone());
+            *self.card_banner.borrow_mut() = fallback.clone();
+            if self.top_photo_settled.get()
+                && self.top_photo_banner.borrow().is_none()
+                && let Some(url) = fallback
+            {
+                self.header.set_banner(&url, &self.cache);
+            }
+        }
         self.arc_count.update(CountSource::Card, card.archive_count);
+    }
+
+    fn on_top_photo_loaded(&self, banner: Option<String>) {
+        self.top_photo_settled.set(true);
+        if self.offline {
+            return;
+        }
+        let banner = banner.filter(|s| !s.is_empty());
+        if let Some(url) = banner {
+            *self.top_photo_banner.borrow_mut() = Some(url.clone());
+            self.header.set_banner(&url, &self.cache);
+        } else if let Some(fallback) = self.card_banner.borrow().clone() {
+            self.header.set_banner(&fallback, &self.cache);
+        }
     }
 
     /// Counts are independent of the tab loaders. Failure leaves each chip
@@ -2079,7 +2152,7 @@ impl SpacePage {
             return; // arc tab is showing: the hidden adjustment is stale
         }
         let adj = &self.dvadj;
-        self.update_header_reveal_for(adj);
+        self.update_banner_reveal_for(adj);
         // Bind the decision first: `load_dyn_batch` borrows the model again
         // (see widgets spec and on_scroll).
         let should_load = self.dyn_model.borrow_mut().scroll_should_load(
@@ -2132,7 +2205,7 @@ impl SpacePage {
             return; // dynamics tab is showing: the hidden adjustment is stale
         }
         let adj = &self.vadj;
-        self.update_header_reveal_for(adj);
+        self.update_banner_reveal_for(adj);
         // Bind the decision first: `load_page` borrows the model again, and
         // a borrow held across the call would panic (see widgets spec).
         let should_load =
@@ -2234,7 +2307,7 @@ impl SpacePage {
             return;
         }
         let adj = &self.svadj;
-        self.update_header_reveal_for(adj);
+        self.update_banner_reveal_for(adj);
         let should_load = self.seasons_model.borrow_mut().scroll_should_load(
             adj.upper(),
             adj.value(),
@@ -2357,7 +2430,7 @@ impl SpacePage {
             return;
         }
         let adj = &self.avadj;
-        self.update_header_reveal_for(adj);
+        self.update_banner_reveal_for(adj);
         let should_load = self.articles_model.borrow_mut().scroll_should_load(
             adj.upper(),
             adj.value(),
@@ -2478,7 +2551,7 @@ impl SpacePage {
             return;
         }
         let adj = &self.fvadj;
-        self.update_header_reveal_for(adj);
+        self.update_banner_reveal_for(adj);
         let should_load = self.fav_model.borrow_mut().scroll_should_load(
             adj.upper(),
             adj.value(),
@@ -2490,7 +2563,7 @@ impl SpacePage {
     }
 
     fn show_status_empty_fav(&self) {
-        self.set_header_revealed(true);
+        self.set_banner_revealed(true);
         self.status_spinner.stop();
         self.retry_btn.set_visible(false);
         if self.is_own_space() {
@@ -2710,7 +2783,7 @@ impl SpacePage {
         if self.mode.get() != mode || private.get() {
             return;
         }
-        self.update_header_reveal_for(adj);
+        self.update_banner_reveal_for(adj);
         let should_load =
             model
                 .borrow_mut()
@@ -2871,7 +2944,7 @@ impl SpacePage {
     }
 
     fn show_status_loading(&self) {
-        self.set_header_revealed(true);
+        self.set_banner_revealed(true);
         self.retry_btn.set_visible(false);
         self.status.set_title("加载中");
         self.status.set_description(None);
@@ -2881,7 +2954,7 @@ impl SpacePage {
     }
 
     fn show_status_failed(&self, message: &str) {
-        self.set_header_revealed(true);
+        self.set_banner_revealed(true);
         self.status_spinner.stop();
         self.status.set_title("加载失败");
         self.status.set_description(Some(message));
@@ -2891,7 +2964,7 @@ impl SpacePage {
     }
 
     fn show_status_empty(&self) {
-        self.set_header_revealed(true);
+        self.set_banner_revealed(true);
         self.status_spinner.stop();
         self.status.set_title("该 UP 暂无投稿");
         self.status.set_description(None);
@@ -2902,7 +2975,7 @@ impl SpacePage {
     /// Dynamics empty state: no retry button (the filtered-batch cap and
     /// the end detection are the only ways here, and both are final).
     fn show_status_empty_dyn(&self) {
-        self.set_header_revealed(true);
+        self.set_banner_revealed(true);
         self.status_spinner.stop();
         self.status.set_title("该 UP 暂无动态");
         self.status.set_description(None);
@@ -2911,7 +2984,7 @@ impl SpacePage {
     }
 
     fn show_status_empty_seasons(&self) {
-        self.set_header_revealed(true);
+        self.set_banner_revealed(true);
         self.status_spinner.stop();
         self.status.set_title("该 UP 暂无合集和系列");
         self.status.set_description(None);
@@ -2920,7 +2993,7 @@ impl SpacePage {
     }
 
     fn show_status_empty_articles(&self) {
-        self.set_header_revealed(true);
+        self.set_banner_revealed(true);
         self.status_spinner.stop();
         self.status.set_title("该 UP 暂无专栏");
         self.status.set_description(None);
@@ -2929,7 +3002,7 @@ impl SpacePage {
     }
 
     fn show_status_empty_pgc(&self, channel: PgcChannel) {
-        self.set_header_revealed(true);
+        self.set_banner_revealed(true);
         self.status_spinner.stop();
         self.retry_btn.set_visible(false);
         self.status.set_title(match channel {
@@ -2942,7 +3015,7 @@ impl SpacePage {
     }
 
     fn show_status_private_pgc(&self, channel: PgcChannel) {
-        self.set_header_revealed(true);
+        self.set_banner_revealed(true);
         self.status_spinner.stop();
         self.retry_btn.set_visible(false);
         self.status.set_title(match channel {
@@ -3296,40 +3369,57 @@ mod tests {
     }
 
     #[test]
-    fn space_header_reveal_hysteresis_focus_and_short_list_guard() {
+    fn space_banner_reveal_threshold_and_hysteresis() {
+        for value in [0.0, 10.0, SPACE_BANNER_COLLAPSE_AT] {
+            assert_eq!(space_banner_reveal(true, value, 1000.0, 400.0, 140.0), None);
+        }
         assert_eq!(
-            space_header_reveal(true, 10.0, 1000.0, 400.0, 220.0, false),
-            None
-        );
-        assert_eq!(
-            space_header_reveal(true, 48.0, 1000.0, 400.0, 220.0, false),
-            None
-        );
-        assert_eq!(
-            space_header_reveal(true, 49.0, 1000.0, 400.0, 220.0, true),
-            None,
-            "focus inside header prevents collapse"
-        );
-        // Short list: remaining travel (668 - 400 = 268) <= header (220) + 48 -> must not bounce.
-        assert_eq!(
-            space_header_reveal(true, 49.0, 668.0, 400.0, 220.0, false),
-            None,
-            "short list must not collapse and bounce"
-        );
-        // Sufficient travel (669 - 400 = 269 > 268): collapses.
-        assert_eq!(
-            space_header_reveal(true, 49.0, 669.0, 400.0, 220.0, false),
+            space_banner_reveal(true, 65.0, 1000.0, 400.0, 140.0),
             Some(false)
         );
-        // Hysteresis in (0, 48] keeps collapsed.
-        assert_eq!(
-            space_header_reveal(false, 20.0, 1000.0, 400.0, 220.0, false),
-            None
-        );
-        assert_eq!(
-            space_header_reveal(false, 0.0, 1000.0, 400.0, 220.0, false),
-            Some(true)
-        );
+        for value in [0.1, 20.0, SPACE_BANNER_COLLAPSE_AT, 65.0] {
+            assert_eq!(
+                space_banner_reveal(false, value, 1000.0, 400.0, 140.0),
+                None
+            );
+        }
+        for value in [0.0, -1.0] {
+            assert_eq!(
+                space_banner_reveal(false, value, 1000.0, 400.0, 140.0),
+                Some(true)
+            );
+        }
+    }
+
+    #[test]
+    fn space_banner_reveal_short_list_guard_uses_only_banner_height() {
+        for banner_height in [96.0, 140.0, 360.0] {
+            let boundary = 400.0 + banner_height + SPACE_BANNER_COLLAPSE_AT;
+            for upper in [400.0, boundary - 1.0, boundary] {
+                assert_eq!(
+                    space_banner_reveal(true, 65.0, upper, 400.0, banner_height),
+                    None,
+                    "short list must not collapse and bounce"
+                );
+            }
+            // A medium list collapses even if the full profile is taller
+            // than its remaining travel. Focus is deliberately not an input.
+            assert_eq!(
+                space_banner_reveal(true, 65.0, boundary + 1.0, 400.0, banner_height),
+                Some(false)
+            );
+            assert_eq!(
+                space_banner_reveal(
+                    false,
+                    65.0,
+                    boundary + 1.0,
+                    400.0 + banner_height,
+                    banner_height
+                ),
+                None,
+                "the expanded viewport retains enough travel after collapse"
+            );
+        }
     }
 
     fn folder(id: i64, attr: i64) -> bili_api::FavFolder {
@@ -3394,10 +3484,10 @@ mod tests {
     }
 
     // One test: GTK may only be initialised from one thread per process.
-    // GDK_BACKEND=x11 xvfb-run -a -s '-screen 0 2560x1440x24' cargo test -p bilinux space_page_widget_checks -- --ignored --test-threads=1
+    // GDK_BACKEND=x11 xvfb-run -a -s '-screen 0 2560x1440x24' cargo test -p bilinux space_widget_checks -- --ignored --test-threads=1
     #[test]
     #[ignore = "needs a display; run under Xvfb + GDK_BACKEND=x11 --test-threads=1"]
-    fn space_page_widget_checks() {
+    fn space_widget_checks() {
         gtk4::init().expect("display");
         adw::init().expect("adw");
         theme::install();
@@ -3564,7 +3654,8 @@ mod tests {
         assert_eq!(stats_box.halign(), gtk4::Align::Start);
         assert_eq!(body_row.orientation(), gtk4::Orientation::Vertical);
         assert!(root.has_css_class(theme::SPACE_HEADER_NARROW));
-        assert_eq!(banner.measure(gtk4::Orientation::Vertical, -1).0, 96);
+        let (base_min_h, base_nat_h, _, _) = banner.measure(gtk4::Orientation::Vertical, -1);
+        assert_eq!((base_min_h, base_nat_h), (96, 360));
         assert_eq!(
             hdr.whisper_button().parent().as_ref(),
             Some(narrow_box.upcast_ref())
@@ -3583,7 +3674,8 @@ mod tests {
         assert!(wide_box.is_visible());
         assert!(!narrow_box.is_visible());
         assert!(!root.has_css_class(theme::SPACE_HEADER_NARROW));
-        assert_eq!(banner.measure(gtk4::Orientation::Vertical, -1).0, 112);
+        let (base_min_h, base_nat_h, _, _) = banner.measure(gtk4::Orientation::Vertical, -1);
+        assert_eq!((base_min_h, base_nat_h), (96, 360));
         assert_eq!(
             hdr.whisper_button().parent().as_ref(),
             Some(wide_box.upcast_ref())
@@ -3633,8 +3725,277 @@ mod tests {
         assert!(!official_row.is_visible());
         assert!(!expand_btn.is_visible());
 
+        for (width, height) in [(400, 96), (896, 140), (1792, 280), (3000, 360)] {
+            let (min_h, nat_h, _, _) = banner.measure(gtk4::Orientation::Vertical, width);
+            assert_eq!((min_h, nat_h), (96, height));
+        }
+        assert_eq!(banner.request_mode(), gtk4::SizeRequestMode::HeightForWidth);
+        root.set_valign(gtk4::Align::Start);
+        let header_win = gtk4::Window::builder()
+            .default_width(1400)
+            .default_height(500)
+            .child(root)
+            .build();
+        header_win.present();
+        crate::pages::settings::tests::settle(400);
+        assert!(
+            banner.height() >= 190,
+            "expected proportional banner height at 1400px width, got {}",
+            banner.height()
+        );
+        let check_avatar = || {
+            let avatar = hdr.test_avatar_ring().compute_bounds(root).unwrap();
+            let cover = banner.compute_bounds(root).unwrap();
+            assert!((avatar.y() - (cover.y() + cover.height() - 36.0)).abs() <= 1.0);
+            assert!((avatar.x() - cover.x() - 20.0).abs() <= 1.0);
+        };
+        check_avatar();
+        let fitting_sign = bili_api::SpaceCard {
+            sign: "这是用于检查简介真实换行的文本，不应根据字符数量显示展开按钮。".repeat(3),
+            ..full.clone()
+        };
+        hdr.set_card(&fitting_sign, &cache);
+        crate::pages::settings::tests::settle(300);
+        assert!(
+            !expand_btn.is_visible(),
+            "wide bio longer than 62 characters fits in two lines"
+        );
+        header_win.set_default_size(520, 500);
+        crate::pages::settings::tests::settle(400);
+        assert!(
+            banner.height() <= 105,
+            "expected compact banner height at 520px width, got {}",
+            banner.height()
+        );
+        assert!(expand_btn.is_visible(), "narrow bio overflows two lines");
+        assert!(sign_label.label().ends_with('…'));
+        assert!(!sign_label.label().ends_with("……"));
+        assert!(sign_label.layout().line_count() <= 2);
+        hdr.toggle_sign_expand();
+        assert_eq!(sign_label.label(), fitting_sign.sign);
+        header_win.set_default_size(1400, 500);
+        crate::pages::settings::tests::settle(400);
+        assert!(!expand_btn.is_visible());
+        assert_eq!(sign_label.label(), fitting_sign.sign);
+        assert_eq!(sign_label.lines(), 2, "widening auto-collapses the bio");
+
+        // Multi-line newline-separated UP bio: 2 lines fit completely with no
+        // expand button; 3+ lines genuinely collapse to 2 total lines with "…"
+        // instead of rendering all lines alongside a useless expand button.
+        let two_line_sign = bili_api::SpaceCard {
+            sign: "商务合作：test@example.com\n每晚8点直播".to_owned(),
+            ..full.clone()
+        };
+        hdr.set_card(&two_line_sign, &cache);
+        crate::pages::settings::tests::settle(200);
+        assert!(!expand_btn.is_visible());
+        assert_eq!(sign_label.label(), two_line_sign.sign);
+
+        let three_line_sign = bili_api::SpaceCard {
+            sign: "商务合作：test@example.com\n粉丝群：123456\n每晚8点直播".to_owned(),
+            ..full.clone()
+        };
+        hdr.set_card(&three_line_sign, &cache);
+        crate::pages::settings::tests::settle(200);
+        assert!(expand_btn.is_visible());
+        assert_eq!(sign_label.layout().line_count(), 2);
+        assert!(sign_label.label().ends_with('…'));
+        assert!(!sign_label.label().contains("每晚8点直播"));
+        hdr.toggle_sign_expand();
+        crate::pages::settings::tests::settle(100);
+        assert_eq!(sign_label.label(), three_line_sign.sign);
+        assert_eq!(sign_label.layout().line_count(), 3);
+        hdr.toggle_sign_expand();
+        crate::pages::settings::tests::settle(100);
+        assert_eq!(sign_label.layout().line_count(), 2);
+        assert!(!sign_label.label().contains("每晚8点直播"));
+
+        let blank_second_line_sign = bili_api::SpaceCard {
+            sign: "第一行简介\n\n第三行简介".to_owned(),
+            ..full.clone()
+        };
+        hdr.set_card(&blank_second_line_sign, &cache);
+        crate::pages::settings::tests::settle(200);
+        assert!(expand_btn.is_visible());
+        assert_eq!(sign_label.label(), "第一行简介…");
+
+        hdr.set_card(&fitting_sign, &cache);
+        crate::pages::settings::tests::settle(200);
+        check_avatar();
+        let header_paints = Rc::new(Cell::new(0));
+        let counter = Rc::clone(&header_paints);
+        let clock = header_win.frame_clock().unwrap();
+        let paint_id = clock.connect_after_paint(move |_| counter.set(counter.get() + 1));
+        crate::pages::settings::tests::settle(500);
+        clock.disconnect(paint_id);
+        assert_eq!(header_paints.get(), 0, "settled bio must emit zero paints");
+
+        let banner_slot = hdr.test_banner_slot();
+        let expanded_height = hdr.banner_height();
+        let overlay = hdr.test_avatar_ring().parent().unwrap();
+
+        // Mid-collapse rounded-corner check: all four corners must stay clipped
+        // to the same 14px radius while sliding up, and spacing must interpolate
+        // smoothly instead of snapping on frame 0.
+        let solid = gtk4::gdk::MemoryTexture::new(
+            64,
+            16,
+            gtk4::gdk::MemoryFormat::R8g8b8a8,
+            &glib::Bytes::from_owned(vec![0xff; 64 * 16 * 4]),
+            64 * 4,
+        );
+        banner.set_texture(Some(solid.upcast_ref()));
+        hdr.test_set_banner_progress(0.5);
+        crate::pages::settings::tests::settle(120);
+        assert_eq!(body_row.margin_top(), 6);
+        let slot_w = banner_slot.width();
+        let slot_h = banner_slot.height();
+        assert!(slot_w > 100 && slot_h > 40);
+        if let Some(renderer) = header_win.renderer() {
+            let snapshot = gtk4::Snapshot::new();
+            banner_slot.snapshot_for_test(&snapshot);
+            let node = snapshot.to_node().expect("mid-collapse banner node");
+            let rendered = renderer.render_texture(
+                &node,
+                Some(&gtk4::graphene::Rect::new(
+                    0.0,
+                    0.0,
+                    slot_w as f32,
+                    slot_h as f32,
+                )),
+            );
+            let mut pixels = vec![0u8; (slot_w * slot_h * 4) as usize];
+            rendered.download(&mut pixels, (slot_w * 4) as usize);
+            let alpha_at = |x: i32, y: i32| pixels[((y * slot_w + x) * 4 + 3) as usize];
+            assert_eq!(alpha_at(0, 0), 0, "top-left corner must stay rounded");
+            assert_eq!(
+                alpha_at(slot_w - 1, 0),
+                0,
+                "top-right corner must stay rounded"
+            );
+            assert_eq!(
+                alpha_at(0, slot_h - 1),
+                0,
+                "bottom-left corner must stay rounded"
+            );
+            assert_eq!(
+                alpha_at(slot_w - 1, slot_h - 1),
+                0,
+                "bottom-right corner must stay rounded"
+            );
+            assert_eq!(alpha_at(24, 24), 255, "banner interior must stay opaque");
+        }
+        hdr.test_set_banner_progress(1.0);
+        banner.set_texture(None);
+        crate::pages::settings::tests::settle(120);
+
+        for narrow in [false, true] {
+            hdr.set_narrow(narrow);
+            header_win.set_default_size(if narrow { 520 } else { 1400 }, 500);
+            crate::pages::settings::tests::settle(120);
+            hdr.set_banner_revealed(false);
+            crate::pages::settings::tests::settle(600);
+            assert!(!hdr.banner_revealed());
+            assert_eq!(hdr.test_banner_progress(), 0.0);
+            assert_eq!(banner_slot.height(), 0);
+            assert!(hdr.banner_height() >= 96.0);
+            let avatar = hdr.test_avatar_ring().compute_bounds(&overlay).unwrap();
+            assert_eq!(avatar.y(), 0.0);
+            assert_eq!((avatar.width(), avatar.height()), (80.0, 80.0));
+            assert_eq!(avatar.x(), if narrow { 12.0 } else { 20.0 });
+            assert!(avatar.y() + avatar.height() <= overlay.height() as f32);
+            for widget in [
+                info_box.upcast_ref::<gtk4::Widget>(),
+                stats_box.upcast_ref(),
+                official_row.upcast_ref(),
+                sign_label.upcast_ref(),
+                lv.upcast_ref(),
+                vip.upcast_ref(),
+                follow_btn.upcast_ref(),
+                whisper_btn.upcast_ref(),
+            ] {
+                assert!(widget.is_mapped(), "profile widget stays mapped");
+            }
+            let body = body_row.compute_bounds(&overlay).unwrap();
+            if narrow {
+                assert!(body.y() >= avatar.y() + avatar.height());
+                assert_eq!(
+                    (narrow_box.height_request(), narrow_box.margin_top()),
+                    (80, 0)
+                );
+            } else {
+                assert_eq!(body.y(), 0.0);
+                assert!(body.height() >= 80.0);
+                assert_eq!(body_row.margin_top(), 0);
+            }
+            header_paints.set(0);
+            let counter = Rc::clone(&header_paints);
+            let paint_id = clock.connect_after_paint(move |_| counter.set(counter.get() + 1));
+            // Repeated scroll decisions must also remain idle when settled.
+            hdr.set_banner_revealed(false);
+            crate::pages::settings::tests::settle(500);
+            clock.disconnect(paint_id);
+            assert_eq!(
+                header_paints.get(),
+                0,
+                "settled collapsed banner must emit zero paints"
+            );
+        }
+        // Switching layout while already collapsed preserves avatar clearance.
+        hdr.set_narrow(false);
+        hdr.set_card(&minimal, &cache);
+        hdr.set_action_visibility(false, false);
+        crate::pages::settings::tests::settle(300);
+        let avatar = hdr.test_avatar_ring().compute_bounds(&overlay).unwrap();
+        assert!(avatar.y() + avatar.height() <= overlay.height() as f32);
+        assert!(
+            body_row.height() >= 80,
+            "own space must contain the overlay avatar"
+        );
+        hdr.set_narrow(true);
+        crate::pages::settings::tests::settle(300);
+        let body = body_row.compute_bounds(&overlay).unwrap();
+        assert!(body.y() >= 80.0, "narrow own space must clear the avatar");
+        hdr.set_banner_revealed(true);
+        crate::pages::settings::tests::settle(600);
+        assert_eq!(hdr.test_banner_progress(), 1.0);
+        assert_eq!(
+            (narrow_box.height_request(), narrow_box.margin_top()),
+            (36, 8)
+        );
+        assert_eq!(body_row.height_request(), -1);
+        assert_eq!(body_row.margin_top(), 12);
+        hdr.set_narrow(false);
+        header_win.set_default_size(1400, 500);
+        crate::pages::settings::tests::settle(400);
+        assert_eq!(hdr.banner_height(), expanded_height);
+        check_avatar();
+
+        // Mid-flight reversal settles cleanly at expanded with zero idle paints.
+        hdr.set_banner_revealed(false);
+        crate::pages::settings::tests::settle(80);
+        hdr.set_banner_revealed(true);
+        crate::pages::settings::tests::settle(650);
+        assert!(hdr.banner_revealed());
+        assert_eq!(hdr.test_banner_progress(), 1.0);
+        check_avatar();
+        header_paints.set(0);
+        let counter = Rc::clone(&header_paints);
+        let paint_id = clock.connect_after_paint(move |_| counter.set(counter.get() + 1));
+        crate::pages::settings::tests::settle(400);
+        clock.disconnect(paint_id);
+        assert_eq!(
+            header_paints.get(),
+            0,
+            "mid-flight reversal must settle idle"
+        );
+        header_win.set_child(None::<&gtk4::Widget>);
+        header_win.destroy();
+        drop(header_win);
+        crate::pages::settings::tests::settle(50);
+
         // 2. SpacePage: upload GridView is a direct child of ScrolledWindow,
-        //    header revealer & stuck bar toggle cleanly.
+        //    banner revealer & stuck bar toggle cleanly.
         let layout = Rc::new(LayoutStore::new(
             std::env::temp_dir().join("bilinux-space-widget-test.json"),
             crate::layout_config::LayoutConfig::default(),
@@ -3719,12 +4080,103 @@ mod tests {
         assert_eq!(page.dyn_grid.max_columns(), 3);
         layout.set_dynamics_columns(1).expect("reset dyn columns");
         assert_eq!(page.dyn_grid.max_columns(), 1);
-        assert!(page.header_revealer.reveals_child());
-        page.set_header_revealed(false);
-        assert!(!page.header_revealer.reveals_child());
+        assert!(page.header.banner_revealed());
+        page.set_banner_revealed(false);
+        assert!(!page.header.banner_revealed());
         assert!(page.mode_bar.has_css_class(theme::SPACE_BAR_STUCK));
-        page.set_header_revealed(true);
+        page.set_banner_revealed(true);
         assert!(!page.mode_bar.has_css_class(theme::SPACE_BAR_STUCK));
+        let page_box = page
+            .header
+            .widget()
+            .parent()
+            .unwrap()
+            .downcast::<gtk4::Box>()
+            .unwrap();
+        assert_children(
+            &page_box,
+            &[
+                page.header.widget().upcast_ref(),
+                page.mode_bar.upcast_ref(),
+                page.stack.upcast_ref(),
+            ],
+        );
+        for (mode, adj) in [
+            (SpaceMode::Arc, &page.vadj),
+            (SpaceMode::Dynamics, &page.dvadj),
+            (SpaceMode::Seasons, &page.svadj),
+            (SpaceMode::Articles, &page.avadj),
+            (SpaceMode::Fav, &page.fvadj),
+            (SpaceMode::PgcBangumi, &page.bvadj),
+            (SpaceMode::PgcCinema, &page.cvadj),
+        ] {
+            page.mode.set(mode);
+            page.set_banner_revealed(true);
+            adj.configure(0.0, 0.0, 2000.0, 10.0, 100.0, 400.0);
+            adj.set_value(SPACE_BANNER_COLLAPSE_AT);
+            assert!(
+                page.header.banner_revealed(),
+                "{mode:?}: threshold is exclusive"
+            );
+            adj.set_value(SPACE_BANNER_COLLAPSE_AT + 1.0);
+            assert!(
+                !page.header.banner_revealed(),
+                "{mode:?}: scroll collapses banner"
+            );
+            adj.set_value(20.0);
+            assert!(!page.header.banner_revealed(), "{mode:?}: hysteresis");
+            adj.set_value(0.0);
+            assert!(
+                page.header.banner_revealed(),
+                "{mode:?}: scroll top restores banner"
+            );
+            adj.set_value(65.0);
+            page.set_banner_revealed(true);
+            page.sync_header_for_tab(adj);
+            assert!(
+                !page.header.banner_revealed(),
+                "{mode:?}: tab sync collapses banner"
+            );
+            adj.set_value(0.0);
+            page.set_banner_revealed(false);
+            page.sync_header_for_tab(adj);
+            assert!(
+                page.header.banner_revealed(),
+                "{mode:?}: tab sync restores banner"
+            );
+        }
+        page.mode.set(SpaceMode::Arc);
+        for show in [
+            SpacePage::show_status_loading,
+            SpacePage::show_status_empty,
+            SpacePage::show_status_empty_dyn,
+            SpacePage::show_status_empty_seasons,
+            SpacePage::show_status_empty_articles,
+            SpacePage::show_status_empty_fav,
+        ] {
+            page.set_banner_revealed(false);
+            show(&page);
+            assert!(page.header.banner_revealed());
+        }
+        page.set_banner_revealed(false);
+        page.show_status_failed("测试错误");
+        assert!(page.header.banner_revealed());
+        for channel in [PgcChannel::Bangumi, PgcChannel::Cinema] {
+            page.set_banner_revealed(false);
+            page.show_status_empty_pgc(channel);
+            assert!(page.header.banner_revealed());
+            page.set_banner_revealed(false);
+            page.show_status_private_pgc(channel);
+            assert!(page.header.banner_revealed());
+        }
+        page.set_banner_revealed(false);
+        page.on_order_changed();
+        assert!(page.header.banner_revealed());
+        page.set_banner_revealed(false);
+        page.mode.set(SpaceMode::Articles);
+        page.on_article_order_changed();
+        assert!(page.header.banner_revealed());
+        page.mode.set(SpaceMode::Arc);
 
         let seasons_parent = page.seasons_grid.parent().expect("seasons grid parent");
         assert!(
@@ -4035,6 +4487,101 @@ mod tests {
                 "https://i0.hdslb.com/up999.jpg".to_owned()
             )]
         );
+
+        // NavigationView focuses a profile action on push. That focus must
+        // survive banner collapse and cannot lock the banner open.
+        other_page.chip_arc.set_active(true);
+        other_page.model.borrow_mut().restart();
+        let ticket = other_page.model.borrow_mut().begin_load().unwrap();
+        other_page.on_loaded(
+            ticket,
+            bili_api::SpaceArcPage {
+                count: 100,
+                page: 1,
+                items: (0..100).map(|i| item(&format!("BVtest{i}"))).collect(),
+            },
+        );
+        let navigation = adw::NavigationView::new();
+        navigation.add(&adw::NavigationPage::new(
+            &gtk4::Box::new(gtk4::Orientation::Vertical, 0),
+            "起始页",
+        ));
+        let nav_win = gtk4::Window::builder()
+            .default_width(1400)
+            .default_height(900)
+            .child(&navigation)
+            .build();
+        nav_win.present();
+        navigation.push(other_page.nav_page());
+        crate::pages::settings::tests::settle(600);
+        for button in [
+            other_page.header.whisper_button(),
+            other_page.header.follow_button(),
+        ] {
+            // The offline client has no session; enable the action solely
+            // to exercise focus without a relation request.
+            button.set_sensitive(true);
+            other_page.vadj.set_value(0.0);
+            crate::pages::settings::tests::settle(600);
+            assert!(other_page.header.banner_revealed());
+            assert_eq!(
+                other_page.vadj.value(),
+                0.0,
+                "expansion cannot cross the collapse threshold"
+            );
+            assert!(button.grab_focus());
+            assert!(
+                other_page
+                    .header
+                    .widget()
+                    .state_flags()
+                    .contains(gtk4::StateFlags::FOCUS_WITHIN)
+            );
+            assert!(
+                other_page.vadj.upper() - other_page.vadj.page_size()
+                    > other_page.header.banner_height() + SPACE_BANNER_COLLAPSE_AT
+            );
+            other_page.vadj.set_value(SPACE_BANNER_COLLAPSE_AT + 1.0);
+            crate::pages::settings::tests::settle(600);
+            assert!(!other_page.header.banner_revealed());
+            assert_eq!(other_page.header.test_banner_slot().height(), 0);
+            assert!(button.has_focus(), "visible profile action retains focus");
+            assert!(other_page.header.widget().is_mapped());
+            assert!(other_page.mode_bar.has_css_class(theme::SPACE_BAR_STUCK));
+            assert!(
+                other_page.vadj.value() > 0.0,
+                "collapse cannot bounce to scroll top"
+            );
+            let header = other_page.header.widget();
+            let avatar = other_page
+                .header
+                .test_avatar_ring()
+                .compute_bounds(header)
+                .unwrap();
+            let bar = other_page.mode_bar.compute_bounds(header).unwrap();
+            assert!(avatar.y() + avatar.height() <= bar.y());
+            // ScrolledWindow's transient scrollbar also needs to finish
+            // fading before checking the whole navigation window for idle.
+            crate::pages::settings::tests::settle(1200);
+            let paints = Rc::new(Cell::new(0));
+            let counter = Rc::clone(&paints);
+            let clock = nav_win.frame_clock().unwrap();
+            let id = clock.connect_after_paint(move |_| counter.set(counter.get() + 1));
+            crate::pages::settings::tests::settle(500);
+            clock.disconnect(id);
+            assert_eq!(
+                paints.get(),
+                0,
+                "settled navigation page must emit zero paints"
+            );
+        }
+        other_page.vadj.set_value(0.0);
+        crate::pages::settings::tests::settle(600);
+        assert!(other_page.header.banner_revealed());
+        assert_eq!(other_page.header.test_banner_progress(), 1.0);
+        assert_eq!(other_page.vadj.value(), 0.0);
+        nav_win.destroy();
+        crate::pages::settings::tests::settle(50);
 
         // Logged-out space (own_mid == 0) hides "发私信".
         let logged_out_page = SpacePage::new_offline(

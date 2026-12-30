@@ -697,13 +697,34 @@ mod tests {
 
         let messages = Rc::new(RefCell::new(Vec::<String>::new()));
         let sink = Rc::clone(&messages);
+        let overlay = adw::ToastOverlay::new();
+        let slot: crate::toasts::ToastSlot = Rc::default();
+        let toast_slot = Rc::clone(&slot);
+        let toast_overlay = overlay.clone();
         let page = build_page(ShortcutsCtx {
-            toast: Rc::new(move |msg| sink.borrow_mut().push(msg.to_owned())),
+            toast: Rc::new(move |msg| {
+                sink.borrow_mut().push(msg.to_owned());
+                let was_live = crate::toasts::any_on(&toast_overlay);
+                let old = toast_slot.borrow().clone();
+                let dismissed = Rc::new(Cell::new(false));
+                if let Some(old) = &old {
+                    let flag = Rc::clone(&dismissed);
+                    old.connect_dismissed(move |_| flag.set(true));
+                }
+                crate::toasts::show_replacing(&toast_overlay, msg, &toast_slot);
+                if old.is_some() && was_live {
+                    assert!(dismissed.get());
+                }
+                let current = toast_slot.borrow().clone().unwrap();
+                assert!(current.custom_title().is_none());
+                assert_eq!(current.title().as_deref(), Some(msg));
+            }),
         });
+        overlay.set_child(Some(&page));
         let window = gtk4::Window::builder()
             .default_width(960)
             .default_height(720)
-            .child(&page)
+            .child(&overlay)
             .build();
         crate::app_window::reset_stale_focus_chain(&window);
         window.present();
@@ -984,6 +1005,10 @@ mod tests {
         // 7. Static page paints 0 frames.
         gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&gtk4::Widget>);
         settle(300);
+        if let Some(toast) = slot.borrow_mut().take() {
+            toast.dismiss();
+        }
+        settle(900);
         let paints = Rc::new(Cell::new(0u32));
         let counter = Rc::clone(&paints);
         window

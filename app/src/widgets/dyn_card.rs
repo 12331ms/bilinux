@@ -58,8 +58,6 @@ use crate::widgets::stats_row::local_now;
 
 /// Avatar size (logical px).
 const AVATAR_SIZE: i32 = 36;
-/// Avatar download size (device px; square crop).
-const AVATAR_PX: u32 = 96;
 // gio list-store item wrapping a bili_api::DynamicsEntry (read-only) and
 // owning the entry's shared like / forward state.
 glib::wrapper! {
@@ -577,7 +575,7 @@ impl DynCard {
         *imp.avatar_url.borrow_mut() = None;
         if !author.face.is_empty() {
             // Avatars are square; the suffix only bounds the download size.
-            let url = bili_api::cover_url(&author.face, AVATAR_PX, AVATAR_PX);
+            let url = crate::cover_cache::avatar_url(&author.face);
             *imp.avatar_url.borrow_mut() = Some(url.clone());
             let alive_weak = self.downgrade();
             let alive_guard = url.clone();
@@ -595,7 +593,7 @@ impl DynCard {
                         && card.imp().avatar_url.borrow().as_deref() == Some(guard.as_str())
                         && let Some(texture) = texture
                     {
-                        card.imp().avatar.set_custom_image(Some(texture));
+                        crate::cover_cache::set_avatar_image(&card.imp().avatar, texture);
                     }
                 },
             );

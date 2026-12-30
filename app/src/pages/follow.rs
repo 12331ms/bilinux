@@ -37,7 +37,6 @@ use crate::widgets::follow_card::{FollowCard, FollowObject};
 use crate::widgets::grid_end::GridEndOverlay;
 
 const CLAMP_MAX: i32 = 880;
-const SEARCH_CLAMP_MAX: i32 = 520;
 
 /// Consecutive all-duplicate (or empty) batches after which pagination
 /// stops. The total precheck is the primary end detector.
@@ -432,18 +431,8 @@ impl FollowPage {
             .css_classes(["flat", theme::ICON_BTN])
             .build();
         header.pack_end(&search_btn);
-        let search_entry = gtk4::SearchEntry::builder()
-            .placeholder_text("搜索关注")
-            .hexpand(true)
-            .max_width_chars(80)
-            .css_classes([theme::LIBRARY_SEARCH])
-            .build();
-        let search_clamp = adw::Clamp::builder()
-            .maximum_size(SEARCH_CLAMP_MAX)
-            .tightening_threshold(SEARCH_CLAMP_MAX)
-            .hexpand(true)
-            .child(&search_entry)
-            .build();
+        let search_entry = crate::widgets::search_entry::new("搜索关注");
+        let search_clamp = crate::widgets::search_entry::clamp(&search_entry);
         let search_bar = gtk4::SearchBar::builder()
             .show_close_button(true)
             .css_classes([theme::LIBRARY_SEARCHBAR])

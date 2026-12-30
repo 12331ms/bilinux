@@ -574,7 +574,7 @@ pub fn decode_first_frame_bgra(bytes: Vec<u8>, max_side: u32) -> Result<DmEmoteI
     let is_webp = bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP";
 
     let rgba_opt = if is_webp {
-        decode_webp_first_frame_rgba(&bytes)
+        decode_webp_first_frame_rgba(&bytes, MAX_GIF_DIM, u64::from(MAX_GIF_DIM).pow(2))
     } else if is_gif {
         decode_gif_first_frame_rgba(&bytes)
     } else {
@@ -644,13 +644,36 @@ fn fit_within_max_side(w: u32, h: u32, max_side: u32) -> (u32, u32) {
     (dw, dh)
 }
 
-fn decode_webp_first_frame_rgba(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+/// Decode static thumbnails on the blocking pool. WebP support in GDK
+/// depends on the system loaders. Use the same bounded first-frame decoder
+/// as emotes so CDN thumbnails work without an external loader.
+pub(crate) fn decode_static_texture(bytes: Vec<u8>) -> Result<gdk::Texture, String> {
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        // The viewer also uses this path for tall original images.
+        let (rgba, width, height) =
+            decode_webp_first_frame_rgba(&bytes, MAX_STATIC_DIM, MAX_STATIC_PIXELS)
+                .ok_or_else(|| "cannot decode WebP thumbnail within limits".to_owned())?;
+        return Ok(rgba_to_texture(rgba, width, height));
+    }
+    gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).map_err(|e| format!("decode: {e}"))
+}
+
+fn decode_webp_first_frame_rgba(
+    bytes: &[u8],
+    max_dim: u32,
+    max_pixels: u64,
+) -> Option<(Vec<u8>, u32, u32)> {
     let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
     let (sw, sh) = decoder.dimensions();
-    if sw == 0 || sh == 0 || sw > MAX_GIF_DIM || sh > MAX_GIF_DIM {
+    if sw == 0
+        || sh == 0
+        || sw > max_dim
+        || sh > max_dim
+        || u64::from(sw) * u64::from(sh) > max_pixels
+    {
         return None;
     }
-    let single_frame_cap = (MAX_GIF_DIM as usize) * (MAX_GIF_DIM as usize) * 4;
+    let single_frame_cap = usize::try_from(max_pixels.checked_mul(4)?).ok()?;
     decoder.set_memory_limit(single_frame_cap);
     let buf_len = decoder.output_buffer_size()?;
     if buf_len > single_frame_cap {
@@ -915,6 +938,8 @@ mod tests {
             .collect();
         enc.encode(&src_rgba, 4, 4, image_webp::ColorType::Rgba8)
             .expect("encode webp");
+        let thumbnail = decode_static_texture(webp_buf.clone()).expect("WebP thumbnail");
+        assert_eq!((thumbnail.width(), thumbnail.height()), (4, 4));
         let webp_img = decode_first_frame_bgra(webp_buf, 16).expect("webp");
         assert_eq!((webp_img.width, webp_img.height), (4, 4));
         // Premultiplied green at alpha 128 -> g = (255*128 + 127)/255 = 128.

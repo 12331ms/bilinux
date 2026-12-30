@@ -418,9 +418,8 @@ mod imp {
 
             let bounds = graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
             snapshot.push_clip(&bounds);
-            snapshot.append_scaled_texture(
+            snapshot.append_texture(
                 &texture,
-                gsk::ScalingFilter::Trilinear,
                 &graphene::Rect::new(x as f32, y as f32, dw as f32, dh as f32),
             );
             if let Some((ty, th)) = thumb {

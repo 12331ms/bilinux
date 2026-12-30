@@ -148,7 +148,7 @@ fn pgc_comments_first_map_sort_target_thread_anchor_abort_and_readonly_controls_
         .expect("replacement job survives old completion");
     assert!(!current.is_finished());
     release.store(true, std::sync::atomic::Ordering::Release);
-    pump(|| panel.items.n_items() == 1 && panel.model.borrow().phase == Phase::Idle);
+    pump(|| panel.items().n_items() == 1 && panel.model.borrow().active().phase == Phase::Idle);
     assert!(
         host.notices.borrow().is_empty(),
         "cancellation never becomes a failure toast"
@@ -158,7 +158,7 @@ fn pgc_comments_first_map_sort_target_thread_anchor_abort_and_readonly_controls_
     panel.viewer_mid.set(2222);
     panel.refresh_composer();
     let obj = panel
-        .items
+        .items()
         .item(0)
         .and_downcast::<ReplyObject>()
         .expect("row");
@@ -231,7 +231,7 @@ fn pgc_comments_first_map_sort_target_thread_anchor_abort_and_readonly_controls_
     pump(|| server.count(main) == 4 && old.is_finished());
     assert!(panel.main_job.test_handle().is_some());
     release.store(true, std::sync::atomic::Ordering::Release);
-    pump(|| panel.items.n_items() == 1);
+    pump(|| panel.items().n_items() == 1);
     assert!(
         server
             .requests()
@@ -245,7 +245,7 @@ fn pgc_comments_first_map_sort_target_thread_anchor_abort_and_readonly_controls_
     panel.viewer_mid.set(2222);
     panel.refresh_composer();
     let obj = panel
-        .items
+        .items()
         .item(0)
         .and_downcast::<ReplyObject>()
         .expect("own row");
@@ -267,7 +267,7 @@ fn pgc_comments_first_map_sort_target_thread_anchor_abort_and_readonly_controls_
     });
     dialog.response("delete");
     assert!(responded.get(), "actual confirmation response handler ran");
-    assert_eq!(panel.items.n_items(), 1);
+    assert_eq!(panel.items().n_items(), 1);
     assert!(host.notices.borrow().is_empty());
     dialog.close();
     host.writable.set(true);
@@ -287,9 +287,9 @@ fn pgc_comments_first_map_sort_target_thread_anchor_abort_and_readonly_controls_
     let panel = CommentsPanel::new(host.clone());
     let window = make_window(&panel);
     window.present();
-    pump(|| panel.items.n_items() == 1);
+    pump(|| panel.items().n_items() == 1);
     let obj = panel
-        .items
+        .items()
         .item(0)
         .and_downcast::<ReplyObject>()
         .expect("root");
@@ -317,4 +317,111 @@ fn pgc_comments_first_map_sort_target_thread_anchor_abort_and_readonly_controls_
     release.store(true, std::sync::atomic::Ordering::Release);
     assert!(host.notices.borrow().is_empty());
     window.close();
+}
+
+#[test]
+#[ignore = "Xvfb and local mock only"]
+fn sort_cache_header_and_writes() {
+    use crate::pages::settings::tests::settle;
+    libadwaita::init().unwrap();
+    crate::theme::install();
+    let main = "/x/v2/reply/wbi/main";
+    let rows = (10..40).map(reply).collect::<Vec<_>>();
+    let hot = json!({"code":0,"data":{"cursor":{"is_end":true,"all_count":42},"top_replies":[reply(1)],"replies":rows}});
+    let time = json!({"code":0,"data":{"cursor":{"is_end":true},"top_replies":[reply(2)],"replies":[reply(12)]}});
+    let server = LocalMock::new(vec![
+        (main, vec![hot, time, main_page()]),
+        ("/x/v2/reply/action", vec![json!({"code":0,"data":{}})]),
+    ]);
+    let mut host = make_host(&server);
+    Rc::get_mut(&mut host).unwrap().client = server.logged_in_client();
+    host.writable.set(true);
+    let panel = CommentsPanel::new(host.clone());
+    let window = make_window(&panel);
+    window.present();
+    pump(|| panel.vadj.upper() > 1000. && panel.items().n_items() == 31);
+    assert_eq!(panel.main_count.label(), "42 条评论");
+    assert!(panel.main_count.is_visible() && !panel.main_title.is_visible());
+    let changes = Rc::new(Cell::new(0));
+    for (label, property) in [
+        (&panel.main_count, "visible"),
+        (&panel.main_count, "label"),
+        (&panel.main_title, "visible"),
+    ] {
+        let count = changes.clone();
+        label.connect_notify_local(Some(property), move |_, _| count.set(count.get() + 1));
+    }
+    panel.vadj.set_value(320.);
+    settle(80);
+    let pos = panel.vadj.value();
+    assert!(pos > 100.);
+    panel.set_sort(ReplySort::Time);
+    assert_eq!(
+        panel.main_stack.visible_child_name().as_deref(),
+        Some("status")
+    );
+    pump(|| panel.items().n_items() == 2);
+    settle(100);
+    assert_eq!(server.count(main), 2);
+    panel.set_sort(ReplySort::Hot);
+    assert_eq!(
+        panel.main_stack.visible_child_name().as_deref(),
+        Some("list")
+    );
+    settle(150);
+    assert!(
+        (panel.vadj.value() - pos).abs() <= 1.,
+        "{} vs {pos}",
+        panel.vadj.value()
+    );
+    panel.set_sort(ReplySort::Time);
+    assert_eq!(
+        panel.main_stack.visible_child_name().as_deref(),
+        Some("list")
+    );
+    settle(100);
+    assert_eq!(panel.vadj.value(), 0.);
+    assert_eq!(server.count(main), 2);
+    assert_eq!(changes.get(), 0);
+    let roots = panel.items_of(12);
+    assert_eq!(roots.len(), 2);
+    panel.vote(&roots[0], Vote::Like);
+    assert!(roots.iter().all(ReplyObject::busy));
+    pump(|| roots.iter().all(|o| !o.busy() && o.like() == 1));
+    panel.on_posted(Some(Reply {
+        rpid: 71,
+        root: 12,
+        parent: 12,
+        ..Default::default()
+    }));
+    assert!(
+        roots
+            .iter()
+            .all(|o| o.reply().reply_count == 2 && o.reply().preview[0].rpid == 71)
+    );
+    panel.on_deleted(71, 12);
+    assert!(
+        roots
+            .iter()
+            .all(|o| o.reply().reply_count == 1 && o.reply().preview.is_empty())
+    );
+    panel.insert_main(Reply {
+        rpid: 99,
+        ..Default::default()
+    });
+    for store in &panel.stores {
+        assert_eq!(CommentsPanel::main_item(store, 99).unwrap().0, 1);
+    }
+    panel.on_deleted(12, 0);
+    assert!(panel.items_of(12).is_empty());
+    host.target.set(ReplyTarget::archive(4002));
+    host.generation.set(1);
+    panel.reload_target();
+    assert!(panel.stores.iter().all(|s| s.n_items() == 0));
+    assert!(panel.model.borrow().lanes.iter().all(|lane| !lane.loaded));
+    assert!(!panel.main_count.is_visible() && panel.main_title.is_visible());
+    pump(|| panel.items().n_items() == 1);
+    assert_eq!(server.count(main), 3);
+    panel.teardown();
+    window.destroy();
 }

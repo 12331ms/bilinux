@@ -6,7 +6,7 @@
 //! button in the chat header. Zero background timers or periodic polling.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use bili_api::{
@@ -23,12 +23,13 @@ use crate::cover_cache::CoverCache;
 use crate::feed_model::content_shorter_than_viewport;
 use crate::icons;
 use crate::link_open::LinkFn;
-use crate::msg_alert::MsgBadge;
+use crate::msg_alert::{MsgBadge, after_message_paint};
 use crate::runtime;
 use crate::theme;
 use crate::whisper_model::{
-    SessionProfile, WhisperChatModel, WhisperChatTicket, WhisperSessionListModel,
-    WhisperSessionTicket, format_msg_time, should_show_time_divider, whisper_write_error_text,
+    SessionProfile, WhisperChatModel, WhisperChatSnapshot, WhisperChatTicket,
+    WhisperSessionListModel, WhisperSessionTicket, format_msg_time, should_show_time_divider,
+    whisper_write_error_text,
 };
 use crate::widgets::bili_badge::OfficialBadge;
 use crate::widgets::chips::group_chip;
@@ -45,8 +46,17 @@ const BREAKPOINT_CONDITION: &str = "max-width: 720sp";
 const CHAT_MAX_WIDTH: i32 = 860;
 const CHAT_TIGHTEN_WIDTH: i32 = 720;
 const HEADER_AVATAR_SIZE: i32 = 32;
-const HEADER_AVATAR_PX: u32 = 64;
 const OLDER_SCROLL_THRESHOLD: f64 = 80.0;
+const CHAT_CACHE_MAX: usize = 16;
+const CHAT_PREFETCH_COUNT: usize = 2;
+
+enum SessionLoadEvent {
+    Page(bili_api::Result<WhisperSessionPage>),
+    Cards {
+        requested: Vec<u64>,
+        cards: bili_api::Result<HashMap<u64, WhisperUserCard>>,
+    },
+}
 
 type SpaceFn = Rc<dyn Fn(i64, String)>;
 type ImageFn = Rc<dyn Fn(Rc<[DynPic]>, usize)>;
@@ -61,6 +71,7 @@ struct Handlers {
 pub struct WhisperView {
     root: adw::BreakpointBin,
     split: adw::NavigationSplitView,
+    header_size_group: gtk4::SizeGroup,
     client: Client,
     cache: Rc<CoverCache>,
     toasts: adw::ToastOverlay,
@@ -102,6 +113,9 @@ pub struct WhisperView {
     msg_list_view: gtk4::ListView,
     msg_vadj: gtk4::Adjustment,
     chat_model: RefCell<WhisperChatModel>,
+    chat_cache: RefCell<HashMap<u64, WhisperChatSnapshot>>,
+    chat_cache_order: RefCell<VecDeque<u64>>,
+    prefetched_chats: RefCell<HashSet<u64>>,
     composer: Rc<WhisperComposer>,
 
     // Lifecycle & selection state.
@@ -110,10 +124,14 @@ pub struct WhisperView {
     /// sidebar refreshes or filter switches do not wipe peer avatars/links.
     active_peer: RefCell<Option<(u64, SessionProfile, bool)>>,
     active_tab: Cell<bool>,
+    pending_reenter_sync: Cell<bool>,
+    fetching_newer: Cell<Option<WhisperChatTicket>>,
+    fetch_after_send: Cell<bool>,
     logged_in: Cell<bool>,
     identity_gen: Cell<u32>,
     open_talker_gen: Cell<u32>,
     withdrawing_keys: RefCell<HashSet<u64>>,
+    pending_removes: Rc<RefCell<HashSet<u64>>>,
     suppress_older_scroll: Cell<bool>,
     msg_anchor_gen: Cell<u32>,
     pending_older_load: Cell<bool>,
@@ -217,6 +235,7 @@ impl WhisperView {
             .tooltip_text("返回会话列表")
             .css_classes(["flat", theme::ICON_BTN])
             .visible(false)
+            .valign(gtk4::Align::Center)
             .build();
         let peer_avatar = adw::Avatar::new(HEADER_AVATAR_SIZE, None, true);
         let peer_avatar_wrap = gtk4::Box::builder()
@@ -251,6 +270,7 @@ impl WhisperView {
             .icon_name(icons::REFRESH)
             .tooltip_text("刷新对话")
             .css_classes(["flat", theme::ICON_BTN])
+            .valign(gtk4::Align::Center)
             .build();
 
         let chat_header = gtk4::Box::builder()
@@ -262,6 +282,7 @@ impl WhisperView {
         chat_header.append(&peer_avatar_wrap);
         chat_header.append(&peer_meta);
         chat_header.append(&chat_refresh_btn);
+        let header_size_group = gtk4::SizeGroup::new(gtk4::SizeGroupMode::Vertical);
 
         let older_spinner = gtk4::Spinner::builder()
             .width_request(16)
@@ -393,6 +414,7 @@ impl WhisperView {
         let this = Rc::new(Self {
             root,
             split,
+            header_size_group,
             client,
             cache,
             toasts,
@@ -430,14 +452,21 @@ impl WhisperView {
             msg_list_view,
             msg_vadj,
             chat_model: RefCell::new(WhisperChatModel::new()),
+            chat_cache: RefCell::new(HashMap::new()),
+            chat_cache_order: RefCell::new(VecDeque::new()),
+            prefetched_chats: RefCell::new(HashSet::new()),
             composer,
             selected_talker: Cell::new(None),
             active_peer: RefCell::new(None),
             active_tab: Cell::new(false),
+            pending_reenter_sync: Cell::new(false),
+            fetching_newer: Cell::new(None),
+            fetch_after_send: Cell::new(false),
             logged_in: Cell::new(logged_in),
             identity_gen: Cell::new(0),
             open_talker_gen: Cell::new(0),
             withdrawing_keys: RefCell::new(HashSet::new()),
+            pending_removes: Rc::default(),
             suppress_older_scroll: Cell::new(false),
             msg_anchor_gen: Cell::new(0),
             pending_older_load: Cell::new(false),
@@ -446,6 +475,8 @@ impl WhisperView {
             pending_scroll_bottom: Cell::new(false),
             older_failed: Cell::new(false),
         });
+        this.header_size_group.add_widget(&filter_bar);
+        this.header_size_group.add_widget(&chat_header);
         this.bind_signals(&session_list_view);
         this
     }
@@ -625,6 +656,9 @@ impl WhisperView {
                 else {
                     return;
                 };
+                // A late profile-page lookup must not override this click.
+                this.open_talker_gen
+                    .set(this.open_talker_gen.get().wrapping_add(1));
                 this.open_session(obj.talker_id());
             });
         }
@@ -740,7 +774,11 @@ impl WhisperView {
             let weak = Rc::downgrade(self);
             self.msg_list_view.connect_map(move |_| {
                 if let Some(this) = weak.upgrade() {
-                    this.flush_pending_scroll_bottom();
+                    if this.pending_scroll_bottom.get() {
+                        this.flush_pending_scroll_bottom();
+                    } else {
+                        this.schedule_chat_ack();
+                    }
                 }
             });
         }
@@ -750,6 +788,9 @@ impl WhisperView {
             let weak = Rc::downgrade(self);
             self.root.connect_map(move |_| {
                 if let Some(this) = weak.upgrade() {
+                    if this.pending_reenter_sync.replace(false) {
+                        this.sync_latest_in_place();
+                    }
                     this.sync_spinners();
                     this.autofill_if_short();
                 }
@@ -759,6 +800,7 @@ impl WhisperView {
             let weak = Rc::downgrade(self);
             self.root.connect_unmap(move |_| {
                 if let Some(this) = weak.upgrade() {
+                    this.pending_reenter_sync.set(this.active_tab.get());
                     this.stop_activity();
                 }
             });
@@ -817,19 +859,125 @@ impl WhisperView {
         self.logged_in.get() && self.active_tab.get() && self.root.is_mapped()
     }
 
+    fn cache_clear(&self) {
+        self.chat_cache.borrow_mut().clear();
+        self.chat_cache_order.borrow_mut().clear();
+        self.prefetched_chats.borrow_mut().clear();
+    }
+
+    fn cache_remove(&self, talker_id: u64) {
+        self.chat_cache.borrow_mut().remove(&talker_id);
+        self.chat_cache_order
+            .borrow_mut()
+            .retain(|&id| id != talker_id);
+    }
+
+    fn cache_get(&self, talker_id: u64) -> Option<WhisperChatSnapshot> {
+        let snap = self.chat_cache.borrow().get(&talker_id)?.clone();
+        let mut order = self.chat_cache_order.borrow_mut();
+        order.retain(|&id| id != talker_id);
+        order.push_back(talker_id);
+        Some(snap)
+    }
+
+    fn cache_put(&self, talker_id: u64, snap: WhisperChatSnapshot) {
+        let mut cache = self.chat_cache.borrow_mut();
+        let mut order = self.chat_cache_order.borrow_mut();
+        order.retain(|&id| id != talker_id);
+        order.push_back(talker_id);
+        cache.insert(talker_id, snap);
+        while order.len() > CHAT_CACHE_MAX {
+            if let Some(evicted) = order.pop_front() {
+                cache.remove(&evicted);
+            }
+        }
+    }
+
+    fn save_active_chat_to_cache(&self) {
+        if let Some((talker_id, snap)) = self.chat_model.borrow().snapshot() {
+            self.cache_put(talker_id, snap);
+        }
+    }
+
     /// Called by `MessagesPage` when switching to/from the Whisper tab or
     /// leaving the Messages destination.
     pub fn set_active(self: &Rc<Self>, active: bool) {
-        self.active_tab.set(active);
+        let entering = !self.active_tab.replace(active);
         if !active {
+            self.pending_reenter_sync.set(false);
             self.stop_activity();
             return;
         }
         if self.logged_in.get() && !self.session_model.borrow().started() {
             self.load_sessions();
+        } else if entering {
+            self.sync_latest_in_place();
         }
         self.sync_spinners();
         self.autofill_if_short();
+        self.schedule_chat_ack();
+    }
+
+    pub fn on_whisper_unread_increased(self: &Rc<Self>) {
+        self.sync_latest_in_place();
+    }
+
+    /// Reconcile both panes without entering a loading state or resetting scroll.
+    fn sync_latest_in_place(self: &Rc<Self>) {
+        if !self.logged_in.get() || !self.active_tab.get() {
+            return;
+        }
+        if !self.root.is_mapped() {
+            self.pending_reenter_sync.set(true);
+            return;
+        }
+        if !self.chat_model.borrow().failed_initial() {
+            self.fetch_newer_messages();
+        }
+        let Some(ticket) = self.session_model.borrow_mut().begin_refresh_top() else {
+            return;
+        };
+        let id_gen = self.identity_gen.get();
+        let client = self.client.clone();
+        let weak = Rc::downgrade(self);
+        let request = runtime::spawn(async move {
+            client
+                .whisper_sessions(ticket.filter, None, WHISPER_SESSION_PAGE_SIZE)
+                .await
+        });
+        glib::spawn_future_local(async move {
+            let result = request.await;
+            let Some(this) = weak.upgrade() else { return };
+            if !this.logged_in.get() || this.identity_gen.get() != id_gen {
+                return;
+            }
+            let page = match result {
+                Ok(Ok(mut page)) => {
+                    let pending = this.pending_removes.borrow();
+                    page.sessions.retain(|s| !pending.contains(&s.talker_id));
+                    Some(page)
+                }
+                _ => {
+                    tracing::debug!("whisper session refresh failed");
+                    None
+                }
+            };
+            let Some(missing) = this
+                .session_model
+                .borrow_mut()
+                .finish_refresh_top(ticket, page)
+            else {
+                return;
+            };
+            this.sync_session_store();
+            if this.session_store.n_items() > 0 {
+                this.session_stack.set_visible_child_name("list");
+                this.session_list_end
+                    .set_end(this.session_model.borrow().end(), true);
+            }
+            this.fetch_user_cards(missing);
+            this.sync_active_peer();
+        });
     }
 
     /// Stop every spinner immediately (tab switch, unmap, destination leave, logout).
@@ -883,6 +1031,8 @@ impl WhisperView {
     pub fn set_logged_in(self: &Rc<Self>, logged_in: bool) {
         self.stop_activity();
         self.logged_in.set(logged_in);
+        self.pending_reenter_sync.set(false);
+        self.fetching_newer.set(None);
         if !logged_in {
             self.active_tab.set(false);
         }
@@ -891,6 +1041,7 @@ impl WhisperView {
         self.open_talker_gen
             .set(self.open_talker_gen.get().wrapping_add(1));
         self.withdrawing_keys.borrow_mut().clear();
+        self.cache_clear();
         self.session_model.borrow_mut().clear_identity();
         self.chat_model.borrow_mut().close();
         self.composer.clear_all();
@@ -934,6 +1085,7 @@ impl WhisperView {
             return;
         }
         self.stop_activity();
+        self.cache_clear();
         self.session_list_end.set_end(false, false);
         self.session_model.borrow_mut().restart();
         self.session_store.remove_all();
@@ -968,6 +1120,9 @@ impl WhisperView {
         }
         self.sync_spinners();
         let client = self.client.clone();
+        let id_gen = self.identity_gen.get();
+        let queried = self.session_model.borrow().queried_uids_snapshot();
+        let (tx, rx) = async_channel::bounded::<SessionLoadEvent>(2);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             if !weak
@@ -976,25 +1131,85 @@ impl WhisperView {
             {
                 return;
             }
-            let result = runtime::spawn(async move {
-                client
+            let handle = runtime::spawn(async move {
+                let page_res = client
                     .whisper_sessions(ticket.filter, ticket.end_ts, WHISPER_SESSION_PAGE_SIZE)
-                    .await
-            })
-            .await;
-            let Some(this) = weak.upgrade() else { return };
-            match result {
-                Ok(Ok(page)) => this.on_sessions_loaded(ticket, page),
-                Ok(Err(e)) => this.on_sessions_failed(ticket, &error_text(&e)),
-                Err(e) => {
-                    tracing::warn!(error = %e, "whisper sessions join failed");
+                    .await;
+                let missing = match &page_res {
+                    Ok(page) => {
+                        let mut seen = HashSet::new();
+                        page.sessions
+                            .iter()
+                            .filter(|s| {
+                                s.talker_id > 0
+                                    && s.system_msg_type == 0
+                                    && s.account_info.is_none()
+                                    && !queried.contains(&s.talker_id)
+                                    && seen.insert(s.talker_id)
+                            })
+                            .map(|s| s.talker_id)
+                            .collect()
+                    }
+                    Err(_) => Vec::new(),
+                };
+                if tx.send(SessionLoadEvent::Page(page_res)).await.is_err() {
+                    return;
+                }
+                if !missing.is_empty() {
+                    let cards = client.whisper_user_cards(&missing).await;
+                    let _ = tx
+                        .send(SessionLoadEvent::Cards {
+                            requested: missing,
+                            cards,
+                        })
+                        .await;
+                }
+            });
+            while let Ok(ev) = rx.recv().await {
+                let Some(this) = weak.upgrade() else { return };
+                match ev {
+                    SessionLoadEvent::Page(Ok(page)) => {
+                        if !this.session_model.borrow().accepts(ticket) {
+                            return;
+                        }
+                        this.on_sessions_loaded_inner(ticket, page, true, true);
+                    }
+                    SessionLoadEvent::Page(Err(e)) => {
+                        this.on_sessions_failed(ticket, &error_text(&e));
+                        return;
+                    }
+                    SessionLoadEvent::Cards { requested, cards } => {
+                        if !this.logged_in.get() || this.identity_gen.get() != id_gen {
+                            return;
+                        }
+                        match cards {
+                            Ok(cards) => this.apply_user_cards(&requested, cards),
+                            Err(e) => tracing::debug!(error = %e, "whisper user cards failed"),
+                        }
+                    }
+                }
+            }
+            if let Err(e) = handle.await {
+                tracing::warn!(error = %e, "whisper sessions join failed");
+                if let Some(this) = weak.upgrade() {
                     this.on_sessions_failed(ticket, "后台任务失败");
                 }
             }
         });
     }
 
+    #[cfg(test)]
     fn on_sessions_loaded(self: &Rc<Self>, ticket: WhisperSessionTicket, page: WhisperSessionPage) {
+        self.on_sessions_loaded_inner(ticket, page, false, false);
+    }
+
+    fn on_sessions_loaded_inner(
+        self: &Rc<Self>,
+        ticket: WhisperSessionTicket,
+        page: WhisperSessionPage,
+        skip_card_fetch: bool,
+        enable_prefetch: bool,
+    ) {
         let missing = {
             let mut model = self.session_model.borrow_mut();
             let Some(fresh) = model.loaded(ticket, page) else {
@@ -1007,10 +1222,50 @@ impl WhisperView {
         self.session_list_end
             .set_end(end, self.session_store.n_items() > 0);
 
-        if !missing.is_empty() {
+        if !skip_card_fetch && !missing.is_empty() {
             self.fetch_user_cards(missing);
         }
+        if enable_prefetch
+            && ticket.end_ts.is_none()
+            && self.is_active()
+            && self.chat_model.borrow().talker_id().is_none()
+        {
+            let top_ids: Vec<u64> = self
+                .session_model
+                .borrow()
+                .sessions()
+                .iter()
+                .map(|s| s.talker_id)
+                .filter(|&id| id > 0)
+                .take(CHAT_PREFETCH_COUNT)
+                .collect();
+            self.prefetch_top_chats(&top_ids);
+        }
 
+        self.sync_active_peer();
+
+        if self.session_store.n_items() > 0 {
+            self.session_spinner.stop();
+            self.session_stack.set_visible_child_name("list");
+        } else if end {
+            self.show_session_empty();
+            return;
+        } else {
+            self.load_sessions();
+            return;
+        }
+        self.sync_spinners();
+        if self.session_model.borrow().can_autofill() {
+            let weak = Rc::downgrade(self);
+            glib::idle_add_local_once(move || {
+                if let Some(this) = weak.upgrade() {
+                    this.autofill_if_short();
+                }
+            });
+        }
+    }
+
+    fn sync_active_peer(self: &Rc<Self>) {
         // If a conversation is already open (e.g. concurrent manual refresh),
         // refresh its cached peer profile and rendered peer rows if updated.
         if let Some(open_id) = self.chat_model.borrow().talker_id()
@@ -1032,24 +1287,45 @@ impl WhisperView {
                 self.refresh_msg_peer_profiles(&profile);
             }
             self.sync_composer_for_talker(Some(open_id));
+            // On refresh, the conversation can paint before the sidebar
+            // supplies its unread counts.
+            self.schedule_chat_ack();
         }
+    }
 
-        if self.session_store.n_items() > 0 {
-            self.session_spinner.stop();
-            self.session_stack.set_visible_child_name("list");
-        } else if end {
-            self.show_session_empty();
-            return;
-        } else {
-            self.load_sessions();
+    fn prefetch_top_chats(self: &Rc<Self>, talker_ids: &[u64]) {
+        if !self.logged_in.get() {
             return;
         }
-        self.sync_spinners();
-        if self.session_model.borrow().can_autofill() {
+        let id_gen = self.identity_gen.get();
+        for &talker_id in talker_ids {
+            if talker_id == 0
+                || self.chat_cache.borrow().contains_key(&talker_id)
+                || !self.prefetched_chats.borrow_mut().insert(talker_id)
+            {
+                continue;
+            }
+            let client = self.client.clone();
             let weak = Rc::downgrade(self);
-            glib::idle_add_local_once(move || {
-                if let Some(this) = weak.upgrade() {
-                    this.autofill_if_short();
+            glib::spawn_future_local(async move {
+                let result = runtime::spawn(async move {
+                    client
+                        .whisper_messages(
+                            talker_id,
+                            WhisperFetchCursor::Initial,
+                            WHISPER_MSG_PAGE_SIZE,
+                        )
+                        .await
+                })
+                .await;
+                let Some(this) = weak.upgrade() else { return };
+                if !this.logged_in.get() || this.identity_gen.get() != id_gen {
+                    return;
+                }
+                if let Ok(Ok(page)) = result
+                    && !this.chat_cache.borrow().contains_key(&talker_id)
+                {
+                    this.cache_put(talker_id, WhisperChatSnapshot::from_initial_page(page));
                 }
             });
         }
@@ -1128,35 +1404,32 @@ impl WhisperView {
     }
 
     /// Synchronize `session_store` with `session_model.sessions()` while
-    /// preserving unchanged prefix object identities.
+    /// preserving unchanged prefix and suffix objects across top-page updates.
     fn sync_session_store(&self) {
         let model = self.session_model.borrow();
         let sessions = model.sessions();
         let selected = self.selected_talker.get();
         let existing_len = self.session_store.n_items() as usize;
-        let mut first_diff = 0;
-        while first_diff < existing_len && first_diff < sessions.len() {
+        let matches = |pos: usize, index: usize| {
             let Some(obj) = self
                 .session_store
-                .item(first_diff as u32)
+                .item(pos as u32)
                 .and_downcast::<WhisperSessionObject>()
             else {
-                break;
+                return false;
             };
-            let s = &sessions[first_diff];
-            let want_selected = selected == Some(s.talker_id);
-            let want_profile = model.profile_of(s);
-            if obj.selected() == want_selected
+            let s = &sessions[index];
+            obj.selected() == (selected == Some(s.talker_id))
                 && obj.session() == s
-                && obj.profile() == &want_profile
-            {
-                first_diff += 1;
-            } else {
-                break;
-            }
-        }
-        let to_remove = existing_len.saturating_sub(first_diff) as u32;
-        let additions: Vec<WhisperSessionObject> = sessions[first_diff..]
+                && obj.profile() == &model.profile_of(s)
+        };
+        let common = existing_len.min(sessions.len());
+        let first_diff = (0..common).take_while(|&i| matches(i, i)).count();
+        let suffix = (0..common - first_diff)
+            .take_while(|&i| matches(existing_len - 1 - i, sessions.len() - 1 - i))
+            .count();
+        let to_remove = (existing_len - first_diff - suffix) as u32;
+        let additions: Vec<WhisperSessionObject> = sessions[first_diff..sessions.len() - suffix]
             .iter()
             .map(|s| {
                 WhisperSessionObject::new(
@@ -1226,6 +1499,17 @@ impl WhisperView {
         if !self.logged_in.get() {
             return;
         }
+        // Re-selecting the current conversation must not reconstruct its rows
+        // or restart an in-flight initial request.
+        if self.selected_talker.get() == Some(talker_id)
+            && self.chat_model.borrow().talker_id() == Some(talker_id)
+            && !self.chat_model.borrow().failed_initial()
+        {
+            self.split.set_show_content(true);
+            self.fetch_newer_messages();
+            return;
+        }
+        self.save_active_chat_to_cache();
         self.update_session_selection(Some(talker_id));
         if let Some((profile, is_dnd)) = self.session_lookup(talker_id) {
             *self.active_peer.borrow_mut() = Some((talker_id, profile.clone(), is_dnd));
@@ -1234,6 +1518,43 @@ impl WhisperView {
         self.sync_composer_for_talker(Some(talker_id));
         self.content_stack.set_visible_child_name("chat");
         self.split.set_show_content(true);
+        if let Some(snap) = self.cache_get(talker_id) {
+            let generation = self.chat_model.borrow_mut().restore(talker_id, snap);
+            self.suppress_older_scroll.set(true);
+            self.msg_anchor_gen
+                .set(self.msg_anchor_gen.get().wrapping_add(1));
+            self.pending_older_load.set(false);
+            self.pending_scroll_bottom.set(false);
+            self.older_failed.set(false);
+            self.last_msg_scroll.set(0.0);
+            let objs = {
+                let chat = self.chat_model.borrow();
+                self.build_msg_objects(talker_id, chat.messages())
+            };
+            self.msg_store.splice(0, self.msg_store.n_items(), &objs);
+            self.sync_older_bar();
+            if self.msg_store.n_items() > 0 {
+                self.chat_spinner.stop();
+                self.chat_body_stack.set_visible_child_name("list");
+                self.pending_scroll_bottom.set(true);
+                let weak = Rc::downgrade(self);
+                glib::idle_add_local_once(move || {
+                    let Some(this) = weak.upgrade() else { return };
+                    if this.chat_model.borrow().generation() == generation {
+                        this.flush_pending_scroll_bottom();
+                        this.suppress_older_scroll.set(false);
+                        this.sync_older_bar();
+                    }
+                });
+            } else {
+                self.suppress_older_scroll.set(false);
+                self.show_chat_empty();
+            }
+            self.sync_spinners();
+
+            self.fetch_newer_messages();
+            return;
+        }
         let ticket = self.chat_model.borrow_mut().open(talker_id);
         self.start_chat_initial(ticket);
     }
@@ -1377,7 +1698,16 @@ impl WhisperView {
             }
         }
         if self.chat_model.borrow().talker_id() == Some(talker_id) {
-            self.fetch_newer_messages();
+            // A request started before the send may not contain this message.
+            if self
+                .fetching_newer
+                .get()
+                .is_some_and(|t| t.generation == self.chat_model.borrow().generation())
+            {
+                self.fetch_after_send.set(true);
+            } else {
+                self.fetch_newer_messages();
+            }
         }
     }
 
@@ -1388,9 +1718,19 @@ impl WhisperView {
         let Some(ticket) = self.chat_model.borrow_mut().begin_fetch_newer() else {
             return;
         };
+        if self.fetching_newer.replace(Some(ticket)) == Some(ticket) {
+            return;
+        }
+        self.fetch_after_send.set(false);
         let client = self.client.clone();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
+            if !weak
+                .upgrade()
+                .is_some_and(|this| this.chat_model.borrow().generation() == ticket.generation)
+            {
+                return;
+            }
             let result = runtime::spawn(async move {
                 client
                     .whisper_messages(ticket.talker_id, ticket.cursor, WHISPER_MSG_PAGE_SIZE)
@@ -1400,10 +1740,19 @@ impl WhisperView {
             let Some(this) = weak.upgrade() else {
                 return;
             };
+            if this.fetching_newer.get() != Some(ticket)
+                || this.chat_model.borrow().generation() != ticket.generation
+            {
+                return;
+            }
+            this.fetching_newer.set(None);
             match result {
                 Ok(Ok(page)) => this.on_chat_newer_loaded(ticket, page),
                 Ok(Err(e)) => tracing::debug!(error = %e, "whisper fetch newer failed"),
                 Err(e) => tracing::debug!(error = %e, "whisper fetch newer join failed"),
+            }
+            if this.fetch_after_send.replace(false) {
+                this.fetch_newer_messages();
             }
         });
     }
@@ -1421,16 +1770,17 @@ impl WhisperView {
             return;
         };
         if fresh.is_empty() {
+            self.schedule_chat_ack();
             return;
         }
+        self.save_active_chat_to_cache();
         let objs = self.build_msg_objects_after(ticket.talker_id, &fresh, prev_ts);
         self.msg_store.splice(self.msg_store.n_items(), 0, &objs);
         if let Some(last) = fresh.last()
-            && self.session_model.borrow_mut().on_session_sent(
-                ticket.talker_id,
-                last.clone(),
-                unix_now_micros(),
-            )
+            && self
+                .session_model
+                .borrow_mut()
+                .on_chat_append(ticket.talker_id, last)
         {
             self.sync_session_store();
         }
@@ -1488,6 +1838,7 @@ impl WhisperView {
                         }
                     };
                     if let Some((idx, updated)) = recalled {
+                        this.save_active_chat_to_cache();
                         this.replace_msg_in_store(idx, updated);
                     }
                     if this
@@ -1591,6 +1942,10 @@ impl WhisperView {
             self.finish_remove_session(talker_id);
             return;
         }
+        if matches!(action, WhisperSessionAction::Remove) {
+            self.start_remove_session(talker_id);
+            return;
+        }
         let id_gen = self.identity_gen.get();
         let client = self.client.clone();
         let weak = Rc::downgrade(self);
@@ -1649,8 +2004,85 @@ impl WhisperView {
         });
     }
 
-    fn finish_remove_session(&self, talker_id: u64) {
-        if let Some(removed) = self.session_model.borrow_mut().remove_session(talker_id)
+    fn start_remove_session(self: &Rc<Self>, talker_id: u64) {
+        if self.pending_removes.borrow().contains(&talker_id) {
+            return;
+        }
+        let saved_gen = self.identity_gen.get();
+        let saved_filter = self.session_model.borrow().filter();
+        let Some(snapshot) = self.finish_remove_session(talker_id) else {
+            return;
+        };
+        self.pending_removes.borrow_mut().insert(talker_id);
+        let pending = crate::toasts::PendingRemoval::new(&self.pending_removes, talker_id);
+        let page = Rc::downgrade(self);
+        let on_undo = {
+            let page = page.clone();
+            let snapshot = snapshot.clone();
+            let pending = Rc::clone(&pending);
+            move || {
+                pending.finish();
+                if let Some(page) = page.upgrade() {
+                    page.restore_removed_session(snapshot, saved_gen, saved_filter);
+                }
+            }
+        };
+        let client = self.client.clone();
+        let overlay = self.toasts.downgrade();
+        let on_commit = move || {
+            let task =
+                runtime::spawn(async move { client.whisper_remove_session(talker_id).await });
+            runtime::spawn_for_identity(async move {
+                let message = match task.await {
+                    Ok(Ok(())) => {
+                        pending.finish();
+                        return;
+                    }
+                    Ok(Err(e)) => whisper_write_error_text(&e),
+                    Err(_) => "操作失败，请稍后重试".to_owned(),
+                };
+                pending.finish();
+                if let Some(page) = page.upgrade() {
+                    if !page.logged_in.get() || page.identity_gen.get() != saved_gen {
+                        return;
+                    }
+                    page.restore_removed_session(snapshot, saved_gen, saved_filter);
+                    crate::toasts::show(&page.toasts, &message);
+                } else if let Some(overlay) = overlay.upgrade() {
+                    crate::toasts::show(&overlay, &message);
+                }
+            });
+        };
+        crate::toasts::show_with_undo(&self.toasts, "已删除会话", "撤销", on_undo, on_commit);
+    }
+
+    fn restore_removed_session(
+        &self,
+        snapshot: WhisperSession,
+        saved_gen: u32,
+        saved_filter: WhisperSessionFilter,
+    ) {
+        if !self.logged_in.get()
+            || self.identity_gen.get() != saved_gen
+            || self.session_model.borrow().filter() != saved_filter
+        {
+            return;
+        }
+        let unread = snapshot.unread_count;
+        if self.session_model.borrow_mut().restore_session(snapshot) {
+            self.badge.restore_whisper_unread(unread);
+            self.sync_session_store();
+            self.session_spinner.stop();
+            self.session_stack.set_visible_child_name("list");
+            self.session_list_end
+                .set_end(self.session_model.borrow().end(), true);
+        }
+    }
+
+    fn finish_remove_session(&self, talker_id: u64) -> Option<WhisperSession> {
+        self.cache_remove(talker_id);
+        let removed = self.session_model.borrow_mut().remove_session(talker_id);
+        if let Some(removed) = &removed
             && removed.unread_count > 0
         {
             // D3: deduct normal chat unread only (never biz_msg_unread_count).
@@ -1692,6 +2124,7 @@ impl WhisperView {
             }
             self.sync_spinners();
         }
+        removed
     }
 
     fn refresh_chat(self: &Rc<Self>) {
@@ -1751,29 +2184,10 @@ impl WhisperView {
     }
 
     fn on_chat_initial_loaded(self: &Rc<Self>, ticket: WhisperChatTicket, page: WhisperMsgPage) {
-        let (ack_seqno, expected_chat_unread) = {
-            let mut chat = self.chat_model.borrow_mut();
-            if chat.accepts(ticket) {
-                let (has_unread, chat_unread) = self
-                    .session_model
-                    .borrow()
-                    .session_by_id(ticket.talker_id)
-                    .map(|s| {
-                        (
-                            s.unread_count > 0 || s.biz_msg_unread_count > 0,
-                            s.unread_count,
-                        )
-                    })
-                    .unwrap_or((false, 0));
-                (chat.ack_target(has_unread, &page), chat_unread)
-            } else {
-                (None, 0)
-            }
-        };
-
         let Some(fresh) = self.chat_model.borrow_mut().finish_initial(ticket, page) else {
             return;
         };
+        self.save_active_chat_to_cache();
         self.older_failed.set(false);
         let objs = self.build_msg_objects(ticket.talker_id, &fresh);
         if !objs.is_empty() {
@@ -1801,18 +2215,9 @@ impl WhisperView {
             self.show_chat_empty();
         }
         self.sync_spinners();
-
-        if let Some(seqno) = ack_seqno {
-            self.send_ack(
-                ticket.generation,
-                ticket.talker_id,
-                seqno,
-                expected_chat_unread,
-            );
-        }
     }
 
-    fn flush_pending_scroll_bottom(&self) {
+    fn flush_pending_scroll_bottom(self: &Rc<Self>) {
         if !self.pending_scroll_bottom.get() || !self.msg_list_view.is_mapped() {
             return;
         }
@@ -1821,6 +2226,7 @@ impl WhisperView {
             self.pending_scroll_bottom.set(false);
             self.msg_list_view
                 .scroll_to(n - 1, gtk4::ListScrollFlags::NONE, None);
+            self.schedule_chat_ack();
         }
     }
 
@@ -1905,6 +2311,7 @@ impl WhisperView {
         let Some(fresh) = self.chat_model.borrow_mut().finish_older(ticket, page) else {
             return;
         };
+        self.save_active_chat_to_cache();
         self.older_failed.set(false);
         self.sync_older_bar();
         if fresh.is_empty() {
@@ -1972,30 +2379,65 @@ impl WhisperView {
         self.sync_spinners();
     }
 
-    fn send_ack(
-        self: &Rc<Self>,
-        chat_gen: u32,
-        talker_id: u64,
-        ack_seqno: u64,
-        expected_chat_unread: u32,
-    ) {
-        if !self.logged_in.get() {
+    fn chat_visible(&self) -> bool {
+        self.is_active()
+            && self.msg_list_view.is_mapped()
+            && (!self.split.is_collapsed() || self.split.shows_content())
+            && !self.pending_scroll_bottom.get()
+    }
+
+    // A cached chat, a late first page and an incremental response all go
+    // through the same visibility gate. Revisit on remap if we navigated away.
+    fn schedule_chat_ack(self: &Rc<Self>) {
+        if !self.chat_visible() || self.msg_store.n_items() == 0 {
             return;
         }
+        let chat = self.chat_model.borrow();
+        let Some(id) = chat.talker_id() else { return };
+        if !self
+            .session_model
+            .borrow()
+            .session_by_id(id)
+            .is_some_and(|s| {
+                (s.unread_count > 0 || s.biz_msg_unread_count > 0)
+                    && chat.ack_target(s.max_seqno).is_some()
+            })
+        {
+            return;
+        }
+        let generation = chat.generation();
+        let weak = Rc::downgrade(self);
+        after_message_paint(&self.msg_list_view, move || {
+            let Some(this) = weak.upgrade() else { return };
+            if this.chat_visible() && this.chat_model.borrow().generation() == generation {
+                this.ack_visible_chat();
+            }
+        });
+    }
+
+    fn ack_visible_chat(self: &Rc<Self>) {
+        let Some(talker_id) = self.chat_model.borrow().talker_id() else {
+            return;
+        };
+        let Some((expected_chat_unread, session_max)) = self
+            .session_model
+            .borrow()
+            .session_by_id(talker_id)
+            .filter(|s| s.unread_count > 0 || s.biz_msg_unread_count > 0)
+            .map(|s| (s.unread_count, s.max_seqno))
+        else {
+            return;
+        };
+        let Some(ack_seqno) = self.chat_model.borrow_mut().take_ack_target(session_max) else {
+            return;
+        };
+        self.save_active_chat_to_cache();
         let id_gen = self.identity_gen.get();
         let client = self.client.clone();
         let weak = Rc::downgrade(self);
-        crate::runtime::spawn_for_identity(async move {
-            if !weak.upgrade().is_some_and(|this| {
-                this.logged_in.get()
-                    && this.identity_gen.get() == id_gen
-                    && this.chat_model.borrow().generation() == chat_gen
-            }) {
-                return;
-            }
-            match runtime::spawn(async move { client.whisper_ack(talker_id, ack_seqno).await })
-                .await
-            {
+        let request = runtime::spawn(async move { client.whisper_ack(talker_id, ack_seqno).await });
+        glib::spawn_future_local(async move {
+            match request.await {
                 Ok(Ok(())) => {
                     let Some(this) = weak.upgrade() else { return };
                     // Once update_ack succeeded on the server for the current
@@ -2010,11 +2452,11 @@ impl WhisperView {
                     let chat_delta = match this
                         .session_model
                         .borrow_mut()
-                        .clear_session_unread(talker_id)
+                        .clear_session_unread(talker_id, ack_seqno)
                     {
                         Some((prev_chat_unread, prev_biz)) => {
                             if prev_chat_unread > 0 || prev_biz > 0 {
-                                this.clear_session_row_unread(talker_id);
+                                this.clear_session_row_unread(talker_id, ack_seqno);
                             }
                             prev_chat_unread
                         }
@@ -2030,7 +2472,7 @@ impl WhisperView {
         });
     }
 
-    fn clear_session_row_unread(&self, talker_id: u64) {
+    fn clear_session_row_unread(&self, talker_id: u64, ack_seqno: u64) {
         let n = self.session_store.n_items();
         for pos in 0..n {
             let Some(obj) = self
@@ -2041,7 +2483,7 @@ impl WhisperView {
                 continue;
             };
             if obj.talker_id() == talker_id {
-                let cleared = obj.with_cleared_unread();
+                let cleared = obj.with_cleared_unread(ack_seqno);
                 self.session_store.splice(pos, 1, &[cleared]);
                 break;
             }
@@ -2136,7 +2578,7 @@ impl WhisperView {
         self.peer_avatar.set_custom_image(None::<&gdk::Paintable>);
         *self.peer_avatar_url.borrow_mut() = None;
         if !profile.avatar_url.is_empty() {
-            let url = bili_api::cover_url(&profile.avatar_url, HEADER_AVATAR_PX, HEADER_AVATAR_PX);
+            let url = crate::cover_cache::avatar_url(&profile.avatar_url);
             *self.peer_avatar_url.borrow_mut() = Some(url.clone());
             let weak_this = Rc::downgrade(self);
             let alive_this = Rc::downgrade(self);
@@ -2154,7 +2596,7 @@ impl WhisperView {
                         && this.peer_avatar_url.borrow().as_deref() == Some(guard_url.as_str())
                         && let Some(texture) = texture
                     {
-                        this.peer_avatar.set_custom_image(Some(texture));
+                        crate::cover_cache::set_avatar_image(&this.peer_avatar, texture);
                     }
                 },
             );
@@ -2349,6 +2791,19 @@ impl WhisperView {
     }
 
     #[cfg(test)]
+    pub(crate) fn sessions_started_for_test(&self) -> bool {
+        self.session_model.borrow().started()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ack_dispatched_for_test(&self) -> bool {
+        self.chat_model
+            .borrow()
+            .snapshot()
+            .is_some_and(|(_, snapshot)| snapshot.acked_seqno.is_some())
+    }
+
+    #[cfg(test)]
     pub(crate) fn session_store(&self) -> &gio::ListStore {
         &self.session_store
     }
@@ -2439,6 +2894,7 @@ impl WhisperView {
 
     #[cfg(test)]
     pub(crate) fn seed_chat_for_test(self: &Rc<Self>, talker_id: u64, page: WhisperMsgPage) {
+        self.save_active_chat_to_cache();
         self.update_session_selection(Some(talker_id));
         if let Some((profile, is_dnd)) = self.session_lookup(talker_id) {
             *self.active_peer.borrow_mut() = Some((talker_id, profile.clone(), is_dnd));
@@ -2450,6 +2906,11 @@ impl WhisperView {
         self.split.set_show_content(true);
         let ticket = self.chat_model.borrow_mut().open(talker_id);
         self.on_chat_initial_loaded(ticket, page);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_session_for_test(self: &Rc<Self>, talker_id: u64) {
+        self.open_session(talker_id);
     }
 }
 

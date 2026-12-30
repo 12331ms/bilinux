@@ -52,26 +52,27 @@ CPU 占用以单个逻辑核心为 100%。GPU 功耗为整张独显的读数，�
 
 ## 安装
 
-### 预编译安装包（GitHub Releases）
+### 预编译安装包
 
-打标签发布时，GitHub Actions 会自动在干净容器内并行构建并验证以下安装包，附带统一校验文件 `SHA256SUMS`：
+前往 [GitHub Releases](https://github.com/12331ms/bilinux/releases/latest) 下载对应发行版的最新安装包（可选同时下载 `SHA256SUMS` 校验完整性），在下载目录执行：
 
-- **Ubuntu 24.04 LTS / Ubuntu 26.04 / Debian 13 (Trixie) `.deb`**
+- **Ubuntu 24.04 LTS / Ubuntu 26.04 / Debian 13 (Trixie)（`.deb`）**
 
-  ```bash
-  sha256sum -c SHA256SUMS
-  # 按对应系统选择文件名：ubuntu24.04 / ubuntu26.04 / debian13
-  sudo apt install ./bilinux_0.1.0-1.ubuntu24.04_amd64.deb
-  ```
-
-- **Fedora 42 `.rpm`**（`mpv-libs` 需先启用 RPM Fusion Free）
+  下载对应系统后缀（`ubuntu24.04` / `ubuntu26.04` / `debian13`）的安装包后安装：
 
   ```bash
-  sha256sum -c SHA256SUMS
-  sudo dnf install ./bilinux-0.1.0-1.fc42.x86_64.rpm
+  sha256sum -c --ignore-missing SHA256SUMS
+  sudo apt install ./bilinux_*_amd64.deb
   ```
 
-- **Arch Linux / CachyOS / EndeavourOS**（使用仓库内 `packaging/arch/PKGBUILD` 本地打包安装）
+- **Fedora 42（`.rpm`）**（`mpv-libs` 需先启用 RPM Fusion Free）
+
+  ```bash
+  sha256sum -c --ignore-missing SHA256SUMS
+  sudo dnf install ./bilinux-*.x86_64.rpm
+  ```
+
+- **Arch Linux / CachyOS / EndeavourOS**（克隆仓库后使用内置 `packaging/arch/PKGBUILD` 本地打包安装）
 
   ```bash
   cd packaging/arch

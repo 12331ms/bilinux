@@ -413,6 +413,36 @@ impl Client {
         Ok(card)
     }
 
+    /// Fetch a space owner's high-resolution top banner (`GET /x/space/wbi/acc/info`).
+    /// Prefers `top_photo_v2.l_200h_img` (up to 3840x400), falling back to
+    /// `top_photo_v2.l_img` and `top_photo`.
+    pub async fn space_top_photo(&self, mid: i64) -> Result<Option<String>> {
+        if mid <= 0 {
+            return Err(Error::decode("space_top_photo", "missing mid"));
+        }
+        let url = format!("{}/x/space/wbi/acc/info", self.config().api_base);
+        let referer = format!("https://space.bilibili.com/{mid}");
+        let params = [
+            ("mid", mid.to_string()),
+            ("platform", "web".to_owned()),
+            ("web_location", "1550101".to_owned()),
+            ("dm_img_list", DM_IMG_LIST.to_owned()),
+            ("dm_img_str", DM_IMG_STR.to_owned()),
+            ("dm_cover_img_str", DM_COVER_IMG_STR.to_owned()),
+            ("dm_img_inter", DM_IMG_INTER.to_owned()),
+        ];
+        let data: Value = self.get_signed_with(&url, &params, Some(&referer)).await?;
+        let banner = parse_acc_top_photo(&data);
+        tracing::debug!(
+            target: "bili_api",
+            op = "space_top_photo",
+            mid,
+            has_banner = banner.is_some(),
+            "space top photo"
+        );
+        Ok(banner)
+    }
+
     /// The viewer's relation to `fid` (following state). Login is enforced
     /// server-side; anonymous calls map to [`crate::Error::NotLoggedIn`].
     pub async fn relation(&self, fid: i64) -> Result<RelationState> {
@@ -782,6 +812,41 @@ fn parse_space_banner(space: &Value) -> String {
         .find(|s| !s.is_empty())
         .unwrap_or("");
     https_cover(raw)
+}
+
+fn parse_acc_top_photo(data: &Value) -> Option<String> {
+    let v2 = data.get("top_photo_v2");
+    [
+        v2.and_then(|v| v.get("l_200h_img")).and_then(Value::as_str),
+        v2.and_then(|v| v.get("l_img")).and_then(Value::as_str),
+        data.get("top_photo").and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(normalize_space_image)
+}
+
+fn normalize_space_image(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    if trimmed.starts_with("https://") {
+        return Some(trimmed.to_owned());
+    }
+    if let Some(rest) = trimmed.strip_prefix("http://") {
+        return Some(format!("https://{rest}"));
+    }
+    if trimmed.starts_with("//") {
+        return Some(format!("https:{trimmed}"));
+    }
+    if trimmed.contains("://") {
+        return None;
+    }
+    Some(format!(
+        "https://i0.hdslb.com/{}",
+        trimmed.trim_start_matches('/')
+    ))
 }
 
 /// Badge flags must be exact integers. Missing or malformed values must
@@ -1280,6 +1345,121 @@ mod tests {
         assert_eq!(counts.seasons_count(true), u64::MAX);
         assert_eq!(counts.seasons_count(false), 1);
         assert_eq!(counts.fav_count(false), 0);
+    }
+
+    #[test]
+    fn parse_acc_top_photo_prefers_200h_and_normalizes_paths() {
+        assert_eq!(
+            parse_acc_top_photo(&json!({
+                "top_photo_v2": {
+                    "l_200h_img": "//i0.hdslb.com/bfs/space/hi.png",
+                    "l_img": "http://i0.hdslb.com/bfs/space/mid.jpg"
+                },
+                "top_photo": "bfs/space/legacy.jpg"
+            })),
+            Some("https://i0.hdslb.com/bfs/space/hi.png".to_owned())
+        );
+        assert_eq!(
+            parse_acc_top_photo(&json!({
+                "top_photo_v2": {
+                    "l_200h_img": "   ",
+                    "l_img": "http://i0.hdslb.com/bfs/space/mid.jpg"
+                },
+                "top_photo": "bfs/space/legacy.jpg"
+            })),
+            Some("https://i0.hdslb.com/bfs/space/mid.jpg".to_owned())
+        );
+        assert_eq!(
+            parse_acc_top_photo(&json!({
+                "top_photo": "bfs/space/legacy.jpg"
+            })),
+            Some("https://i0.hdslb.com/bfs/space/legacy.jpg".to_owned())
+        );
+        assert_eq!(
+            parse_acc_top_photo(&json!({
+                "top_photo": "/bfs/space/leading.jpg"
+            })),
+            Some("https://i0.hdslb.com/bfs/space/leading.jpg".to_owned())
+        );
+        assert_eq!(
+            parse_acc_top_photo(&json!({
+                "top_photo": "ftp://example.com/bad.jpg"
+            })),
+            None
+        );
+        assert_eq!(
+            parse_acc_top_photo(&json!({
+                "top_photo": "bfs/space/has space.jpg"
+            })),
+            None
+        );
+        assert_eq!(parse_acc_top_photo(&json!({})), None);
+    }
+
+    #[tokio::test]
+    async fn space_top_photo_sends_wbi_params_and_parses_banner() {
+        let server = MockServer::start().await;
+        let client = mock_client(&server).await;
+        assert!(matches!(
+            client.space_top_photo(0).await,
+            Err(Error::Decode {
+                op: "space_top_photo",
+                ..
+            })
+        ));
+        assert!(
+            server
+                .received_requests()
+                .await
+                .expect("recorded")
+                .is_empty()
+        );
+        mount_nav(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/x/space/wbi/acc/info"))
+            .and(wiremock::matchers::header(
+                "referer",
+                "https://space.bilibili.com/208259",
+            ))
+            .and(query_param("mid", "208259"))
+            .and(query_param("platform", "web"))
+            .and(query_param("web_location", "1550101"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "code": 0,
+                "message": "0",
+                "data": {
+                    "top_photo_v2": {
+                        "l_200h_img": "http://i0.hdslb.com/bfs/space/banner_3840x400.png",
+                        "l_img": "http://i0.hdslb.com/bfs/space/banner_1280x200.jpg"
+                    },
+                    "top_photo": "bfs/space/legacy.jpg"
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let banner = client
+            .space_top_photo(208259)
+            .await
+            .expect("space top photo");
+        assert_eq!(
+            banner,
+            Some("https://i0.hdslb.com/bfs/space/banner_3840x400.png".to_owned())
+        );
+        let received = server.received_requests().await.expect("recorded");
+        let req = received
+            .iter()
+            .find(|r| r.url.path() == "/x/space/wbi/acc/info")
+            .expect("acc info request");
+        let query = req.url.query().unwrap_or("");
+        assert!(
+            query.contains("w_rid=") && query.contains("wts="),
+            "{query}"
+        );
+        assert!(
+            query.contains("dm_img_list=") && query.contains("dm_img_inter="),
+            "{query}"
+        );
     }
 
     #[tokio::test]

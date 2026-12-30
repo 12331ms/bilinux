@@ -29,6 +29,22 @@ fn main() {
     }
 
     compile_gresources(&icons_dir, &xml_path, &target_path);
+
+    let app_icon = "io.github._12331ms.Bilinux.svg";
+    let packaging_dir = manifest_dir.join("packaging");
+    println!(
+        "cargo:rerun-if-changed={}",
+        packaging_dir.join(app_icon).display()
+    );
+    let app_xml = out_dir.join("app_icon.gresource.xml");
+    fs::write(&app_xml, format!(
+        r#"<gresources><gresource prefix="/io/github/_12331ms/Bilinux/app-icon"><file alias="scalable/apps/{app_icon}">{app_icon}</file></gresource></gresources>"#
+    )).expect("write app icon resource manifest");
+    compile_gresources(
+        &packaging_dir,
+        &app_xml,
+        &out_dir.join("app_icon.gresource"),
+    );
 }
 
 fn compile_gresources(source_dir: &Path, xml_path: &Path, target_path: &Path) {

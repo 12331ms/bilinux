@@ -32,6 +32,28 @@ use crate::widgets::rail::Rail;
 
 type Listener = Rc<dyn Fn(&MsgUnread)>;
 
+/// Run once after the frame presenting a tab or a conversation. The caller
+/// rechecks visibility and identity because navigation can change mid-frame.
+/// Observing an already scheduled paint never starts a frame loop.
+pub(crate) fn after_message_paint(
+    widget: &impl gtk4::prelude::IsA<gtk4::Widget>,
+    f: impl Fn() + 'static,
+) {
+    use gtk4::prelude::*;
+
+    let Some(clock) = widget.frame_clock() else {
+        return;
+    };
+    let handler = Rc::new(Cell::new(None));
+    let once = handler.clone();
+    handler.set(Some(clock.connect_after_paint(move |clock| {
+        if let Some(id) = once.take() {
+            clock.disconnect(id);
+            f();
+        }
+    })));
+}
+
 /// What asks for an unread check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckTrigger {
@@ -166,6 +188,11 @@ impl MsgBadge {
         }
     }
 
+    /// A check arriving between tabs must not hide new counts for the old tab.
+    pub fn leave_tab(&self) {
+        self.visible_tab.set(None);
+    }
+
     /// Snapshot the unread count before locally marking this tab as seen.
     /// For [`MsgTab::Whisper`], `mark_seen` is a no-op so `whisper_chat` stays
     /// intact until individual sessions are acknowledged.
@@ -186,6 +213,15 @@ impl MsgBadge {
         }
         let mut unread = self.unread.get();
         unread.consume_whisper(delta);
+        self.update(unread);
+    }
+
+    pub fn restore_whisper_unread(&self, delta: u32) {
+        if delta == 0 {
+            return;
+        }
+        let mut unread = self.unread.get();
+        unread.apply_whisper(unread.count(MsgTab::Whisper).saturating_add(delta));
         self.update(unread);
     }
 
@@ -226,6 +262,16 @@ impl MsgBadge {
         {
             rail.set_badge(NavId::Messages, n);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_counts(&self, counts: MsgCounts) {
+        self.apply_results(Some(counts), None);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_whisper(&self, count: u32) {
+        self.apply_results(None, Some(count));
     }
 
     fn apply_results(&self, msg: Option<MsgCounts>, whisper: Option<u32>) {
@@ -370,6 +416,11 @@ mod tests {
         assert_eq!(calls.get(), 1);
         assert_eq!(badge.unread().count(MsgTab::Whisper), 2);
         assert_eq!(badge.unread().total(), 3);
+        badge.restore_whisper_unread(4);
+        assert_eq!(badge.unread().count(MsgTab::Whisper), 6);
+        assert_eq!(badge.unread().total(), 7);
+        badge.restore_whisper_unread(0);
+        assert_eq!(calls.get(), 2);
         badge.consume_whisper_unread(10);
         assert_eq!(badge.unread().count(MsgTab::Whisper), 0);
         assert_eq!(badge.unread().total(), 1);

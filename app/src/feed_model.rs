@@ -599,25 +599,40 @@ pub fn estimate_grid_width(window_width: i32, side_rail: bool) -> i32 {
     (window_width - rail - GRID_MARGIN * 2).max(0)
 }
 
-/// Cover request size for a card: device pixels (`logical × scale`), each
-/// side rounded up to an even number.
+/// Cover request size bucket for a 16:9 card: snapped to warm Bilibili CDN
+/// dimensions so textures stay sharp on HiDPI displays and share LRU keys.
 pub fn cover_size(logical_w: i32, scale: f64) -> (u32, u32) {
-    let w = ceil_even(f64::from(logical_w.max(1)) * scale.max(1.0));
-    let h = ceil_even(f64::from(w) * 9.0 / 16.0);
-    (w, h)
+    let phys = (f64::from(logical_w.max(1)) * scale.max(1.0)).ceil() as u32;
+    // Stay within 2x of the physical width for ordinary cards. Past
+    // that point GTK can switch to softer mip levels even at rest.
+    if phys < 240 {
+        (320, 180)
+    } else if phys < 336 {
+        (480, 270)
+    } else if phys <= 480 {
+        (672, 378)
+    } else if phys <= 720 {
+        (960, 540)
+    } else {
+        (1280, 720)
+    }
 }
 
-/// Device pixels `(w, h)` for a 3:4 portrait PGC poster, rounded up to even
-/// integers so hdslb `@w_h_1c.jpg` crops stay sharp at the widget's scale.
+/// Poster request size bucket `(w, h)` for a 3:4 portrait PGC poster, snapped
+/// to warm Bilibili CDN dimensions for sharpness and cache sharing.
 pub fn poster_size(logical_w: i32, scale: f64) -> (u32, u32) {
-    let w = ceil_even(f64::from(logical_w.max(1)) * scale.max(1.0));
-    let h = ceil_even(f64::from(w) * 4.0 / 3.0);
-    (w, h)
-}
-
-fn ceil_even(x: f64) -> u32 {
-    let c = x.ceil().max(1.0) as u32;
-    c + (c % 2)
+    let phys = (f64::from(logical_w.max(1)) * scale.max(1.0)).ceil() as u32;
+    if phys < 180 {
+        (240, 320)
+    } else if phys <= 240 {
+        (360, 480)
+    } else if phys <= 360 {
+        (480, 640)
+    } else if phys <= 540 {
+        (720, 960)
+    } else {
+        (960, 1280)
+    }
 }
 
 /// Gap between dynamics-feed picture cells (logical px).
@@ -1458,19 +1473,27 @@ mod tests {
     }
 
     #[test]
-    fn cover_size_is_even_device_pixels() {
-        assert_eq!(cover_size(280, 1.0), (280, 158));
-        assert_eq!(cover_size(300, 2.0), (600, 338));
-        assert_eq!(cover_size(281, 1.0), (282, 160));
-        assert_eq!(cover_size(0, 1.0), (2, 2));
+    fn cover_size_snaps_to_warm_cdn_buckets() {
+        assert_eq!(cover_size(0, 1.0), (320, 180));
+        assert_eq!(cover_size(100, 1.5), (320, 180));
+        assert_eq!(cover_size(160, 1.0), (320, 180));
+        assert_eq!(cover_size(160, 1.5), (480, 270));
+        assert_eq!(cover_size(192, 1.5), (480, 270));
+        assert_eq!(cover_size(272, 1.5), (672, 378));
+        assert_eq!(cover_size(300, 1.5), (672, 378));
+        assert_eq!(cover_size(300, 2.0), (960, 540));
+        assert_eq!(cover_size(480, 1.5), (960, 540));
+        assert_eq!(cover_size(800, 1.5), (1280, 720));
     }
 
     #[test]
-    fn poster_size_is_even_3_by_4_device_pixels() {
-        assert_eq!(poster_size(200, 1.0), (200, 268));
-        assert_eq!(poster_size(210, 2.0), (420, 560));
-        assert_eq!(poster_size(201, 1.0), (202, 270));
-        assert_eq!(poster_size(0, 1.0), (2, 4));
+    fn poster_size_snaps_to_warm_cdn_buckets() {
+        assert_eq!(poster_size(0, 1.0), (240, 320));
+        assert_eq!(poster_size(90, 1.5), (240, 320));
+        assert_eq!(poster_size(200, 1.0), (360, 480));
+        assert_eq!(poster_size(201, 1.5), (480, 640));
+        assert_eq!(poster_size(210, 2.0), (720, 960));
+        assert_eq!(poster_size(400, 1.5), (960, 1280));
     }
 
     #[test]

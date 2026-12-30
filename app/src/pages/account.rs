@@ -94,6 +94,7 @@ pub struct MineHooks {
     pub cache: Rc<CoverCache>,
     pub toasts: adw::ToastOverlay,
     pub on_prepared: Rc<dyn Fn(vod::PreparedVod) -> anyhow::Result<()>>,
+    pub on_open_live: Rc<dyn Fn(crate::live::LiveSession) -> anyhow::Result<()>>,
     pub on_open_space: Rc<dyn Fn(i64, String)>,
     pub on_open_follow: Rc<dyn Fn(i64)>,
     pub on_open_fans: Rc<dyn Fn(i64)>,
@@ -101,7 +102,6 @@ pub struct MineHooks {
     pub on_open_history: Rc<dyn Fn()>,
     pub on_open_fav: Rc<dyn Fn(i64, String)>,
     pub on_open_fav_folders: Rc<dyn Fn(i64)>,
-    pub player_open: Rc<dyn Fn() -> bool>,
     /// Reset navigation before publishing the new identity.
     pub on_identity_switch: Rc<dyn Fn(IdentitySwitchKind)>,
     pub tab_open: Option<crate::tab_open::TabOpenHooks>,
@@ -250,10 +250,11 @@ struct AccountInner {
     hooks: MineHooks,
     on_change: OnLoginState,
     poll_task: RefCell<Option<tokio::task::JoinHandle<()>>>,
-    preview_task: RefCell<Option<tokio::task::JoinHandle<()>>>,
-    fav_retry_task: RefCell<Option<tokio::task::JoinHandle<()>>>,
-    toview_retry_task: RefCell<Option<tokio::task::JoinHandle<()>>>,
-    history_retry_task: RefCell<Option<tokio::task::JoinHandle<()>>>,
+    stat_task: RefCell<Option<tokio::task::AbortHandle>>,
+    fav_task: RefCell<Option<tokio::task::AbortHandle>>,
+    toview_task: RefCell<Option<tokio::task::AbortHandle>>,
+    history_task: RefCell<Option<tokio::task::AbortHandle>>,
+    nav_refresh_task: RefCell<Option<tokio::task::AbortHandle>>,
     pending_session: RefCell<Option<LoginAttempt>>,
     poll_serial: Cell<u64>,
     pending_logout: Cell<Option<i64>>,
@@ -264,6 +265,7 @@ struct AccountInner {
     has_saved_accounts: Cell<bool>,
     mid: Cell<i64>,
     uname: RefCell<String>,
+    avatar_url: RefCell<Option<String>>,
     following: Cell<i64>,
 }
 
@@ -294,16 +296,20 @@ impl AccountPage {
     }
 }
 
-/// Build the account page and start its boot sequence. `on_change` fires on
-/// every login and logout (callers dedupe no-op transitions).
+/// Build the account page and start its boot sequence. When `initial_nav`
+/// matches the live session cookies, renders the profile and kicks off the
+/// overview shelves immediately while refreshing `nav` in the background.
+/// `on_change` fires on every login and logout (callers dedupe no-op
+/// transitions).
 pub fn build_page(
     client: Client,
     qr_ttl: Duration,
     on_change: OnLoginState,
     hooks: MineHooks,
+    initial_nav: Option<NavInfo>,
 ) -> Rc<AccountPage> {
     let page = build_page_shell(client, qr_ttl, on_change, hooks);
-    page._inner.start_boot();
+    page._inner.start_initial(initial_nav);
     page
 }
 
@@ -334,10 +340,11 @@ fn build_page_shell(
         hooks,
         on_change,
         poll_task: RefCell::new(None),
-        preview_task: RefCell::new(None),
-        fav_retry_task: RefCell::new(None),
-        toview_retry_task: RefCell::new(None),
-        history_retry_task: RefCell::new(None),
+        stat_task: RefCell::new(None),
+        fav_task: RefCell::new(None),
+        toview_task: RefCell::new(None),
+        history_task: RefCell::new(None),
+        nav_refresh_task: RefCell::new(None),
         pending_session: RefCell::new(None),
         poll_serial: Cell::new(0),
         pending_logout: Cell::new(None),
@@ -348,6 +355,7 @@ fn build_page_shell(
         has_saved_accounts: Cell::new(false),
         mid: Cell::new(0),
         uname: RefCell::new(String::new()),
+        avatar_url: RefCell::new(None),
         following: Cell::new(0),
     });
 
@@ -418,7 +426,6 @@ fn build_page_shell(
 }
 
 fn bind_signals(inner: &Rc<AccountInner>, bp_bin: &adw::BreakpointBin) {
-    inner.widgets.picker.bind(inner);
     {
         let this = Rc::downgrade(inner);
         inner.widgets.add_btn.connect_clicked(move |_| {
@@ -825,22 +832,14 @@ fn build_widgets() -> (Widgets, adw::BreakpointBin) {
     counts_row.append(&following_btn);
     counts_row.append(&follower_btn);
 
-    let enter_guest_btn = gtk4::Button::builder()
-        .label("进入游客模式")
-        .css_classes(["flat", theme::ACCOUNT_MENU_BTN])
-        .build();
-
-    let logout_btn = gtk4::Button::builder()
-        .label("退出登录")
-        .css_classes(["flat", theme::ACCOUNT_LOGOUT_BTN])
-        .build();
-    let add_btn = gtk4::Button::builder()
-        .label("添加账号")
-        .css_classes(["flat", theme::ACCOUNT_MENU_BTN])
-        .build();
-    let menu_actions = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+    let enter_guest_btn = crate::widgets::popup_menu::text_button("进入游客模式");
+    let logout_btn = crate::widgets::popup_menu::text_button("退出登录");
+    logout_btn.add_css_class(theme::DESTRUCTIVE_TEXT);
+    let add_btn = crate::widgets::popup_menu::icon_button(crate::icons::ADD, "添加账号");
+    add_btn.add_css_class(theme::MENU_AVATAR_ACTION_ROW);
+    let menu_actions = crate::widgets::popup_menu::section();
     menu_actions.append(&add_btn);
-    menu_actions.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+    menu_actions.append(&crate::widgets::popup_menu::separator());
     menu_actions.append(&enter_guest_btn);
     menu_actions.append(&logout_btn);
     let picker = Switcher::new(menu_actions);
@@ -1144,10 +1143,17 @@ impl AccountInner {
     }
 
     fn abort_previews(&self) {
-        abort(&self.preview_task);
-        abort(&self.fav_retry_task);
-        abort(&self.toview_retry_task);
-        abort(&self.history_retry_task);
+        for slot in [
+            &self.stat_task,
+            &self.fav_task,
+            &self.toview_task,
+            &self.history_task,
+            &self.nav_refresh_task,
+        ] {
+            if let Some(task) = slot.take() {
+                task.abort();
+            }
+        }
     }
 
     fn sync_spinners(&self) {
@@ -1266,6 +1272,59 @@ impl AccountInner {
         self.widgets
             .following_num_label
             .set_text(&format_views(n as u64));
+    }
+
+    fn start_initial(self: &Rc<Self>, initial_nav: Option<NavInfo>) {
+        let fast = !guest_mode::current().enabled
+            && initial_nav.as_ref().is_some_and(|nav| {
+                nav.is_login
+                    && nav.mid > 0
+                    && self.client.self_uid() == Some(nav.mid as u64)
+                    && self.client.has_cookie("SESSDATA")
+            });
+        if fast && let Some(nav) = initial_nav {
+            self.show_profile(nav);
+            self.refresh_nav_header_bg();
+        } else {
+            self.start_boot();
+        }
+    }
+
+    fn refresh_nav_header_bg(self: &Rc<Self>) {
+        let ticket = self.generation.get();
+        let expected_mid = self.mid.get();
+        let switches = guest_mode::switches();
+        let client = self.client.clone();
+        let handle = runtime::spawn(async move { client.nav().await });
+        if let Some(old) = self.nav_refresh_task.replace(Some(handle.abort_handle())) {
+            old.abort();
+        }
+        let this = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Ok(result) = handle.await else {
+                return;
+            };
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            if this.generation.get() != ticket
+                || guest_mode::switches() != switches
+                || this.mid.get() != expected_mid
+            {
+                return;
+            }
+            match result {
+                Ok(fresh) if fresh.is_login && fresh.mid == expected_mid => {
+                    this.apply_nav_header(&fresh);
+                }
+                Ok(_) | Err(bili_api::Error::NotLoggedIn) => {
+                    this.start_boot();
+                }
+                Err(e) => {
+                    tracing::debug!(error = %e, "background nav refresh failed");
+                }
+            }
+        });
     }
 
     fn start_boot(self: &Rc<Self>) {
@@ -1438,6 +1497,7 @@ impl AccountInner {
     fn show_guest(&self) {
         self.mid.set(0);
         self.uname.borrow_mut().clear();
+        *self.avatar_url.borrow_mut() = None;
         self.widgets.stack.set_visible_child_name("guest");
         self.sync_spinners();
     }
@@ -1562,15 +1622,12 @@ impl AccountInner {
             face: nav.face.clone(),
         });
         tracing::info!("account page: logged in");
-        self.start_overview(nav);
+        self.start_overview();
         self.update_switchers();
     }
 
     fn apply_nav_header(self: &Rc<Self>, nav: &NavInfo) {
         self.widgets.avatar.set_text(Some(&nav.uname));
-        self.widgets
-            .avatar
-            .set_custom_image(None::<&gdk::Paintable>);
         self.widgets.name_label.set_text(&nav.uname);
         self.widgets
             .level_badge
@@ -1586,18 +1643,26 @@ impl AccountInner {
             nav.level.current_exp,
             nav.level.next_exp,
         ));
-        if !nav.face.is_empty() {
-            let url = bili_api::cover_url(&nav.face, 144, 144);
-            let this = Rc::downgrade(self);
-            let mid = nav.mid;
-            self.hooks.cache.request_once(&url, move |texture| {
-                if let Some(this) = this.upgrade()
-                    && this.mid.get() == mid
-                    && let Some(texture) = texture
-                {
-                    this.widgets.avatar.set_custom_image(Some(texture));
-                }
-            });
+        let url = (!nav.face.is_empty()).then(|| bili_api::cover_url(&nav.face, 160, 160));
+        if *self.avatar_url.borrow() != url {
+            *self.avatar_url.borrow_mut() = url.clone();
+            self.widgets
+                .avatar
+                .set_custom_image(None::<&gdk::Paintable>);
+            if let Some(url) = url {
+                let this = Rc::downgrade(self);
+                let mid = nav.mid;
+                let expected = url.clone();
+                self.hooks.cache.request_once(&url, move |texture| {
+                    if let Some(this) = this.upgrade()
+                        && this.mid.get() == mid
+                        && this.avatar_url.borrow().as_deref() == Some(expected.as_str())
+                        && let Some(texture) = texture
+                    {
+                        crate::cover_cache::set_avatar_image(&this.widgets.avatar, texture);
+                    }
+                });
+            }
         }
     }
 
@@ -1611,62 +1676,46 @@ impl AccountInner {
         clear_slot(&self.widgets.history_slot);
     }
 
-    fn start_overview(self: &Rc<Self>, nav: NavInfo) {
+    fn start_overview(self: &Rc<Self>) {
         self.bump();
         self.abort_previews();
-        let ticket = self.generation.get();
-        let (tx, rx) = async_channel::bounded(1);
-        let client = self.client.clone();
-        let mid = nav.mid;
-        let handle = runtime::spawn(async move {
-            let out = tokio::join!(
-                {
-                    let c = client.clone();
-                    async move { c.nav_stat().await }
-                },
-                {
-                    let c = client.clone();
-                    async move { c.fav_folders(mid, 1).await }
-                },
-                {
-                    let c = client.clone();
-                    async move { c.history_preview().await }
-                },
-                {
-                    let c = client.clone();
-                    async move { c.toview_preview().await }
-                }
-            );
-            // The receiver is gone when the page was dropped or the task aborted.
-            let _ = tx.send(out).await;
-        });
-        self.preview_task.replace(Some(handle));
+        // Start each shelf independently so its covers can load as soon as
+        // its own response arrives, even if another request is retrying.
+        self.load_fav_rail();
+        self.load_history_rail();
+        self.load_toview_rail();
 
+        let client = self.client.clone();
+        self.load_preview(
+            &self.stat_task,
+            async move { client.nav_stat().await },
+            Self::apply_stat,
+        );
+    }
+
+    fn load_preview<T: Send + 'static>(
+        self: &Rc<Self>,
+        slot: &RefCell<Option<tokio::task::AbortHandle>>,
+        request: impl Future<Output = bili_api::Result<T>> + Send + 'static,
+        apply: fn(&Rc<Self>, bili_api::Result<T>),
+    ) {
+        let ticket = self.generation.get();
+        let handle = runtime::spawn(request);
+        if let Some(old) = slot.replace(Some(handle.abort_handle())) {
+            old.abort();
+        }
         let this = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let Ok(out) = rx.recv().await else {
-                return;
-            };
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            if this.generation.get() != ticket {
-                return;
+            if let Ok(result) = handle.await
+                && let Some(this) = this.upgrade()
+                && this.generation.get() == ticket
+            {
+                apply(&this, result);
             }
-            this.apply_overview(out);
         });
     }
 
-    fn apply_overview(
-        self: &Rc<Self>,
-        out: (
-            bili_api::Result<NavStat>,
-            bili_api::Result<FavFolderPage>,
-            bili_api::Result<HistoryPreview>,
-            bili_api::Result<ToviewPreview>,
-        ),
-    ) {
-        let (stat, fav, history, toview) = out;
+    fn apply_stat(self: &Rc<Self>, stat: bili_api::Result<NavStat>) {
         match stat {
             Ok(stat) => {
                 self.widgets
@@ -1689,10 +1738,6 @@ impl AccountInner {
                 self.widgets.follower_num_label.set_text("—");
             }
         }
-
-        self.apply_fav_result(fav);
-        self.apply_toview_result(toview);
-        self.apply_history_result(history);
     }
 
     fn apply_fav_result(self: &Rc<Self>, res: bili_api::Result<FavFolderPage>) {
@@ -1708,7 +1753,7 @@ impl AccountInner {
                     &short_err(&e),
                     move || {
                         if let Some(this) = this.upgrade() {
-                            this.retry_fav_rail();
+                            this.load_fav_rail();
                         }
                     },
                 );
@@ -1729,7 +1774,7 @@ impl AccountInner {
                     &short_err(&e),
                     move || {
                         if let Some(this) = this.upgrade() {
-                            this.retry_toview_rail();
+                            this.load_toview_rail();
                         }
                     },
                 );
@@ -1750,7 +1795,7 @@ impl AccountInner {
                     &short_err(&e),
                     move || {
                         if let Some(this) = this.upgrade() {
-                            this.retry_history_rail();
+                            this.load_history_rail();
                         }
                     },
                 );
@@ -1758,98 +1803,49 @@ impl AccountInner {
         }
     }
 
-    fn retry_fav_rail(self: &Rc<Self>) {
+    fn load_fav_rail(self: &Rc<Self>) {
         let mid = self.mid.get();
         if mid == 0 {
             return;
         }
-        abort(&self.fav_retry_task);
-        let ticket = self.generation.get();
-        let (tx, rx) = async_channel::bounded(1);
         let client = self.client.clone();
-        let handle = runtime::spawn(async move {
-            // The receiver is gone when the page was dropped or the task aborted.
-            let _ = tx.send(client.fav_folders(mid, 1).await).await;
-        });
-        self.fav_retry_task.replace(Some(handle));
-        let this = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let Ok(res) = rx.recv().await else {
-                return;
-            };
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            if this.generation.get() != ticket {
-                return;
-            }
-            this.apply_fav_result(res);
-        });
+        self.load_preview(
+            &self.fav_task,
+            async move { client.fav_folders(mid, 1).await },
+            Self::apply_fav_result,
+        );
     }
 
-    fn retry_toview_rail(self: &Rc<Self>) {
+    fn load_toview_rail(self: &Rc<Self>) {
         if self.mid.get() == 0 {
             return;
         }
-        abort(&self.toview_retry_task);
-        let ticket = self.generation.get();
-        let (tx, rx) = async_channel::bounded(1);
         let client = self.client.clone();
-        let handle = runtime::spawn(async move {
-            // The receiver is gone when the page was dropped or the task aborted.
-            let _ = tx.send(client.toview_preview().await).await;
-        });
-        self.toview_retry_task.replace(Some(handle));
-        let this = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let Ok(res) = rx.recv().await else {
-                return;
-            };
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            if this.generation.get() != ticket {
-                return;
-            }
-            this.apply_toview_result(res);
-        });
+        self.load_preview(
+            &self.toview_task,
+            async move { client.toview_preview().await },
+            Self::apply_toview_result,
+        );
     }
 
-    fn retry_history_rail(self: &Rc<Self>) {
+    fn load_history_rail(self: &Rc<Self>) {
         if self.mid.get() == 0 {
             return;
         }
-        abort(&self.history_retry_task);
-        let ticket = self.generation.get();
-        let (tx, rx) = async_channel::bounded(1);
         let client = self.client.clone();
-        let handle = runtime::spawn(async move {
-            // The receiver is gone when the page was dropped or the task aborted.
-            let _ = tx.send(client.history_preview().await).await;
-        });
-        self.history_retry_task.replace(Some(handle));
-        let this = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let Ok(res) = rx.recv().await else {
-                return;
-            };
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            if this.generation.get() != ticket {
-                return;
-            }
-            this.apply_history_result(res);
-        });
+        self.load_preview(
+            &self.history_task,
+            async move { client.history_preview().await },
+            Self::apply_history_result,
+        );
     }
 
     fn fill_fav_rail(self: &Rc<Self>, page: &FavFolderPage) {
-        let tiles: Vec<OverviewTile> = page
+        let tiles = page
             .folders
             .iter()
             .map(|folder| {
                 let tile = OverviewTile::new();
-                tile.set_cover(&folder.cover, &self.hooks.cache);
                 tile.set_title(&folder.title, true);
                 let vis = if folder.is_public() {
                     "公开"
@@ -1872,7 +1868,7 @@ impl AccountInner {
                 } else {
                     tile.set_activatable(false);
                 }
-                tile
+                (tile, folder.cover.as_str())
             })
             .collect();
         fill_shelf(
@@ -1880,42 +1876,44 @@ impl AccountInner {
             &self.fav_heading(),
             (page.count > 0).then_some(page.count),
             tiles,
+            &self.hooks.cache,
         );
     }
 
+    fn bind_preview_tile(self: &Rc<Self>, tile: &OverviewTile, item: &PreviewItem) {
+        let target = classify_rail_target(item.pgc, item.live_room, &item.input);
+        let this = Rc::downgrade(self);
+        tile.set_on_activate(Rc::new(move |tile| {
+            if let Some(this) = this.upgrade() {
+                this.on_rail_activated(target.clone(), tile);
+            }
+        }));
+        if let Some(hooks) = &self.hooks.tab_open
+            && let Some(spec) = crate::tab_open::spec_from_rail_target(
+                item.pgc,
+                item.live_room,
+                &item.input,
+                &item.title,
+                &item.author_name,
+                &item.cover,
+            )
+        {
+            tile.set_tab_open(hooks.clone(), spec);
+        }
+    }
+
     fn fill_toview_rail(self: &Rc<Self>, page: &ToviewPreview) {
-        let tiles: Vec<OverviewTile> = page
+        let tiles = page
             .items
             .iter()
             .map(|item| {
                 let tile = OverviewTile::new();
-                tile.set_cover(&item.cover, &self.hooks.cache);
                 tile.set_title(&item.title, false);
                 tile.set_duration(item.duration);
                 tile.set_progress(overview_progress(item));
                 tile.set_meta(&item.author_name);
-                let pgc = item.pgc;
-                let input = item.input.clone();
-                let this = Rc::downgrade(self);
-                tile.set_on_activate(Rc::new(move |tile| {
-                    if let Some(this) = this.upgrade() {
-                        this.on_rail_activated(pgc, &input, tile);
-                    }
-                }));
-                if let Some(hooks) = &self.hooks.tab_open
-                    && let Some(mut spec) = crate::tab_open::spec_from_rail_target(
-                        item.pgc,
-                        &item.input,
-                        &item.title,
-                        &item.cover,
-                    )
-                {
-                    if spec.meta.subtitle.is_empty() && !item.author_name.trim().is_empty() {
-                        spec.meta.subtitle = item.author_name.trim().to_owned();
-                    }
-                    tile.set_tab_open(hooks.clone(), spec);
-                }
-                tile
+                self.bind_preview_tile(&tile, item);
+                (tile, item.cover.as_str())
             })
             .collect();
         fill_shelf(
@@ -1923,17 +1921,17 @@ impl AccountInner {
             &self.toview_heading(),
             (page.count > 0).then_some(page.count),
             tiles,
+            &self.hooks.cache,
         );
     }
 
     fn fill_history_rail(self: &Rc<Self>, page: &HistoryPreview) {
         let date_snap = DateSnapshot::local_now();
-        let tiles: Vec<OverviewTile> = page
+        let tiles = page
             .items
             .iter()
             .map(|item| {
                 let tile = OverviewTile::new();
-                tile.set_cover(&item.cover, &self.hooks.cache);
                 tile.set_title(&item.title, false);
                 match item.business.as_str() {
                     "live" => {
@@ -1948,28 +1946,8 @@ impl AccountInner {
                     }
                 }
                 tile.set_meta(&date_snap.format_time(item.view_at));
-                let pgc = item.pgc;
-                let input = item.input.clone();
-                let this = Rc::downgrade(self);
-                tile.set_on_activate(Rc::new(move |tile| {
-                    if let Some(this) = this.upgrade() {
-                        this.on_rail_activated(pgc, &input, tile);
-                    }
-                }));
-                if let Some(hooks) = &self.hooks.tab_open
-                    && let Some(mut spec) = crate::tab_open::spec_from_rail_target(
-                        item.pgc,
-                        &item.input,
-                        &item.title,
-                        &item.cover,
-                    )
-                {
-                    if spec.meta.subtitle.is_empty() && !item.author_name.trim().is_empty() {
-                        spec.meta.subtitle = item.author_name.trim().to_owned();
-                    }
-                    tile.set_tab_open(hooks.clone(), spec);
-                }
-                tile
+                self.bind_preview_tile(&tile, item);
+                (tile, item.cover.as_str())
             })
             .collect();
         fill_shelf(
@@ -1977,6 +1955,7 @@ impl AccountInner {
             &self.history_heading(),
             None,
             tiles,
+            &self.hooks.cache,
         );
     }
 
@@ -2013,17 +1992,45 @@ impl AccountInner {
         heading
     }
 
-    fn on_rail_activated(
-        self: &Rc<Self>,
-        pgc: Option<bili_api::PgcId>,
-        input: &str,
-        tile: &OverviewTile,
-    ) {
-        let target = classify_rail_target(pgc, input);
-        if matches!(target, RailTarget::Unsupported) {
-            self.toast("暂不支持");
-            return;
+    fn on_rail_activated(self: &Rc<Self>, target: RailTarget, tile: &OverviewTile) {
+        let client = self.client.clone();
+        match target {
+            RailTarget::Live(room) => {
+                let intent = bili_api::LiveRoomRef {
+                    room_id: room as u64,
+                };
+                self.prepare_preview(
+                    tile,
+                    crate::live::prepare(client, intent),
+                    Rc::clone(&self.hooks.on_open_live),
+                );
+            }
+            RailTarget::Pgc(id) => {
+                let intent = bili_api::PgcRef { id, start: None };
+                self.prepare_preview(
+                    tile,
+                    vod::prepare_pgc_on(client, intent, vod::saved_preference()),
+                    Rc::clone(&self.hooks.on_prepared),
+                );
+            }
+            RailTarget::Vod(input) => {
+                let req = VodRequest::in_app(input);
+                self.prepare_preview(
+                    tile,
+                    async move { vod::prepare_on(client, &req).await },
+                    Rc::clone(&self.hooks.on_prepared),
+                );
+            }
+            RailTarget::Unsupported => self.toast("暂不支持"),
         }
+    }
+
+    fn prepare_preview<T: Send + 'static>(
+        self: &Rc<Self>,
+        tile: &OverviewTile,
+        prepare: impl Future<Output = anyhow::Result<T>> + Send + 'static,
+        open: Rc<dyn Fn(T) -> anyhow::Result<()>>,
+    ) {
         if self.opening.replace(true) {
             return;
         }
@@ -2033,84 +2040,28 @@ impl AccountInner {
         let this = Rc::downgrade(self);
         let tile = tile.clone();
         crate::open_timing::begin();
-        let client = self.client.clone();
-        match target {
-            RailTarget::Pgc(id) => {
-                let pref = vod::saved_preference();
-                let intent = bili_api::PgcRef { id, start: None };
-                glib::spawn_future_local(async move {
-                    let result =
-                        runtime::spawn(
-                            async move { vod::prepare_pgc_on(client, intent, pref).await },
-                        )
-                        .await;
-                    let Some(this) = this.upgrade() else {
-                        return;
-                    };
-                    if this.generation.get() == ticket {
-                        this.opening.set(false);
-                    }
-                    tile.set_sensitive(true);
-                    if this.generation.get() != ticket || crate::guest_mode::switches() != switches
-                    {
-                        return;
-                    }
-                    let handler = Rc::clone(&this.hooks.on_prepared);
-                    match result {
-                        Ok(Ok(prepared)) => {
-                            if let Err(e) = handler(prepared) {
-                                tracing::error!(error = %e, "cannot open player page");
-                                this.toast(&format!("{e:#}"));
-                            }
-                        }
-                        Ok(Err(e)) => {
-                            tracing::warn!(error = %e, "pgc prepare failed");
-                            this.toast(&format!("{e:#}"));
-                        }
-                        Err(e) => {
-                            tracing::warn!(error = %e, "pgc prepare join failed");
-                            this.toast("后台任务失败");
-                        }
-                    }
-                });
+        let task = runtime::spawn(prepare);
+        glib::spawn_future_local(async move {
+            let result = task.await;
+            tile.set_sensitive(true);
+            let Some(this) = this.upgrade() else { return };
+            if this.generation.get() != ticket {
+                return;
             }
-            RailTarget::Vod(input) => {
-                let req = VodRequest::in_app(input);
-                glib::spawn_future_local(async move {
-                    let result =
-                        runtime::spawn(async move { vod::prepare_on(client, &req).await }).await;
-                    let Some(this) = this.upgrade() else {
-                        return;
-                    };
-                    if this.generation.get() == ticket {
-                        this.opening.set(false);
-                    }
-                    tile.set_sensitive(true);
-                    if this.generation.get() != ticket || crate::guest_mode::switches() != switches
-                    {
-                        return;
-                    }
-                    let handler = Rc::clone(&this.hooks.on_prepared);
-                    match result {
-                        Ok(Ok(prepared)) => {
-                            if let Err(e) = handler(prepared) {
-                                tracing::error!(error = %e, "cannot open player page");
-                                this.toast(&format!("{e:#}"));
-                            }
-                        }
-                        Ok(Err(e)) => {
-                            tracing::warn!(error = %e, "vod prepare failed");
-                            this.toast(&format!("{e:#}"));
-                        }
-                        Err(e) => {
-                            tracing::warn!(error = %e, "vod prepare join failed");
-                            this.toast("后台任务失败");
-                        }
-                    }
-                });
+            this.opening.set(false);
+            if crate::guest_mode::switches() != switches {
+                return;
             }
-            RailTarget::Unsupported => unreachable!(),
-        }
+            match result {
+                Ok(result) => {
+                    if let Err(e) = result.and_then(|prepared| open(prepared)) {
+                        tracing::warn!("cannot open preview");
+                        this.toast(&format!("{e:#}"));
+                    }
+                }
+                Err(_) => this.toast("后台任务失败"),
+            }
+        });
     }
 
     fn show_error(&self, err: AccountError) {
@@ -2153,7 +2104,8 @@ fn fill_shelf(
     slot: &gtk4::Box,
     heading: &gtk4::Button,
     count: Option<i64>,
-    tiles: Vec<OverviewTile>,
+    tiles: Vec<(OverviewTile, &str)>,
+    cache: &Rc<CoverCache>,
 ) {
     clear_children(slot);
     let head = gtk4::Box::builder()
@@ -2192,8 +2144,8 @@ fn fill_shelf(
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(0)
         .build();
-    for tile in tiles {
-        row.append(&tile);
+    for (tile, _) in &tiles {
+        row.append(tile);
     }
     let scroll = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Automatic)
@@ -2205,6 +2157,7 @@ fn fill_shelf(
         .child(&row)
         .build();
 
+    OverviewTile::bind_shelf_covers(&scroll, tiles, cache);
     bind_shelf_scroll_buttons(&scroll, &prev_btn, &next_btn);
     slot.append(&scroll);
     slot.set_visible(true);
@@ -2357,14 +2310,21 @@ fn abort(task: &RefCell<Option<tokio::task::JoinHandle<()>>>) {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RailTarget {
+    Live(i64),
     Pgc(bili_api::PgcId),
     Vod(String),
     Unsupported,
 }
 
-fn classify_rail_target(pgc: Option<bili_api::PgcId>, input: &str) -> RailTarget {
+fn classify_rail_target(
+    pgc: Option<bili_api::PgcId>,
+    live_room: Option<i64>,
+    input: &str,
+) -> RailTarget {
     if let Some(id) = pgc {
         RailTarget::Pgc(id)
+    } else if let Some(room) = live_room.filter(|&room| room > 0) {
+        RailTarget::Live(room)
     } else if !input.is_empty() {
         RailTarget::Vod(input.to_owned())
     } else {
@@ -2546,18 +2506,29 @@ mod tests {
     #[test]
     fn classify_rail_target_prefers_pgc_over_input_and_rejects_empty() {
         assert_eq!(
-            classify_rail_target(Some(bili_api::PgcId::Episode(326789)), "BV1xx411c7mD"),
+            classify_rail_target(Some(bili_api::PgcId::Episode(326789)), None, "BV1xx411c7mD"),
             RailTarget::Pgc(bili_api::PgcId::Episode(326789))
         );
         assert_eq!(
-            classify_rail_target(Some(bili_api::PgcId::Season(26193)), ""),
+            classify_rail_target(Some(bili_api::PgcId::Season(26193)), None, ""),
             RailTarget::Pgc(bili_api::PgcId::Season(26193))
         );
         assert_eq!(
-            classify_rail_target(None, "BV1xx411c7mD"),
+            classify_rail_target(None, None, "BV1xx411c7mD"),
             RailTarget::Vod("BV1xx411c7mD".into())
         );
-        assert_eq!(classify_rail_target(None, ""), RailTarget::Unsupported);
+        assert_eq!(
+            classify_rail_target(None, Some(23929781), ""),
+            RailTarget::Live(23929781)
+        );
+        assert_eq!(
+            classify_rail_target(None, Some(0), ""),
+            RailTarget::Unsupported
+        );
+        assert_eq!(
+            classify_rail_target(None, None, ""),
+            RailTarget::Unsupported
+        );
     }
 
     #[test]
@@ -2641,6 +2612,7 @@ mod tests {
             cover: String::new(),
             input: "BV1xx411c7mD".into(),
             pgc: None,
+            live_room: None,
             author_name: "up".into(),
             duration: 100,
             progress: 50,
@@ -2672,6 +2644,7 @@ mod tests {
             cache,
             toasts: toasts.clone(),
             on_prepared: Rc::new(|_| Ok(())),
+            on_open_live: Rc::new(|_| Ok(())),
             on_open_space: Rc::new(|_, _| {}),
             on_open_follow: Rc::new(|_| {}),
             on_open_fans: Rc::new(|_| {}),
@@ -2679,7 +2652,6 @@ mod tests {
             on_open_history: Rc::new(|| {}),
             on_open_fav: Rc::new(|_, _| {}),
             on_open_fav_folders: Rc::new(|_| {}),
-            player_open: Rc::new(|| true),
             on_identity_switch: {
                 let switches = Rc::clone(&identity_switches);
                 Rc::new(move |kind| switches.borrow_mut().push(kind))
@@ -2796,6 +2768,11 @@ mod tests {
         inner.reset_overview_slots();
         w.stack.set_visible_child_name("profile");
         inner.sync_spinners();
+        let mut refreshed_nav = nav_info.clone();
+        refreshed_nav.money = 20.0;
+        inner.apply_nav_header(&refreshed_nav);
+        assert_eq!(w.stack.visible_child_name().as_deref(), Some("profile"));
+        assert!(w.exp_meta_label.label().contains("硬币 20"));
         let fav_items: Vec<FavFolder> = (1..=8)
             .map(|i| FavFolder {
                 id: i,
@@ -2807,35 +2784,50 @@ mod tests {
                 mtime: 0,
             })
             .collect();
-        inner.apply_overview((
-            Ok(NavStat {
-                dynamic_count: 10,
-                following: 25,
-                follower: 100,
-            }),
-            Ok(FavFolderPage {
-                folders: fav_items,
-                count: 8,
-            }),
-            Err(bili_api::Error::Http {
-                op: "history_preview",
-                status: 503,
-            }),
-            Ok(ToviewPreview {
-                items: vec![PreviewItem {
-                    title: "稍后再看视频".into(),
-                    cover: String::new(),
-                    input: "BV1xx411c7mD".into(),
-                    pgc: None,
-                    author_name: "作者".into(),
-                    duration: 120,
-                    progress: 60,
-                    view_at: 0,
-                    business: String::new(),
-                }],
-                count: 1,
-            }),
-        ));
+        // An outstanding shelf must not hold up the other results.
+        inner.load_preview(
+            &inner.fav_task,
+            std::future::pending(),
+            AccountInner::apply_fav_result,
+        );
+        inner.load_preview(
+            &inner.stat_task,
+            async {
+                Ok(NavStat {
+                    dynamic_count: 10,
+                    following: 25,
+                    follower: 100,
+                })
+            },
+            AccountInner::apply_stat,
+        );
+        run_ms(100);
+        assert_eq!(w.following_num_label.label().as_str(), "25");
+        assert!(!inner.fav_task.borrow().as_ref().unwrap().is_finished());
+        inner.abort_previews();
+        inner.apply_fav_result(Ok(FavFolderPage {
+            folders: fav_items,
+            count: 8,
+        }));
+        inner.apply_history_result(Err(bili_api::Error::Http {
+            op: "history_preview",
+            status: 503,
+        }));
+        inner.apply_toview_result(Ok(ToviewPreview {
+            items: vec![PreviewItem {
+                title: "稍后再看视频".into(),
+                cover: String::new(),
+                input: "BV1xx411c7mD".into(),
+                pgc: None,
+                live_room: None,
+                author_name: "作者".into(),
+                duration: 120,
+                progress: 60,
+                view_at: 0,
+                business: String::new(),
+            }],
+            count: 1,
+        }));
         run_ms(50);
         assert_eq!(w.following_num_label.label().as_str(), "25");
         page.adjust_following(-1);
@@ -2904,8 +2896,14 @@ mod tests {
             Some(w.account_card.clone().upcast::<gtk4::Widget>())
         );
         assert_eq!(w.enter_guest_btn.parent(), w.logout_btn.parent());
-        assert!(w.enter_guest_btn.is_ancestor(&w.picker.popover));
-        assert!(w.add_btn.is_ancestor(&w.picker.popover));
+        assert!(
+            w.enter_guest_btn
+                .is_ancestor(&w.picker.button.popover().expect("account popover"))
+        );
+        assert!(
+            w.add_btn
+                .is_ancestor(&w.picker.button.popover().expect("account popover"))
+        );
         let stored = [
             bili_api::StoredAccount {
                 mid: 42,
@@ -2926,7 +2924,40 @@ mod tests {
         inner.apply_accounts(&stored);
         w.picker.button.popup();
         run_ms(120);
-        assert!(w.picker.notice.is_visible());
+        assert_eq!(w.add_btn.icon_name().as_deref(), Some(crate::icons::ADD));
+        assert_eq!(w.add_btn.tooltip_text().as_deref(), Some("添加账号"));
+        assert!(w.add_btn.label().is_none());
+        assert_eq!(w.add_btn.halign(), gtk4::Align::Fill);
+        assert!(w.add_btn.hexpands());
+        let add_bounds = w
+            .add_btn
+            .compute_bounds(&w.picker.actions)
+            .expect("add bounds");
+        assert!(
+            (add_bounds.x() + add_bounds.width() / 2.0 - w.picker.actions.width() as f32 / 2.0)
+                .abs()
+                <= 1.0,
+            "the full-width add row stays centered in the action list"
+        );
+        assert!(
+            (add_bounds.width() - w.picker.actions.width() as f32).abs() <= 1.0,
+            "add target fills the action list width"
+        );
+        assert!(w.add_btn.has_css_class(theme::MENU_ROW));
+        assert!(w.add_btn.has_css_class(theme::MENU_AVATAR_ACTION_ROW));
+        assert!(!w.add_btn.has_css_class(theme::MENU_AVATAR_ROW));
+        assert_eq!(
+            w.picker.actions.first_child(),
+            Some(w.add_btn.clone().upcast())
+        );
+        let sep = w.add_btn.next_sibling().expect("separator after add row");
+        assert!(sep.is::<gtk4::Separator>());
+        assert_eq!(sep.next_sibling(), Some(w.enter_guest_btn.clone().upcast()));
+        assert_eq!(
+            w.enter_guest_btn.next_sibling(),
+            Some(w.logout_btn.clone().upcast())
+        );
+        assert!(w.logout_btn.next_sibling().is_none());
         assert!(w.picker.actions.is_visible());
         let active = w
             .picker
@@ -2935,7 +2966,67 @@ mod tests {
             .and_downcast::<gtk4::Button>()
             .unwrap();
         assert_eq!(active.tooltip_text().as_deref(), Some("测试账号，当前账号"));
-        assert!(active.compute_bounds(&w.picker.rows).unwrap().height() >= 40.0);
+        assert_eq!(active.height_request(), -1, "avatar rows grow naturally");
+        let content = active.child().expect("account row content");
+        assert_eq!(content.margin_top(), 0);
+        assert_eq!(content.margin_bottom(), 0);
+        assert!(active.has_css_class(theme::MENU_ROW));
+        assert!(active.has_css_class(theme::MENU_AVATAR_ROW));
+        let avatar = content
+            .first_child()
+            .and_downcast::<adw::Avatar>()
+            .expect("account avatar");
+        let body = w.picker.actions.parent().expect("menu body");
+        assert!(body.has_css_class(theme::MENU_BODY));
+        let popover = w.picker.button.popover().expect("account popover");
+        // Compare physical bounds in one coordinate space, including CSS padding.
+        let avatar_bounds = avatar.compute_bounds(&popover).expect("avatar bounds");
+        let row_bounds = active.compute_bounds(&popover).expect("avatar row bounds");
+        assert!(
+            (add_bounds.height() - row_bounds.height()).abs() <= 1.0,
+            "add and avatar rows have equal outer heights"
+        );
+        assert!(
+            (add_bounds.height() - 44.0).abs() <= 1.0,
+            "add row outer height is 44px"
+        );
+        assert!(
+            (row_bounds.height() - 44.0).abs() <= 1.0,
+            "avatar row outer height is 44px"
+        );
+        let body_bounds = body.compute_bounds(&popover).expect("menu body bounds");
+        let row_left = avatar_bounds.x() - row_bounds.x();
+        let row_top = avatar_bounds.y() - row_bounds.y();
+        assert!(
+            (row_left - row_top).abs() <= 1.0,
+            "avatar row leading/top insets differ: {row_left}/{row_top}"
+        );
+        assert!((row_left - 6.0).abs() <= 1.0 && (row_top - 6.0).abs() <= 1.0);
+        let body_left = avatar_bounds.x() - body_bounds.x();
+        let body_top = avatar_bounds.y() - body_bounds.y();
+        assert!(
+            (body_left - body_top).abs() <= 1.0,
+            "menu body leading/top insets differ: {body_left}/{body_top}"
+        );
+        assert!((body_left - 12.0).abs() <= 1.0 && (body_top - 12.0).abs() <= 1.0);
+        assert_eq!(w.picker.rows.spacing(), 0);
+        assert_eq!(w.picker.actions.spacing(), 0);
+        let icon = w
+            .add_btn
+            .child()
+            .and_downcast::<gtk4::Image>()
+            .expect("centered icon");
+        let bounds = icon.compute_bounds(&w.picker.actions).expect("icon bounds");
+        assert!(
+            (bounds.x() + bounds.width() / 2.0 - (add_bounds.x() + add_bounds.width() / 2.0)).abs()
+                <= 1.0
+        );
+        assert!(
+            (bounds.y() + bounds.height() / 2.0 - (add_bounds.y() + add_bounds.height() / 2.0))
+                .abs()
+                <= 1.0,
+            "add icon stays vertically centered"
+        );
         assert_eq!(
             active
                 .child()

@@ -99,9 +99,6 @@ const MAIN_MAX_LINES: u32 = 6;
 const PREVIEW_MAX_LINES: u32 = 2;
 /// Server previews shown at most.
 const PREVIEW_LINES: usize = 3;
-/// Avatar request size (device px, square; ≥ 2 × [`AVATAR_MAIN`]); shared
-/// with the feed cards.
-const AVATAR_PX: u32 = 96;
 /// Separator inset and opacity. It starts at the `Main` text column (x = 68)
 /// and ends flush with the right padding.
 const SEP_START: f32 = (PAD_MAIN.0 + AVATAR_MAIN + AVATAR_GAP_MAIN) as f32;
@@ -1417,8 +1414,7 @@ impl ReplyRow {
 
         // Avatar. A refill of the same author (count / preview edited in
         // place) keeps the shown image instead of reloading it.
-        let url = (!author.face.is_empty())
-            .then(|| bili_api::cover_url(&author.face, AVATAR_PX, AVATAR_PX));
+        let url = (!author.face.is_empty()).then(|| crate::cover_cache::avatar_url(&author.face));
         if url.is_some() && *imp.avatar_url.borrow() == url {
             self.queue_draw();
             return;
@@ -1448,7 +1444,7 @@ impl ReplyRow {
                         && row.imp().avatar_url.borrow().as_deref() == Some(guard.as_str())
                         && let Some(texture) = texture
                     {
-                        row.imp().avatar.set_custom_image(Some(texture));
+                        crate::cover_cache::set_avatar_image(&row.imp().avatar, texture);
                     }
                 },
             );

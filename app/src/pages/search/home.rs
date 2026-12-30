@@ -1,6 +1,5 @@
-//! Empty-entry view of the search page: 搜索历史 (clickable words, per-word
-//! delete, 清空; hidden when there is no history) above 热搜 (two columns
-//! of ranked words, top three accented; failure + retry inside the block).
+//! Empty-entry view: trending words on the left, search history on the right.
+//! Narrow windows stack both lists with trending words first.
 //! Pure widgets: the page owns the history and the requests and connects
 //! the callbacks.
 
@@ -11,6 +10,7 @@ use bili_api::HotWord;
 use gtk4::gdk;
 use gtk4::prelude::*;
 use libadwaita as adw;
+use libadwaita::prelude::*;
 
 use crate::theme;
 
@@ -25,8 +25,8 @@ struct Callbacks {
 }
 
 pub(super) struct SearchHome {
-    pub root: gtk4::ScrolledWindow,
-    history_block: gtk4::Box,
+    pub root: adw::BreakpointBin,
+    history_empty: gtk4::Label,
     history_flow: gtk4::FlowBox,
     pub clear_btn: gtk4::Button,
     /// Words in [`Self::history_flow`] order.
@@ -45,7 +45,7 @@ fn heading(text: &str) -> gtk4::Label {
         .label(text)
         .xalign(0.0)
         .hexpand(true)
-        .height_request(32)
+        .height_request(40)
         .css_classes(["heading"])
         .build()
 }
@@ -57,26 +57,37 @@ impl SearchHome {
 
         let clear_btn = gtk4::Button::builder()
             .label("清空")
+            .valign(gtk4::Align::Center)
+            .sensitive(false)
             .css_classes(["flat"])
             .build();
         let history_header = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        history_header.append(&heading("搜索历史"));
+        history_header.append(&heading("搜索记录"));
         history_header.append(&clear_btn);
         let history_flow = gtk4::FlowBox::builder()
             .selection_mode(gtk4::SelectionMode::None)
             .activate_on_single_click(true)
             .homogeneous(false)
             .column_spacing(8)
-            .row_spacing(8)
-            .max_children_per_line(30)
+            .row_spacing(4)
+            .min_children_per_line(1)
+            .max_children_per_line(1)
             .build();
         let history_block = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(12)
-            .visible(false)
+            .hexpand(true)
+            .valign(gtk4::Align::Start)
+            .build();
+        let history_empty = gtk4::Label::builder()
+            .label("暂无搜索记录")
+            .xalign(0.0)
+            .margin_top(8)
+            .css_classes(["dim-label"])
             .build();
         history_block.append(&history_header);
         history_block.append(&history_flow);
+        history_block.append(&history_empty);
 
         let hot_spinner = gtk4::Spinner::builder()
             .width_request(32)
@@ -112,28 +123,50 @@ impl SearchHome {
         hot_stack.add_named(&hot_spinner, Some("loading"));
         hot_stack.add_named(&hot_grid, Some("list"));
         hot_stack.add_named(&failed, Some("failed"));
-        let hot_block = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        let hot_block = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(12)
+            .hexpand(true)
+            .valign(gtk4::Align::Start)
+            .build();
         hot_block.append(&heading("热搜"));
         hot_block.append(&hot_stack);
 
         let content = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
+            .orientation(gtk4::Orientation::Horizontal)
+            .homogeneous(true)
             .spacing(24)
             .margin_top(24)
             .margin_bottom(24)
             .margin_start(24)
             .margin_end(24)
             .build();
-        content.append(&history_block);
         content.append(&hot_block);
+        content.append(&history_block);
         let clamp = adw::Clamp::builder()
-            .maximum_size(720)
+            .maximum_size(1040)
+            .tightening_threshold(1040)
             .child(&content)
             .build();
-        let root = gtk4::ScrolledWindow::builder()
+        let scrolled = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .child(&clamp)
             .build();
+        let root = adw::BreakpointBin::builder()
+            .width_request(240)
+            .height_request(200)
+            .child(&scrolled)
+            .build();
+        let narrow = adw::Breakpoint::new(
+            adw::BreakpointCondition::parse("max-width: 680px").expect("valid breakpoint"),
+        );
+        narrow.add_setter(
+            &content,
+            "orientation",
+            Some(&gtk4::Orientation::Vertical.to_value()),
+        );
+        narrow.add_setter(&content, "homogeneous", Some(&false.to_value()));
+        root.add_breakpoint(narrow);
 
         {
             let callbacks = Rc::clone(&callbacks);
@@ -151,7 +184,7 @@ impl SearchHome {
 
         Self {
             root,
-            history_block,
+            history_empty,
             history_flow,
             clear_btn,
             history,
@@ -186,7 +219,8 @@ impl SearchHome {
             self.history_flow.insert(&self.history_child(word), -1);
         }
         *self.history.borrow_mut() = words.to_vec();
-        self.history_block.set_visible(!words.is_empty());
+        self.history_empty.set_visible(words.is_empty());
+        self.clear_btn.set_sensitive(!words.is_empty());
         if let Some(index) = focused
             && !words.is_empty()
         {
@@ -282,7 +316,7 @@ impl SearchHome {
         self.hot_stack.set_visible_child_name("failed");
     }
 
-    /// Fill the trending block: rank + word, column-major in two columns (1–5 left, 6–10 right).
+    /// Fill the left-hand trending list in rank order.
     pub fn set_hot(&self, words: &[HotWord]) {
         self.hot_loading.set(false);
         self.hot_spinner.stop();
@@ -351,7 +385,7 @@ impl SearchHome {
 
     #[cfg(test)]
     pub fn history_visible(&self) -> bool {
-        self.history_block.is_visible()
+        !self.history_empty.is_visible()
     }
 
     #[cfg(test)]
@@ -371,10 +405,7 @@ impl SearchHome {
 }
 
 fn hot_position(index: usize) -> (i32, i32) {
-    (
-        i32::try_from(index / 5).unwrap_or(0),
-        i32::try_from(index % 5).unwrap_or(0),
-    )
+    (0, i32::try_from(index).unwrap_or(0))
 }
 
 #[cfg(test)]
@@ -382,10 +413,9 @@ mod tests {
     use super::hot_position;
 
     #[test]
-    fn hot_rows_are_column_major() {
-        assert_eq!(hot_position(0), (0, 0));
-        assert_eq!(hot_position(4), (0, 4));
-        assert_eq!(hot_position(5), (1, 0));
-        assert_eq!(hot_position(9), (1, 4));
+    fn hot_rows_keep_rank_order_in_one_column() {
+        for i in 0..10 {
+            assert_eq!(hot_position(i), (0, i as i32));
+        }
     }
 }

@@ -37,7 +37,7 @@ pub const WATCH_LATER: &str = "bilinux-watch-later-symbolic";
 pub const VOLUME_UP: &str = "bilinux-volume-up-symbolic";
 pub const VOLUME_OFF: &str = "bilinux-volume-off-symbolic";
 pub const LOCK: &str = "bilinux-lock-symbolic";
-pub const CHAT_ADD: &str = "bilinux-chat-add-symbolic";
+pub const SEND: &str = "bilinux-send-symbolic";
 pub const INFO: &str = "bilinux-info-symbolic";
 pub const KEY: &str = "bilinux-key-symbolic";
 pub const WARNING: &str = "bilinux-warning-symbolic";
@@ -48,7 +48,6 @@ pub const COPY: &str = "bilinux-copy-symbolic";
 pub const SYNC: &str = "bilinux-sync-symbolic";
 pub const MOOD: &str = "bilinux-mood-symbolic";
 pub const MY_LOCATION: &str = "bilinux-my-location-symbolic";
-pub const TEXT_FORMAT: &str = "bilinux-text-format-symbolic";
 pub const ARROW_DOWN: &str = "bilinux-arrow-down-symbolic";
 pub const CHEVRON_RIGHT: &str = "bilinux-chevron-right-symbolic";
 pub const CHEVRON_LEFT: &str = "bilinux-chevron-left-symbolic";
@@ -119,7 +118,7 @@ pub const ALL: &[&str] = &[
     VOLUME_UP,
     VOLUME_OFF,
     LOCK,
-    CHAT_ADD,
+    SEND,
     INFO,
     KEY,
     WARNING,
@@ -130,7 +129,6 @@ pub const ALL: &[&str] = &[
     SYNC,
     MOOD,
     MY_LOCATION,
-    TEXT_FORMAT,
     ARROW_DOWN,
     CHEVRON_RIGHT,
     CHEVRON_LEFT,
@@ -186,11 +184,9 @@ fn register_resources() {
     });
 }
 
-/// Register the bundled icon GResource and add its resource path to the
-/// default display's `gtk4::IconTheme`. Safe to call repeatedly.
+/// Install both icon sets once. Re-adding a path invalidates GTK's icon
+/// theme, and widget constructors call this on every list row.
 pub fn install() {
-    register_resources();
-
     thread_local! {
         static INSTALLED: Cell<bool> = const { Cell::new(false) };
     }
@@ -201,7 +197,10 @@ pub fn install() {
         let Some(display) = gdk::Display::default() else {
             return;
         };
-        gtk4::IconTheme::for_display(&display).add_resource_path(RESOURCE_PREFIX);
+        register_resources();
+        let theme = gtk4::IconTheme::for_display(&display);
+        crate::app_icon::install(&theme);
+        theme.add_resource_path(RESOURCE_PREFIX);
         installed.set(true);
     });
 }
@@ -216,7 +215,7 @@ mod tests {
 
     #[test]
     fn all_icons_have_bilinux_symbolic_naming() {
-        assert_eq!(ALL.len(), 77, "expected 77 bundled icons");
+        assert_eq!(ALL.len(), 76, "expected 76 bundled icons");
         let mut seen = HashSet::new();
         for &name in ALL {
             assert!(
@@ -681,6 +680,27 @@ mod tests {
             "iconless `add_titled(` calls found (use `add_titled_with_icon` instead):\n{}",
             offenders.join("\n")
         );
+    }
+
+    #[test]
+    #[ignore = "requires Xvfb / display"]
+    fn repeated_theme_install_keeps_icon_paths_unique() {
+        libadwaita::init().expect("display");
+        let display = gdk::Display::default().expect("default display");
+        let theme = gtk4::IconTheme::for_display(&display);
+        for _ in 0..64 {
+            crate::theme::install();
+        }
+        let paths = theme.resource_path();
+        for prefix in [crate::app_icon::RESOURCE_PREFIX, RESOURCE_PREFIX] {
+            assert_eq!(paths.iter().filter(|p| p.as_str() == prefix).count(), 1);
+        }
+        assert_eq!(
+            gtk4::Window::default_icon_name().as_deref(),
+            Some(crate::app_icon::NAME)
+        );
+        assert!(theme.has_icon(crate::app_icon::NAME));
+        assert!(theme.has_icon(MESSAGES));
     }
 
     #[test]

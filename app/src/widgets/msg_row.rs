@@ -22,7 +22,6 @@ use crate::widgets::cover_picture::CoverPicture;
 use crate::widgets::like_detail_popover::LikeDetailPopover;
 
 const AVATAR: i32 = 40;
-const AVATAR_PX: u32 = 96;
 const SUBJECT: i32 = 56;
 
 glib::wrapper! {
@@ -468,7 +467,7 @@ impl MsgRow {
         let first = users.first().copied();
         imp.avatar.set_text(first.map(|u| u.name.as_str()));
         if let Some(face) = first.map(|u| u.face.as_str()).filter(|f| !f.is_empty()) {
-            let url = bili_api::cover_url(face, AVATAR_PX, AVATAR_PX);
+            let url = crate::cover_cache::avatar_url(face);
             *imp.avatar_url.borrow_mut() = Some(url.clone());
             let alive_weak = self.downgrade();
             let alive_guard = url.clone();
@@ -486,7 +485,7 @@ impl MsgRow {
                         && row.imp().avatar_url.borrow().as_deref() == Some(guard.as_str())
                         && let Some(texture) = texture
                     {
-                        row.imp().avatar.set_custom_image(Some(texture));
+                        crate::cover_cache::set_avatar_image(&row.imp().avatar, texture);
                     }
                 },
             );
@@ -501,11 +500,12 @@ impl MsgRow {
         imp.summary
             .set_label(if image.is_empty() { text } else { "" });
         if !image.is_empty() {
-            let scale = self
-                .native()
-                .and_then(|n| n.surface())
-                .map_or(1.0, |s| s.scale());
-            let px = (f64::from(SUBJECT) * scale).ceil() as u32;
+            let scale = crate::cover_cache::widget_scale(self);
+            let px = if (f64::from(SUBJECT) * scale).ceil() as u32 <= 100 {
+                160
+            } else {
+                240
+            };
             let url = bili_api::cover_url(image, px, px);
             *imp.cover_url.borrow_mut() = Some(url.clone());
             let alive_weak = self.downgrade();

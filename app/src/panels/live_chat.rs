@@ -1215,7 +1215,7 @@ impl LiveChatPanel {
         if face.is_empty() {
             return;
         }
-        let url = bili_api::cover_url(face, 64, 64);
+        let url = crate::cover_cache::avatar_url(face);
         let weak = Rc::downgrade(self);
         covers.request_once(&url, move |texture| {
             if let Some(panel) = weak.upgrade()
@@ -1223,7 +1223,7 @@ impl LiveChatPanel {
                 && panel.strip.shown.get() == Some(id)
                 && let Some(texture) = texture
             {
-                panel.strip.avatar.set_custom_image(Some(texture));
+                crate::cover_cache::set_avatar_image(&panel.strip.avatar, texture);
             }
         });
     }

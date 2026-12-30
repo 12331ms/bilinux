@@ -22,7 +22,8 @@
 | `--bilinux-fill-press` | 前景 13%/12% | flat 按下底、账户环悬停 | `:root, window` |
 | `--bilinux-fill-select` | 前景 10%/9% | chip 选中中性底、未登录头像圆 | `:root, window` |
 | `--bilinux-fill-strong` | 前景 20%/18% | 账户环按下态 | `:root, window` |
-| `--bilinux-accent-tint` | `var(--accent-bg-color)` 18%/12% | 消息 chip 计数、徽章与完成态 | `:root, window` |
+| `--bilinux-accent-tint` | `var(--accent-bg-color)` 18%/12% | 普通徽章与完成态 | `:root, window` |
+| `--error-bg-color` / `--error-fg-color` | 主题语义红底及对应前景色 | 导航、消息与私信未读计数，消息、私信与动态红点仅取底色 | `RAIL_BADGE`、`CHIP_BADGE`、`WHISPER_UNREAD_BADGE`、`MSG_UNREAD_DOT`、`WHISPER_BIZ_DOT`、`UP_DOT` |
 | `--bilinux-rail-active-bg` | `var(--accent-bg-color)` 24%/18% | Rail 选中胶囊 / 未登录账户底 | `:root, window` |
 | `--bilinux-focus-ring` | `var(--accent-bg-color)` 70% | 键盘焦点环 | `:root, window` |
 | `--bilinux-scroll-thumb` | 前景 28%/30% | 直播聊天 8px 常驻滚动条滑块 | `:root, window` |

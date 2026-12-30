@@ -785,15 +785,21 @@ async fn assemble_from_info(
         .flatten();
     let has_csrf = client.has_cookie("bili_jct");
     let logged_in = mode.enabled && has_csrf;
+    // The quality label's login check is independent of playback metadata.
+    // Guests have no session to validate. Keep nav off the serial open path.
+    let login = async {
+        client.self_uid().is_some() && client.nav().await.ok().is_some_and(|n| n.is_login)
+    };
     // playurl's own `last_play_*` only cover the requested part (measured
     // 2026-11-21: 0 for any other part), so the archive-level position
     // comes from player/v2, which also lists the part's subtitles: it is
     // requested on every logged-in progress open, resume or not.
-    let (play, history_paused, player_info) = if logged_in {
-        let (play, paused, info) = tokio::join!(
+    let (play, history_paused, player_info, verified_login) = if logged_in {
+        let (play, paused, info, verified) = tokio::join!(
             client.playurl(&info.bvid, cid),
             client.history_paused(),
-            client.player_info(info.aid, cid)
+            client.player_info(info.aid, cid),
+            login
         );
         let paused = paused.unwrap_or_else(|e| {
             tracing::debug!(error = %e, "history pause state unknown; reporting");
@@ -804,21 +810,23 @@ async fn assemble_from_info(
                 |e| tracing::debug!(error = %e, "player info unknown; not resuming, no subtitles"),
             )
             .ok();
-        (play, paused, info)
+        (play, paused, info, verified)
     } else if mode.enabled {
         // Logged-out in-app open: fetch player/v2 solely for chapters
         // (view_points). Never enables resume, heartbeats, or subtitles.
-        let (play, info) = tokio::join!(
+        let (play, info, verified) = tokio::join!(
             client.playurl(&info.bvid, cid),
-            client.player_info(info.aid, cid)
+            client.player_info(info.aid, cid),
+            login
         );
         let info = info
             .inspect_err(|e| tracing::debug!(error = %e, "player info unknown; no chapters"))
             .ok();
-        (play, false, info)
+        (play, false, info, verified)
     } else {
         // CLI / progress-disabled opens never call player/v2 here.
-        (client.playurl(&info.bvid, cid).await, false, None)
+        let (play, verified) = tokio::join!(client.playurl(&info.bvid, cid), login);
+        (play, false, None, verified)
     };
     let mut play = play.context("playurl")?;
     crate::open_timing::mark("playurl done");
@@ -914,7 +922,7 @@ async fn assemble_from_info(
     )?;
     let qns = selected.qns.clone();
     let codecs = selected.codecs.clone();
-    let logged_in = client.nav().await.ok().is_some_and(|n| n.is_login);
+    let logged_in = verified_login;
     let quality_line = quality_line(selected.dash().expect("archive selection"), logged_in);
     let content = VodContent::Archive(info);
     let owner = content.owner();

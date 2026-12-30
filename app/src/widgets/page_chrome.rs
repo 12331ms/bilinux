@@ -491,7 +491,7 @@ mod tests {
         assert_eq!(bin.child().as_ref(), Some(content.upcast_ref()));
 
         // Docked Left / Right fusion: rail drops its 1 px border across all pages,
-        // and both page_toolbar and player_toolbar start content at x = 61 px.
+        // and both page_toolbar and player_toolbar start content at x = 81 px.
         let rail = Rail::new(&NavId::CONFIGURABLE, RailSide::Left);
         let stack = gtk4::Stack::new();
         stack.set_transition_type(gtk4::StackTransitionType::None);
@@ -558,22 +558,22 @@ mod tests {
         window.present();
         pump_for(std::time::Duration::from_millis(150));
 
-        // Outer Left shell on page_toolbar: rail has no right border -> 60 px outer width;
-        // surface starts at x = 60 and draws its own 1 px left + 1 px top border (content x = 61).
-        assert_eq!(rail.width(), 60);
-        assert_eq!(rail.compute_bounds(&shell).unwrap().width(), 60.0);
-        assert_eq!(surface.compute_bounds(&shell).unwrap().x(), 60.0);
+        // Outer Left shell on page_toolbar: rail has no right border -> 80 px outer width;
+        // surface starts at x = 80 and draws its own 1 px left + 1 px top border (content x = 81).
+        assert_eq!(rail.width(), 80);
+        assert_eq!(rail.compute_bounds(&shell).unwrap().width(), 80.0);
+        assert_eq!(surface.compute_bounds(&shell).unwrap().x(), 80.0);
         let surface_bounds = surface.compute_bounds(&shell).unwrap();
         assert_eq!(surface.width() as f32, surface_bounds.width() - 1.0);
         assert_eq!(surface.height() as f32, surface_bounds.height() - 1.0);
         let page_content_x = bin.compute_bounds(&shell).unwrap().x();
-        assert_eq!(page_content_x, 61.0);
+        assert_eq!(page_content_x, 81.0);
 
-        // Nested Left preview shell also fuses its own 60 px rail and 1 px left surface border.
-        assert_eq!(preview_rail.width(), 60);
+        // Nested Left preview shell also fuses its own 80 px rail and 1 px left surface border.
+        assert_eq!(preview_rail.width(), 80);
         assert_eq!(
             preview_rail.compute_bounds(&preview_shell).unwrap().width(),
-            60.0
+            80.0
         );
         let preview_left_bounds = preview_chrome
             .surface
@@ -614,14 +614,14 @@ mod tests {
             49.0
         );
 
-        // Switch visible page to player_toolbar: rail stays 60 px, content starts at x = 61 px
+        // Switch visible page to player_toolbar: rail stays 80 px, content starts at x = 81 px
         // (zero horizontal jump), and a 200-char title ellipsizes without inflating width.
         stack.set_visible_child_name("player");
         pump_for(std::time::Duration::from_millis(120));
-        assert_eq!(rail.width(), 60);
-        assert_eq!(rail.compute_bounds(&shell).unwrap().width(), 60.0);
+        assert_eq!(rail.width(), 80);
+        assert_eq!(rail.compute_bounds(&shell).unwrap().width(), 80.0);
         let player_surface_bounds = player_chrome.surface.compute_bounds(&shell).unwrap();
-        assert_eq!(player_surface_bounds.x(), 60.0);
+        assert_eq!(player_surface_bounds.x(), 80.0);
         assert_eq!(
             player_chrome.surface.width() as f32,
             player_surface_bounds.width() - 1.0
@@ -688,14 +688,14 @@ mod tests {
                 > 0.0
         );
 
-        // Switch outer shell to Right: rail drops left border (60 px), player_toolbar surface
+        // Switch outer shell to Right: rail drops left border (80 px), player_toolbar surface
         // draws 1 px right + 1 px top border, matching page_toolbar.
         rail.set_side(RailSide::Right);
         apply_shell_side(&shell, RailSide::Right);
         shell.reorder_child_after(&rail, Some(&stack));
         pump_for(std::time::Duration::from_millis(80));
-        assert_eq!(rail.width(), 60);
-        assert_eq!(rail.compute_bounds(&shell).unwrap().width(), 60.0);
+        assert_eq!(rail.width(), 80);
+        assert_eq!(rail.compute_bounds(&shell).unwrap().width(), 80.0);
         let right_player_bounds = player_chrome.surface.compute_bounds(&shell).unwrap();
         assert_eq!(
             player_chrome.surface.width() as f32,
@@ -745,7 +745,7 @@ mod tests {
             .build();
         content_host.append(&standalone_page);
         let sidebar_stub = gtk4::Box::builder()
-            .width_request(240)
+            .width_request(272)
             .vexpand(true)
             .css_classes([theme::PLAYER_TABS])
             .build();

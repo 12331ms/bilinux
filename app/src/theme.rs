@@ -24,9 +24,13 @@ pub const APP_STYLE_PRIORITY: u32 = gtk4::STYLE_PROVIDER_PRIORITY_USER + 2;
 pub const ICON_BTN: &str = "bilinux-icon-btn";
 /// Neutral selected fill for grouped page chips.
 pub const CHIP_BTN: &str = "bilinux-chip";
-/// Tinted 18 px count capsule for page chips.
+/// Unread 18 px count capsule for page chips.
 pub const CHIP_BADGE: &str = "bilinux-chip-badge";
 /// Settings page card geometry, reorder controls and row values.
+pub const ABOUT_HERO: &str = "bilinux-about-hero";
+pub const ABOUT_ICON: &str = "bilinux-about-icon";
+pub const ABOUT_NAME: &str = "bilinux-about-name";
+pub const ABOUT_VERSION: &str = "bilinux-about-version";
 pub const SETTINGS_COLUMN: &str = "bilinux-settings-column";
 pub const SETTINGS_SORT_BTN: &str = "bilinux-settings-sort-btn";
 pub const SETTINGS_PILL_BTN: &str = "bilinux-settings-pill";
@@ -95,10 +99,8 @@ pub const WHISPER_COMPOSER_PLACEHOLDER: &str = "bilinux-whisper-composer-placeho
 pub const WHISPER_DROP_ACTIVE: &str = "bilinux-whisper-drop-active";
 pub const WHISPER_BYTE_COUNT: &str = "bilinux-whisper-byte-count";
 pub const WHISPER_BYTE_OVER: &str = "bilinux-whisper-byte-over";
-/// Compact padding for rail counts above 99.
-pub const RAIL_BADGE_WIDE: &str = "bilinux-rail-badge-wide";
-/// Borderless count inside a horizontal rail button.
-pub const RAIL_BADGE_INLINE: &str = "bilinux-rail-badge-inline";
+pub const UNREAD_MULTI: &str = "bilinux-unread-multi";
+pub const UNREAD_WIDE: &str = "bilinux-unread-wide";
 /// Outer shell container side classes (`AppWindow` and `LayoutEditor` preview).
 pub const SHELL_LEFT: &str = "bilinux-shell-left";
 pub const SHELL_RIGHT: &str = "bilinux-shell-right";
@@ -526,10 +528,16 @@ pub const ACCOUNT_VSEP: &str = "bilinux-account-vsep";
 pub const ACCOUNT_HSEP: &str = "bilinux-account-hsep";
 pub const ACCOUNT_STAT_BTN: &str = "bilinux-account-stat";
 pub const ACCOUNT_STAT_NUM: &str = "bilinux-account-stat-num";
-pub const ACCOUNT_MENU_BTN: &str = "bilinux-account-menu-btn";
+/// Custom action menus matching the native feed-card context menu.
+pub const POPUP_MENU: &str = "bilinux-popup-menu";
+pub const MENU_BODY: &str = "bilinux-menu-body";
+pub const MENU_ROW: &str = "bilinux-menu-row";
+/// Avatar rows keep the leading, top and bottom insets equal.
+pub const MENU_AVATAR_ROW: &str = "bilinux-menu-avatar-row";
+/// Symmetric icon actions sharing the 44px outer height of avatar rows.
+pub const MENU_AVATAR_ACTION_ROW: &str = "bilinux-menu-avatar-action-row";
 pub const ACCOUNT_SHELF_LINK: &str = "bilinux-shelf-link";
 pub const ACCOUNT_SHELF_SCROLL: &str = "bilinux-shelf-scroll";
-pub const ACCOUNT_LOGOUT_BTN: &str = "bilinux-account-logout";
 pub const OVERVIEW_TILE: &str = "bilinux-overview-tile";
 /// Follow / fans list and season / series detail redesign (`follow_season_css`).
 pub const FOLLOW_CHIP_SCROLL: &str = "bilinux-follow-chip-scroll";
@@ -642,7 +650,7 @@ button.{CHIP_BTN} {{
   box-shadow: none;
   transition: background-color 140ms ease-in;
 }}
-button.{CHIP_BTN} label {{ color: inherit; }}
+button.{CHIP_BTN} label:not(.{CHIP_BADGE}) {{ color: inherit; }}
 button.{CHIP_BTN}:hover {{
   background-color: var(--bilinux-fill-hover);
   transition: background-color 150ms ease-out;
@@ -651,14 +659,29 @@ button.{CHIP_BTN}:checked {{ background-color: var(--bilinux-fill-select); }}
 button.{CHIP_BTN}:checked:hover,
 button.{CHIP_BTN}:active {{ background-color: var(--bilinux-fill-press); }}
 button.{CHIP_BTN}:active {{ transition: none; }}
-.{CHIP_BADGE} {{
-  background-color: var(--bilinux-accent-tint);
-  color: var(--window-fg-color);
+.{CHIP_BADGE},
+.{RAIL_BADGE},
+.{WHISPER_UNREAD_BADGE} {{
+  background-color: var(--error-bg-color);
+  color: var(--error-fg-color);
   font-size: 11px;
   font-weight: 600;
+  font-feature-settings: 'tnum';
+  line-height: 1;
+  min-width: 18px;
   min-height: 18px;
   border-radius: var(--bilinux-radius-pill);
-  padding: 0 6px;
+  border: 0;
+  padding: 0;
+  box-shadow: none;
+}}
+label.{UNREAD_MULTI} {{
+  min-width: 8px;
+  padding: 0 5px;
+}}
+label.{UNREAD_WIDE} {{
+  min-width: 10px;
+  padding: 0 4px;
 }}
 button.{INTERACT_BTN} {{
   transition: background-color 140ms ease-in;
@@ -755,13 +778,13 @@ toolbarview.{PAGE_TOOLBAR}.undershoot-top scrolledwindow > undershoot.top {{
   animation: none;
 }}
 .{PLAYER_TABS_ROW} {{
-  min-height: 62px;
-  padding: 6px 6px 6px 2px;
-  border-radius: var(--bilinux-radius-md);
+  min-height: 0;
+  padding: 4px 6px 4px 4px;
+  border-radius: var(--bilinux-radius-lg);
   background-color: transparent;
 }}
 .{PLAYER_TABS}.{PLAYER_TABS_COLLAPSED} .{PLAYER_TABS_ROW} {{
-  padding: 6px 2px 6px 2px;
+  padding: 4px;
 }}
 .{PLAYER_TABS_ROW}:hover {{
   background-color: var(--bilinux-fill-hover);
@@ -778,7 +801,7 @@ toolbarview.{PAGE_TOOLBAR}.undershoot-top scrolledwindow > undershoot.top {{
   border-radius: var(--bilinux-radius-pill);
   background-color: transparent;
 }}
-.{PLAYER_TABS_ROW}.{PLAYER_TABS_ROW_ACTIVE} .{PLAYER_TABS_INDICATOR} {{
+.{PLAYER_TABS_INDICATOR}.{PLAYER_TABS_ROW_ACTIVE} {{
   background-color: var(--accent-bg-color);
 }}
 .{PLAYER_TABS_THUMB} {{
@@ -804,13 +827,14 @@ toolbarview.{PAGE_TOOLBAR}.undershoot-top scrolledwindow > undershoot.top {{
 .{PLAYER_TABS_ROW_TITLE} {{
   font-size: 12px;
   font-weight: 500;
-  line-height: 1.25;
+  line-height: 15px;
 }}
 .{PLAYER_TABS_ROW}.{PLAYER_TABS_ROW_ACTIVE} .{PLAYER_TABS_ROW_TITLE} {{
   font-weight: 600;
 }}
 .{PLAYER_TABS_ROW_SUB} {{
   font-size: 11px;
+  line-height: 14px;
   opacity: 0.65;
 }}
 button.{PLAYER_TABS_CLOSE} {{
@@ -833,15 +857,15 @@ button.{PLAYER_TABS_CLOSE}:hover {{
   background-color: var(--bilinux-fill-press);
 }}
 .{PLAYER_TABS_BOTTOM} {{
-  padding: 6px 10px;
+  padding: 8px;
   border-top: 1px solid var(--bilinux-line);
 }}
 button.{PLAYER_TABS_HOME} {{
   min-width: 0;
   min-height: 40px;
-  padding: 0 13px;
+  padding: 0 22px;
   border: 0;
-  border-radius: var(--bilinux-radius-md);
+  border-radius: var(--bilinux-radius-lg);
   background-color: transparent;
   background-image: none;
   box-shadow: none;
@@ -901,6 +925,20 @@ button.{SETTINGS_PILL_BTN}:focus:focus-visible {{
 }}
 label.{SETTINGS_ROW_VALUE} {{ font-size: 14px; font-weight: 400; }}
 row.{SETTINGS_MONO_ROW} .subtitle {{ font-family: monospace; font-size: 12px; }}
+.{ABOUT_HERO} {{ padding: 12px 0 24px; }}
+.{ABOUT_ICON} {{ color: var(--window-fg-color); }}
+label.{ABOUT_NAME} {{ font-size: 28px; font-weight: 700; color: var(--window-fg-color); }}
+button.{ABOUT_VERSION} {{
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: var(--bilinux-radius-pill);
+  color: var(--window-fg-color);
+  background-color: var(--bilinux-fill-select);
+  box-shadow: none;
+}}
+button.{ABOUT_VERSION}:hover {{ background-color: var(--bilinux-fill-press); }}
+button.{ABOUT_VERSION}:active {{ background-color: var(--bilinux-fill-strong); }}
+
 label.{SHORTCUT_KEYCAP} {{
   min-width: 26px;
   min-height: 26px;
@@ -1178,6 +1216,7 @@ button.{DETAIL_PGC_FOLLOW}:not(.suggested-action):active {{
   transition: none;
 }}
 .{DETAIL_STATS} {{
+  font-feature-settings: 'tnum';
   font-size: 14px;
   font-weight: 400;
   line-height: 20px;
@@ -1186,40 +1225,48 @@ menubutton.{DETAIL_INTERACT_CIRCLE} > button * {{
   transition: none;
 }}
 button.{DETAIL_INTERACT_BTN} {{
-  min-height: 42px;
+  min-height: 48px;
   min-width: 0;
-  padding: 0 14px;
+  padding: 0;
   border: 0;
   border-radius: var(--bilinux-radius-pill);
-  background-color: transparent;
-  box-shadow: none;
   color: var(--window-fg-color);
-  font-size: 15px;
-  font-weight: 400;
+  font-size: 16px;
+  font-weight: 500;
+}}
+button.{DETAIL_INTERACT_BTN}:first-child {{
+  margin-left: -4px;
+}}
+button.{DETAIL_INTERACT_BTN},
+button.{DETAIL_INTERACT_BTN}:hover,
+button.{DETAIL_INTERACT_BTN}:active,
+button.{DETAIL_INTERACT_BTN}.keyboard-activating,
+button.{DETAIL_INTERACT_BTN}.{INTERACT_DONE},
+button.{DETAIL_INTERACT_BTN}.{INTERACT_DONE}:hover,
+button.{DETAIL_INTERACT_BTN}.{INTERACT_DONE}:active {{
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
 }}
 button.{DETAIL_INTERACT_BTN} label {{
-  font-size: 15px;
-  font-weight: 400;
+  font-size: 16px;
+  font-weight: 500;
   color: color-mix(in srgb, var(--window-fg-color) 65%, transparent);
 }}
-button.{DETAIL_INTERACT_BTN}:hover {{
-  background-color: var(--bilinux-fill-hover);
-}}
-button.{DETAIL_INTERACT_BTN}:active {{
-  background-color: var(--bilinux-fill-press);
-}}
-button.{DETAIL_INTERACT_BTN}.{INTERACT_DONE} {{
-  background-color: var(--bilinux-accent-tint);
-  color: var(--accent-color);
-}}
+button.{DETAIL_INTERACT_BTN}:hover,
+button.{DETAIL_INTERACT_BTN}:active,
+button.{DETAIL_INTERACT_BTN}.keyboard-activating,
+button.{DETAIL_INTERACT_BTN}.{INTERACT_DONE},
+button.{DETAIL_INTERACT_BTN}:hover label,
+button.{DETAIL_INTERACT_BTN}:active label,
+button.{DETAIL_INTERACT_BTN}.keyboard-activating label,
 button.{DETAIL_INTERACT_BTN}.{INTERACT_DONE} label {{
   color: var(--accent-color);
 }}
+button.{DETAIL_INTERACT_BTN}:active,
+button.{DETAIL_INTERACT_BTN}.keyboard-activating,
 button.{DETAIL_INTERACT_BTN}.{INTERACT_DONE}:hover {{
-  background-color: color-mix(in srgb, var(--accent-bg-color) 24%, transparent);
-}}
-button.{DETAIL_INTERACT_BTN}.{INTERACT_DONE}:active {{
-  background-color: color-mix(in srgb, var(--accent-bg-color) 30%, transparent);
+  opacity: 0.8;
 }}
 button.{DETAIL_INTERACT_BTN}:focus:focus-visible {{
   outline: 2px solid var(--bilinux-focus-ring);
@@ -1230,9 +1277,9 @@ button.{DETAIL_INTERACT_BTN}:focus:focus-visible {{
 }}
 button.{DETAIL_INTERACT_CIRCLE},
 menubutton.{DETAIL_INTERACT_CIRCLE} > button {{
-  min-width: 42px;
-  min-height: 42px;
-  -gtk-icon-size: 20px;
+  min-width: 48px;
+  min-height: 48px;
+  -gtk-icon-size: 24px;
   padding: 0;
   border: 0;
   border-radius: var(--bilinux-radius-pill);
@@ -1462,6 +1509,7 @@ listview.{RELATED_LIST} > row:focus:focus-visible .{RELATED_ROW} {{
   color: var(--accent-fg-color);
 }}
 .{LIVE_META} {{
+  font-feature-settings: 'tnum';
   font-size: 12px;
   font-weight: 400;
   line-height: 16px;
@@ -1887,7 +1935,7 @@ listview.{MSG_LIST} > row:focus:focus-visible .{MSG_ROW} {{
   min-width: 6px;
   min-height: 6px;
   border-radius: var(--bilinux-radius-pill);
-  background-color: var(--accent-bg-color);
+  background-color: var(--error-bg-color);
 }}
 .{MSG_AVATAR} {{ border-radius: var(--bilinux-radius-pill); }}
 .{MSG_AVATAR}:hover {{ box-shadow: 0 0 0 2px var(--bilinux-fill-strong); }}
@@ -1941,7 +1989,7 @@ listview.{MSG_LIKE_LIST} > row:focus:focus-visible .{MSG_LIKE_ROW} {{
   background-color: var(--window-bg-color);
 }}
 .{WHISPER_FILTER_BAR} {{
-  min-height: 44px;
+  min-height: 36px;
   padding: 6px 12px;
   border-bottom: 1px solid var(--bilinux-line);
 }}
@@ -2006,22 +2054,11 @@ button.{WHISPER_SESSION_MENU_BTN}:focus:focus-visible {{
   opacity: 1;
   color: var(--window-fg-color);
 }}
-.{WHISPER_UNREAD_BADGE} {{
-  min-width: 18px;
-  min-height: 18px;
-  padding: 0 5px;
-  border-radius: var(--bilinux-radius-pill);
-  background-color: var(--accent-bg-color);
-  color: var(--accent-fg-color);
-  font-size: 11px;
-  font-weight: 600;
-  font-feature-settings: 'tnum';
-}}
 .{WHISPER_BIZ_DOT} {{
   min-width: 8px;
   min-height: 8px;
   border-radius: var(--bilinux-radius-pill);
-  background-color: var(--accent-bg-color);
+  background-color: var(--error-bg-color);
 }}
 .{WHISPER_PIN_TAG} {{
   font-size: 10px;
@@ -2033,8 +2070,8 @@ button.{WHISPER_SESSION_MENU_BTN}:focus:focus-visible {{
   color: var(--accent-color);
 }}
 .{WHISPER_CHAT_HEADER} {{
-  min-height: 44px;
-  padding: 4px 12px;
+  min-height: 36px;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--bilinux-line);
   background-color: var(--window-bg-color);
 }}
@@ -2265,7 +2302,7 @@ button.{UP_SLOT}:checked .{UP_SLOT_NAME} {{ color: var(--window-fg-color); }}
   min-width: 10px;
   min-height: 10px;
   border-radius: var(--bilinux-radius-pill);
-  background-color: var(--accent-color);
+  background-color: var(--error-bg-color);
   box-shadow: 0 0 0 2px var(--window-bg-color);
 }}
 button.{DYN_NEW_BANNER} {{
@@ -2412,7 +2449,7 @@ button.{DYN_ACTION_DETAIL}.{INTERACT_DONE} label {{
 }}
 .{DYN_LIVE_CARD} {{
   background-color: var(--card-bg-color);
-  border: 1px solid var(--bilinux-line);
+  color: var(--card-fg-color);
   border-radius: var(--bilinux-radius-2xl);
   padding: 12px 8px 8px;
 }}
@@ -2906,26 +2943,6 @@ button.bilinux-interact-done label {
   border-radius: var(--bilinux-radius-pill);
   padding: 2px;
 }
-.bilinux-rail-badge {
-  background-color: var(--accent-bg-color);
-  color: var(--accent-fg-color);
-  border-radius: var(--bilinux-radius-pill);
-  font-size: 11px;
-  font-weight: 600;
-  min-width: 8px;
-  min-height: 18px;
-  line-height: 18px;
-  padding: 0 5px;
-  border: 0;
-  box-shadow: 0 0 0 2px var(--sidebar-bg-color);
-}
-.bilinux-rail-badge.bilinux-rail-badge-wide {
-  min-width: 10px;
-  padding: 0 4px;
-}
-.bilinux-rail-badge.bilinux-rail-badge-inline {
-  box-shadow: none;
-}
 /* UP space page header & second top bar (`widgets/space_header.rs`,
    `pages/space.rs`). */
 .bilinux-space-header {
@@ -3039,7 +3056,6 @@ separator.bilinux-space-stat-sep {
   margin-top: 8px;
 }
 .bilinux-space-bar.bilinux-space-bar-stuck {
-  margin-top: 0;
   border-bottom: 1px solid var(--bilinux-line);
 }
 .bilinux-chip-count {
@@ -3288,10 +3304,10 @@ menubutton.bilinux-fav-sidebar-action > button:checked {
 pub(crate) fn search_css() -> &'static str {
     r#"
 flowboxchild.bilinux-search-word {
-  min-height: 32px;
+  min-height: 40px;
   padding: 0 4px 0 12px;
-  border-radius: var(--bilinux-radius-pill);
-  background-color: var(--bilinux-fill-select);
+  border-radius: var(--bilinux-radius-md);
+  background-color: transparent;
   transition: background-color 140ms ease-in;
 }
 flowboxchild.bilinux-search-word:hover {
@@ -3448,14 +3464,7 @@ button.{ACCOUNT_STAT_BTN} {{
   font-weight: 700;
   font-feature-settings: 'tnum';
 }}
-button.{ACCOUNT_MENU_BTN} {{
-  min-height: 40px;
-  padding: 0 16px;
-  border-radius: var(--bilinux-radius-md);
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--window-fg-color);
-}}
+
 button.{ACCOUNT_SHELF_LINK} {{
   min-height: 32px;
   padding: 0 6px 0 8px;
@@ -3476,15 +3485,7 @@ scrolledwindow.{ACCOUNT_SHELF_SCROLL} > undershoot.left {{
   min-width: 0;
   background-image: none;
 }}
-button.{ACCOUNT_LOGOUT_BTN} {{
-  --bilinux-destructive-color: var(--destructive-color);
-  min-height: 40px;
-  padding: 0 16px;
-  border-radius: var(--bilinux-radius-md);
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--bilinux-destructive-color);
-}}
+
 .{OVERVIEW_TILE}:focus:focus-visible .bilinux-feed-card {{
   outline: 2px solid var(--bilinux-focus-ring);
   outline-offset: 6px;
@@ -3687,19 +3688,47 @@ popover,
 popover *:not(spinner) {{
   transition: none;
 }}
-popover.menu > contents {{
+popover.menu > contents,
+popover.{POPUP_MENU} > contents {{
   border-radius: var(--bilinux-radius-xl);
 }}
 popover.menu > contents > stack > box,
-popover.menu > contents > scrolledwindow > viewport > stack > box {{
+popover.menu > contents > scrolledwindow > viewport > stack > box,
+popover.menu .{MENU_BODY} {{
   padding: 6px;
 }}
-popover.menu modelbutton.flat {{
+popover.menu modelbutton.flat,
+popover.menu .{MENU_ROW} {{
+  font-size: inherit;
+  font-weight: inherit;
   min-height: 34px;
   min-width: 160px;
   padding: 0 12px;
   border-radius: var(--bilinux-radius-sm);
+  margin: 0;
+  border: 0;
+  box-shadow: none;
+  background-color: transparent;
 }}
+popover.menu .{MENU_ROW}.{MENU_AVATAR_ROW} {{
+  min-height: 32px;
+  padding: 6px 12px 6px 6px;
+}}
+popover.menu .{MENU_ROW}.{MENU_AVATAR_ACTION_ROW} {{
+  min-height: 44px;
+}}
+popover.menu modelbutton.flat:hover,
+popover.menu modelbutton.flat:selected,
+popover.menu modelbutton.flat:focus:focus-visible,
+popover.menu .{MENU_ROW}:hover,
+popover.menu .{MENU_ROW}:focus:focus-visible {{
+  background-color: var(--bilinux-fill-hover);
+}}
+popover.menu modelbutton.flat:active,
+popover.menu .{MENU_ROW}:active {{
+  background-color: var(--bilinux-fill-press);
+}}
+popover.menu .{MENU_ROW} image {{ -gtk-icon-size: 16px; }}
 popover.menu separator {{
   min-height: 1px;
   margin: 6px 0;
@@ -4733,6 +4762,10 @@ mod tests {
         let css = settings_css();
         assert_theme_colors_only("settings_css", &css);
         for class in [
+            ABOUT_HERO,
+            ABOUT_ICON,
+            ABOUT_NAME,
+            ABOUT_VERSION,
             SETTINGS_COLUMN,
             SETTINGS_SORT_BTN,
             SETTINGS_PILL_BTN,
@@ -4835,6 +4868,82 @@ mod tests {
         assert!(!CSS.contains(".bilinux-article-pic"));
         assert!(!CSS.contains(".bilinux-article-card"));
         assert!(!CSS.contains(".bilinux-article-code"));
+    }
+
+    #[test]
+    fn detail_stats_and_toolbar_metrics() {
+        let css = detail_live_css();
+        let check = |selector: &str, declarations: &[&str]| {
+            let rule = css.split_once(&format!("{selector} {{")).unwrap().1;
+            let body = rule.split_once('}').unwrap().0;
+            for &declaration in declarations {
+                assert!(
+                    body.contains(declaration),
+                    "missing {declaration} in {selector}"
+                );
+            }
+        };
+        check(
+            &format!(".{DETAIL_STATS}"),
+            &[
+                "font-size: 14px;",
+                "line-height: 20px;",
+                "font-feature-settings: 'tnum';",
+            ],
+        );
+        check(
+            &format!("button.{DETAIL_INTERACT_BTN}"),
+            &["min-height: 48px;", "font-size: 16px;", "font-weight: 500;"],
+        );
+        check(
+            &format!("menubutton.{DETAIL_INTERACT_CIRCLE} > button"),
+            &[
+                "min-width: 48px;",
+                "min-height: 48px;",
+                "-gtk-icon-size: 24px;",
+            ],
+        );
+    }
+
+    #[test]
+    fn detail_actions_remain_transparent_in_every_interactive_state() {
+        let css = detail_live_css();
+        for suffix in [
+            String::new(),
+            ":hover".into(),
+            ":active".into(),
+            ".keyboard-activating".into(),
+            format!(".{INTERACT_DONE}"),
+            format!(".{INTERACT_DONE}:hover"),
+            format!(".{INTERACT_DONE}:active"),
+        ] {
+            let selector = format!("button.{DETAIL_INTERACT_BTN}{suffix}");
+            let mut declarations = String::new();
+            for rule in css.split('}') {
+                if let Some((selectors, body)) = rule.split_once('{')
+                    && selectors.split(',').any(|part| part.trim() == selector)
+                {
+                    declarations.push_str(body);
+                }
+            }
+            for property in ["background-color", "background-image", "box-shadow"] {
+                let value = declarations
+                    .split(';')
+                    .filter_map(|decl| decl.trim().split_once(':'))
+                    .filter(|(key, _)| key.trim() == property)
+                    .map(|(_, value)| value.trim())
+                    .next_back();
+                assert_eq!(
+                    value,
+                    Some(if property == "background-color" {
+                        "transparent"
+                    } else {
+                        "none"
+                    }),
+                    "{selector} must clear {property}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -4978,6 +5087,19 @@ mod tests {
         assert!(css.contains(DYN_AUTHOR_TIME));
         assert!(css.contains(DYN_ACTION_BAR));
         assert!(css.contains(DYN_LIVE_CARD));
+        let live_card_block = css
+            .split_once(&format!(".{DYN_LIVE_CARD} {{\n"))
+            .expect("DYN_LIVE_CARD rule")
+            .1
+            .split_once('}')
+            .expect("closed DYN_LIVE_CARD rule")
+            .0;
+        assert!(live_card_block.contains("background-color: var(--card-bg-color);"));
+        assert!(live_card_block.contains("border-radius: var(--bilinux-radius-2xl);"));
+        assert!(
+            !live_card_block.contains("border:"),
+            "live sidebar card must stay borderless like dynamics cards"
+        );
         assert!(css.contains(DYN_LIVE_ROW));
         assert!(css.contains(&format!(".{DYN_MORE} {{ color: var(--accent-color);")));
         assert!(!CSS.contains(".bilinux-up-dot"));

@@ -15,6 +15,7 @@ pub enum OsdWidthTier {
     TwoRow,
     Compact,
     Narrow,
+    Portrait,
 }
 
 impl OsdWidthTier {
@@ -23,12 +24,17 @@ impl OsdWidthTier {
             1280.. => Self::Wide,
             720..1280 => Self::TwoRow,
             560..720 => Self::Compact,
-            _ => Self::Narrow,
+            380..560 => Self::Narrow,
+            _ => Self::Portrait,
         }
     }
 
     pub fn compact(self) -> bool {
-        matches!(self, Self::Compact | Self::Narrow)
+        self == Self::Compact || self.narrow()
+    }
+
+    pub fn narrow(self) -> bool {
+        matches!(self, Self::Narrow | Self::Portrait)
     }
 }
 
@@ -412,7 +418,9 @@ mod tests {
     #[test]
     fn osd_width_boundaries_and_fixed_time_widths() {
         for (width, tier) in [
-            (0, OsdWidthTier::Narrow),
+            (0, OsdWidthTier::Portrait),
+            (379, OsdWidthTier::Portrait),
+            (380, OsdWidthTier::Narrow),
             (559, OsdWidthTier::Narrow),
             (560, OsdWidthTier::Compact),
             (719, OsdWidthTier::Compact),

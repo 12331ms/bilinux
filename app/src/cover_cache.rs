@@ -26,7 +26,7 @@ const COVER_CACHE_MAX_BYTES: usize = 192 * 1024 * 1024;
 /// from tiny avatars/emotes while keeping long-grid back-scroll hits high).
 const COVER_CACHE_MAX_ENTRIES: usize = 2000;
 /// Concurrent cover downloads.
-const MAX_CONCURRENT_FETCH: usize = 6;
+const MAX_CONCURRENT_FETCH: usize = 12;
 /// Decoded RGBA byte budget (64 MiB) for the isolated animated GIF LRU.
 const GIF_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Upper bound on cached animated GIF entries.
@@ -561,7 +561,7 @@ impl CoverCache {
         if base.is_empty() || logical <= 0 {
             return;
         }
-        let (w, h) = cover_size(logical.min(1280), cover_scale(cover));
+        let (w, h) = cover_size(logical.min(1280), widget_scale(cover));
         self.request_cover_url(cover, slot, bili_api::cover_url(base, w, h));
     }
 
@@ -576,24 +576,18 @@ impl CoverCache {
         if base.is_empty() || logical <= 0 {
             return;
         }
-        let (w, h) = crate::feed_model::poster_size(logical.min(1280), cover_scale(cover));
+        let (w, h) = crate::feed_model::poster_size(logical.min(1280), widget_scale(cover));
         self.request_cover_url(cover, slot, bili_api::cover_url(base, w, h));
     }
 
-    /// Request `base` scaled by width only (`image_url_width`), keeping the
-    /// source aspect ratio so `CoverPicture` can cover-fit wide banners.
-    pub fn request_image_width(
+    /// Load the original banner once, independently of window width.
+    pub fn request_original_image(
         self: &Rc<Self>,
         cover: &CoverPicture,
         slot: &Rc<RefCell<Option<String>>>,
         base: &str,
-        logical: i32,
     ) {
-        if base.is_empty() || logical <= 0 {
-            return;
-        }
-        let (w, _) = cover_size(logical.min(1280), cover_scale(cover));
-        self.request_cover_url(cover, slot, bili_api::image_url_width(base, w));
+        self.request_cover_url(cover, slot, bili_api::image_url_width(base, 0));
     }
 
     /// Request `base` (no size suffix) for `cover` without invoking
@@ -612,7 +606,7 @@ impl CoverCache {
             on_fail();
             return;
         }
-        let (w, h) = cover_size(logical.min(1280), cover_scale(cover));
+        let (w, h) = cover_size(logical.min(1280), widget_scale(cover));
         let url = bili_api::cover_url(base, w, h);
         self.request_cover_url_inner(cover, slot, url, false, Some(Box::new(on_fail)));
     }
@@ -1065,11 +1059,8 @@ pub(crate) async fn decode_cover(
         Ok(Err(e)) => return Err(e.to_string()),
         Err(e) => return Err(format!("fetch join: {e}")),
     };
-    match runtime::spawn_blocking(move || gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)))
-        .await
-    {
-        Ok(Ok(texture)) => Ok(texture),
-        Ok(Err(e)) => Err(format!("decode: {e}")),
+    match runtime::spawn_blocking(move || crate::gif_decode::decode_static_texture(bytes)).await {
+        Ok(result) => result,
         Err(e) => Err(format!("decode join: {e}")),
     }
 }
@@ -1092,13 +1083,46 @@ pub(crate) async fn decode_gif_cover(
     }
 }
 
-fn cover_scale(cover: &CoverPicture) -> f64 {
+/// Small avatars share a single CDN and LRU key up to 48 logical pixels at 2x.
+pub(crate) fn avatar_url(base: &str) -> String {
+    bili_api::cover_url(base, 96, 96)
+}
+
+/// AdwAvatar special-cases a bare texture into a logical-size trilinear
+/// TextureScaleNode. A static paintable keeps the source pixels and lets
+/// GTK apply the final surface scale in one step, inside the avatar clip.
+pub(crate) fn set_avatar_image(avatar: &libadwaita::Avatar, texture: &gdk::Texture) {
     use gtk4::prelude::*;
-    cover
+    let snapshot = gtk4::Snapshot::new();
+    snapshot.append_texture(
+        texture,
+        &gtk4::graphene::Rect::new(0.0, 0.0, texture.width() as f32, texture.height() as f32),
+    );
+    let image = snapshot.to_paintable(None);
+    avatar.set_custom_image(image.as_ref());
+}
+
+pub(crate) fn widget_scale(widget: &impl gtk4::prelude::IsA<gtk4::Widget>) -> f64 {
+    use gtk4::prelude::*;
+    if let Some(scale) = widget
         .native()
         .and_then(|native| native.surface())
         .map(|surface| surface.scale())
-        .unwrap_or(1.0)
+        .filter(|scale| scale.is_finite() && *scale >= 1.0)
+    {
+        return scale;
+    }
+    for toplevel in gtk4::Window::list_toplevels() {
+        if let Ok(window) = toplevel.downcast::<gtk4::Window>()
+            && let Some(scale) = window
+                .surface()
+                .map(|surface| surface.scale())
+                .filter(|scale| scale.is_finite() && *scale >= 1.0)
+        {
+            return scale;
+        }
+    }
+    f64::from(widget.scale_factor().max(1))
 }
 
 /// Host part of an image URL for logs. Paths are left out: avatar URLs
@@ -1241,7 +1265,7 @@ mod tests {
     #[test]
     fn scheduler_caps_concurrency_at_max() {
         let mut sched = FetchScheduler::<u64>::new(MAX_CONCURRENT_FETCH);
-        for i in 0..10 {
+        for i in 0..(MAX_CONCURRENT_FETCH + 4) {
             assert_eq!(sched.enqueue(&format!("u{i}")), EnqueueOutcome::Queued);
         }
         let mut started = Vec::new();

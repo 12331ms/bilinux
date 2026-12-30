@@ -592,6 +592,13 @@ impl AppWindow {
                     None => Ok(()),
                 })
             },
+            on_open_live: {
+                let this = Rc::downgrade(self);
+                Rc::new(move |session| match this.upgrade() {
+                    Some(this) => this.push_live(session),
+                    None => Ok(()),
+                })
+            },
             on_open_space: {
                 let this = Rc::downgrade(self);
                 Rc::new(move |mid, name| {
@@ -653,14 +660,6 @@ impl AppWindow {
                     }
                 })
             },
-            player_open: {
-                let coord = Rc::downgrade(&self.coordinator);
-                Rc::new(move || {
-                    coord
-                        .upgrade()
-                        .is_some_and(|coord| coord.has_active_player_tab())
-                })
-            },
             on_identity_switch: {
                 let coord = Rc::downgrade(&self.coordinator);
                 Rc::new(move |kind| {
@@ -676,6 +675,7 @@ impl AppWindow {
             self.coordinator.qr_ttl(),
             on_change,
             hooks,
+            self.coordinator.cached_nav(),
         );
         let root = page.nav_page().clone();
         *self.account.borrow_mut() = Some(page);
@@ -779,6 +779,7 @@ impl AppWindow {
 
     fn mount_settings(self: &Rc<Self>) -> adw::NavigationPage {
         settings::build_page(settings::SettingsCtx {
+            toasts: Some(self.toasts.clone()),
             layout: Rc::clone(self.coordinator.layout()),
             toast: {
                 let this = Rc::downgrade(self);

@@ -150,10 +150,21 @@ pub struct LiveDanmakuStatus {
     pub stats: LiveDanmakuStats,
 }
 
+/// Latest audience counts from the existing room websocket. The two fields
+/// are independent; unknown values stay hidden and disconnects clear both.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LiveAudience {
+    /// Platform-reported concurrent viewers, not high-energy rank users.
+    pub online: Option<u64>,
+    /// Cumulative viewers of the current broadcast, not concurrent viewers.
+    pub watched: Option<u64>,
+}
+
 /// Owner side of a running worker. Dropping it cancels the worker.
 pub struct LiveDanmakuHandle {
     cancel: watch::Sender<bool>,
     status: watch::Receiver<LiveDanmakuStatus>,
+    audience: watch::Receiver<LiveAudience>,
     task: Option<JoinHandle<()>>,
 }
 
@@ -175,6 +186,12 @@ impl LiveDanmakuHandle {
     /// change.
     pub fn status(&self) -> watch::Receiver<LiveDanmakuStatus> {
         self.status.clone()
+    }
+
+    /// Latest concurrent and cumulative viewers, independent of danmaku
+    /// traffic. Each stays unknown until pushed; disconnects clear both.
+    pub fn audience(&self) -> watch::Receiver<LiveAudience> {
+        self.audience.clone()
     }
 
     pub fn is_finished(&self) -> bool {
@@ -222,6 +239,7 @@ impl LiveDanmaku {
             stats: LiveDanmakuStats::default(),
         };
         let (status_tx, status_rx) = watch::channel(initial);
+        let (audience_tx, audience_rx) = watch::channel(LiveAudience::default());
         let worker = Worker {
             client,
             room_id,
@@ -229,6 +247,7 @@ impl LiveDanmaku {
             queue: queue.clone(),
             sc_queue: sc_queue.clone(),
             status: status_tx,
+            audience: audience_tx,
             cancel: cancel_rx,
             state: ConnState::Connecting,
             stats: LiveDanmakuStats::default(),
@@ -238,6 +257,7 @@ impl LiveDanmaku {
             LiveDanmakuHandle {
                 cancel: cancel_tx,
                 status: status_rx,
+                audience: audience_rx,
                 task: Some(task),
             },
             queue,
@@ -253,6 +273,7 @@ struct Worker {
     queue: EventQueue,
     sc_queue: EventQueue<LiveScEvent>,
     status: watch::Sender<LiveDanmakuStatus>,
+    audience: watch::Sender<LiveAudience>,
     cancel: watch::Receiver<bool>,
     state: ConnState,
     stats: LiveDanmakuStats,
@@ -578,6 +599,25 @@ impl Worker {
             }
             match p.op {
                 op::MESSAGE => match command::project(p.body, received) {
+                    Projected::Online(count) => {
+                        self.audience.send_if_modified(|audience| {
+                            if audience.online == Some(count) {
+                                return false;
+                            }
+                            audience.online = Some(count);
+                            true
+                        });
+                    }
+                    Projected::Watched(count) => {
+                        self.audience.send_if_modified(|audience| {
+                            if audience.watched == Some(count) {
+                                return false;
+                            }
+                            audience.watched = Some(count);
+                            true
+                        });
+                    }
+                    Projected::Ignored => {}
                     Projected::Danmaku(ev) => {
                         stats.danmaku += 1;
                         events.push(ev);
@@ -614,6 +654,15 @@ impl Worker {
     }
 
     fn set_state(&mut self, state: ConnState) {
+        if state != ConnState::Connected {
+            self.audience.send_if_modified(|audience| {
+                if *audience == LiveAudience::default() {
+                    return false;
+                }
+                *audience = LiveAudience::default();
+                true
+            });
+        }
         self.state = state;
         self.publish();
     }
@@ -903,6 +952,266 @@ mod tests {
             assert!(start.elapsed() < WAIT, "timed out waiting for {what}");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+    }
+
+    fn audience_worker() -> (Worker, watch::Receiver<LiveAudience>) {
+        let (status, _) = watch::channel(LiveDanmakuStatus {
+            state: ConnState::Connected,
+            stats: LiveDanmakuStats::default(),
+        });
+        let (_cancel, cancel_rx) = watch::channel(false);
+        let (audience, rx) = watch::channel(LiveAudience::default());
+        let worker = Worker {
+            client: Client::new(ClientConfig {
+                persist_session: false,
+                ..ClientConfig::default()
+            })
+            .expect("client"),
+            room_id: ROOM,
+            cfg: cfg(),
+            queue: EventQueue::new(8),
+            sc_queue: EventQueue::with_capacity(8),
+            status,
+            audience,
+            cancel: cancel_rx,
+            state: ConnState::Connected,
+            stats: LiveDanmakuStats::default(),
+        };
+        (worker, rx)
+    }
+
+    fn online_count(count: u64) -> Vec<u8> {
+        msg(&json!({"cmd": "ONLINE_RANK_COUNT", "data": {
+            "count": 42, "online_count": count, "online_count_text": "1万+"
+        }}))
+    }
+
+    fn watched_count(count: u64) -> Vec<u8> {
+        msg(&json!({"cmd": "WATCHED_CHANGE", "data": {"num": count}}))
+    }
+
+    #[tokio::test]
+    async fn audience_channel_merges_independent_fields_and_coalesces_counts() {
+        let (mut worker, mut rx) = audience_worker();
+        assert_eq!(*rx.borrow_and_update(), LiveAudience::default());
+        worker.handle_frame(&online_count(0), Instant::now());
+        assert!(rx.has_changed().expect("open"));
+        assert_eq!(
+            *rx.borrow_and_update(),
+            LiveAudience {
+                online: Some(0),
+                watched: None
+            }
+        );
+        worker.handle_frame(&watched_count(0), Instant::now());
+        assert_eq!(
+            *rx.borrow_and_update(),
+            LiveAudience {
+                online: Some(0),
+                watched: Some(0)
+            }
+        );
+        worker.handle_frame(&online_count(0), Instant::now());
+        worker.handle_frame(&watched_count(0), Instant::now());
+        assert!(
+            !rx.has_changed().expect("open"),
+            "duplicate counts must not wake consumers"
+        );
+        worker.handle_frame(&online_count(137), Instant::now());
+        assert_eq!(
+            *rx.borrow_and_update(),
+            LiveAudience {
+                online: Some(137),
+                watched: Some(0)
+            }
+        );
+        worker.handle_frame(&watched_count(12_345), Instant::now());
+        assert_eq!(
+            *rx.borrow_and_update(),
+            LiveAudience {
+                online: Some(137),
+                watched: Some(12_345)
+            }
+        );
+        worker.handle_frame(&online_count(11_072), Instant::now());
+        worker.handle_frame(&watched_count(12_346), Instant::now());
+        assert_eq!(
+            *rx.borrow_and_update(),
+            LiveAudience {
+                online: Some(11_072),
+                watched: Some(12_346)
+            },
+            "slow consumers see the latest values of both fields without a 9999 cap"
+        );
+        worker.handle_frame(&online_count(11_199), Instant::now());
+        assert_eq!(
+            *rx.borrow_and_update(),
+            LiveAudience {
+                online: Some(11_199),
+                watched: Some(12_346)
+            }
+        );
+        worker.handle_frame(&online_count(11_199), Instant::now());
+        worker.handle_frame(&watched_count(12_346), Instant::now());
+        assert!(!rx.has_changed().expect("open"));
+        assert!(
+            worker.queue.drain().is_empty() && worker.sc_queue.drain().is_empty(),
+            "audience updates must not enter drawing queues"
+        );
+    }
+
+    #[tokio::test]
+    async fn audience_ignores_legacy_counts_corrupt_fields_and_unrelated_traffic() {
+        let (mut worker, mut rx) = audience_worker();
+        worker.handle_frame(&online_count(137), Instant::now());
+        worker.handle_frame(&watched_count(500), Instant::now());
+        let expected = *rx.borrow_and_update();
+        for data in [
+            json!({"count": 77}),
+            json!({}),
+            json!({"online_count_text": "1万+"}),
+        ] {
+            worker.handle_frame(
+                &msg(&json!({"cmd": "ONLINE_RANK_COUNT", "data": data})),
+                Instant::now(),
+            );
+        }
+        assert_eq!(
+            worker.stats.malformed_messages, 0,
+            "legacy fields are ignored, not corrupt"
+        );
+        assert!(!worker.stats.unknown_cmds.contains_key("ONLINE_RANK_COUNT"));
+        for value in [
+            json!(-1),
+            json!(1.5),
+            json!("137"),
+            json!(null),
+            json!(true),
+            json!({}),
+            json!([]),
+        ] {
+            worker.handle_frame(&msg(&json!({"cmd": "ONLINE_RANK_COUNT", "data": {"online_count": value, "count": 77}})), Instant::now());
+            assert!(
+                !rx.has_changed().expect("open"),
+                "invalid counts must not wake consumers"
+            );
+            assert_eq!(*rx.borrow(), expected);
+        }
+        worker.handle_frame(
+            &msg(&json!({"cmd": "ONLINE_RANK_COUNT", "data": null})),
+            Instant::now(),
+        );
+        worker.handle_frame(&msg(&json!({"cmd": "ONLINE_RANK_COUNT"})), Instant::now());
+        worker.handle_frame(
+            &msg(&json!({"cmd": "WATCHED_CHANGE", "data": {"num": -1}})),
+            Instant::now(),
+        );
+        worker.handle_frame(
+            &encode_with(
+                op::MESSAGE,
+                proto::JSON,
+                br#"{"cmd":"ONLINE_RANK_COUNT","data":{"online_count":}}"#,
+            ),
+            Instant::now(),
+        );
+        worker.handle_frame(&dm("ordinary traffic"), Instant::now());
+        worker.handle_frame(
+            &encode_with(op::HEARTBEAT_REPLY, proto::RAW, &4321u32.to_be_bytes()),
+            Instant::now(),
+        );
+        assert_eq!(worker.stats.malformed_messages, 11);
+        assert_eq!(worker.stats.popularity, Some(4321));
+        assert_eq!(worker.queue.drain().len(), 1);
+        assert!(
+            !rx.has_changed().expect("open"),
+            "heartbeat and danmaku must not wake audience consumers"
+        );
+        assert_eq!(*rx.borrow(), expected);
+    }
+
+    #[tokio::test]
+    async fn audience_clears_both_fields_on_disconnect_and_accepts_new_session_counts() {
+        let (mut worker, mut rx) = audience_worker();
+        for state in [
+            ConnState::Connecting,
+            ConnState::Reconnecting(1),
+            ConnState::Failed,
+            ConnState::Cancelled,
+        ] {
+            worker.handle_frame(&online_count(11_072), Instant::now());
+            worker.handle_frame(&watched_count(29_210), Instant::now());
+            rx.borrow_and_update();
+            worker.set_state(state);
+            assert!(rx.has_changed().expect("open"));
+            assert_eq!(
+                *rx.borrow_and_update(),
+                LiveAudience::default(),
+                "disconnect {state:?}"
+            );
+            worker.set_state(state);
+            assert!(
+                !rx.has_changed().expect("open"),
+                "clearing unknown counts is silent"
+            );
+            worker.set_state(ConnState::Connected);
+            assert!(
+                !rx.has_changed().expect("open"),
+                "reconnect waits for new count messages"
+            );
+        }
+        worker.handle_frame(&online_count(7), Instant::now());
+        assert_eq!(
+            *rx.borrow_and_update(),
+            LiveAudience {
+                online: Some(7),
+                watched: None
+            }
+        );
+        worker.handle_frame(&watched_count(9), Instant::now());
+        assert_eq!(
+            *rx.borrow_and_update(),
+            LiveAudience {
+                online: Some(7),
+                watched: Some(9)
+            }
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn audience_uses_the_existing_websocket_and_handle_subscription() {
+        let server = fake_server(|_, mut ws| async move {
+            expect_auth(&mut ws).await;
+            send(&mut ws, auth_reply(0)).await;
+            let mut frame = online_count(137);
+            frame.extend(watched_count(29_210));
+            send(
+                &mut ws,
+                encode_with(op::MESSAGE, proto::BROTLI, &brotli_compress(&frame)),
+            )
+            .await;
+            serve_heartbeats(&mut ws, 1, &AtomicUsize::new(0)).await;
+        })
+        .await;
+        let api = mock_api(vec![host(server.port)]).await;
+        let (handle, queue, sc_queue) = spawn_with_sc(&api, cfg());
+        let mut rx = handle.audience();
+        let expected = LiveAudience {
+            online: Some(137),
+            watched: Some(29_210),
+        };
+        tokio::time::timeout(WAIT, rx.wait_for(|audience| *audience == expected))
+            .await
+            .expect("count delivery")
+            .expect("open");
+        assert_eq!(server.conns(), 1);
+        assert!(queue.drain().is_empty() && sc_queue.drain().is_empty());
+        handle.cancel();
+        handle.join().await;
+        assert_eq!(
+            *rx.borrow_and_update(),
+            LiveAudience::default(),
+            "worker shutdown clears the subscription"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

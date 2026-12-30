@@ -13,11 +13,10 @@ use gtk4::{gio, glib};
 use libadwaita as adw;
 
 use crate::cover_cache::CoverCache;
-use crate::dyn_alert::badge_text;
 use crate::feed_model::content_shorter_than_viewport;
 use crate::layout_config::NavId;
 use crate::link_open::LinkFn;
-use crate::msg_alert::MsgBadge;
+use crate::msg_alert::{MsgBadge, after_message_paint};
 use crate::msg_model::{
     MsgFeed, MsgTab, MsgTicket, MsgUnread, SysMsgFeed, SysMsgTicket, tab_label, tab_title,
 };
@@ -29,6 +28,7 @@ use crate::widgets::image_viewer::ImageViewer;
 use crate::widgets::like_detail_popover::LikeDetailPopover;
 use crate::widgets::msg_row::{MsgObject, MsgRow};
 use crate::widgets::sys_msg_row::{SysMsgObject, SysMsgRow};
+use crate::widgets::unread_badge;
 use crate::widgets::whisper_view::WhisperView;
 
 /// Widest the message column gets on a wide window.
@@ -73,6 +73,7 @@ struct SysTab {
     retry_btn: gtk4::Button,
     vadj: gtk4::Adjustment,
     unread_limit: Cell<u32>,
+    pending_ack: Cell<Option<(u32, u64)>>,
     list_end: GridEndOverlay,
 }
 
@@ -155,12 +156,9 @@ impl MessagesPage {
 
         let chips = MsgTab::ALL.map(|tab| group_chip(tab_title(tab)));
         let chip_badges = MsgTab::ALL.map(|tab| {
-            let count = badge_text(unread.count(tab));
-            gtk4::Label::builder()
-                .label(count.as_deref().unwrap_or(""))
-                .css_classes([theme::CHIP_BADGE])
-                .visible(count.is_some())
-                .build()
+            let badge = unread_badge::new(theme::CHIP_BADGE);
+            unread_badge::update(&badge, unread.count(tab));
+            badge
         });
         for ((chip, badge), tab) in chips.iter().zip(&chip_badges).zip(MsgTab::ALL) {
             let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
@@ -338,8 +336,10 @@ impl MessagesPage {
         let weak = Rc::downgrade(self);
         self.nav_page.connect_map(move |_| {
             if let Some(this) = weak.upgrade() {
+                if this.shown.get() {
+                    this.on_tab(this.current.get());
+                }
                 this.sync_spinners();
-                this.autofill_if_short_tab(this.current.get());
             }
         });
         let weak = Rc::downgrade(self);
@@ -368,9 +368,14 @@ impl MessagesPage {
         }
         {
             let this = Rc::downgrade(self);
+            let last_whisper_unread = Cell::new(self.badge.unread().count(MsgTab::Whisper));
             self.badge.connect_changed(Rc::new(move |unread| {
                 if let Some(this) = this.upgrade() {
                     this.sync_labels(unread);
+                    let count = unread.count(MsgTab::Whisper);
+                    if count > last_whisper_unread.replace(count) && this.active(MsgTab::Whisper) {
+                        this.whisper.on_whisper_unread_increased();
+                    }
                 }
             }));
         }
@@ -480,17 +485,11 @@ impl MessagesPage {
 
     fn sync_labels(&self, unread: &MsgUnread) {
         for ((badge, chip), tab) in self.chip_badges.iter().zip(&self.chips).zip(MsgTab::ALL) {
-            let text = badge_text(unread.count(tab));
-            let label = text.as_deref().unwrap_or("");
-            if badge.label() != label {
-                badge.set_label(label);
+            if unread_badge::update(badge, unread.count(tab)) {
                 chip.update_property(&[gtk4::accessible::Property::Label(&tab_label(
                     tab,
                     unread.count(tab),
                 ))]);
-            }
-            if badge.is_visible() != text.is_some() {
-                badge.set_visible(text.is_some());
             }
         }
     }
@@ -503,6 +502,7 @@ impl MessagesPage {
     }
 
     fn stop_activity(&self) {
+        self.badge.leave_tab();
         self.like_detail.close();
         self.viewer.close();
         for tab in &self.tabs {
@@ -661,6 +661,7 @@ impl MessagesPage {
             tab.spinner.stop();
         }
         self.sys_tab.unread_limit.set(0);
+        self.sys_tab.pending_ack.set(None);
         self.sys_tab.list_end.set_end(false, false);
         self.sys_tab.model.borrow_mut().restart();
         self.sys_tab.items.remove_all();
@@ -701,26 +702,38 @@ impl MessagesPage {
             return;
         }
         self.outer.set_visible_child_name(stack_name(tab));
-        if !self.shown.get() {
+        if !self.active(tab) {
             return;
-        }
-        let snapshot = self.badge.enter_tab(tab);
-        if snapshot > 0 {
-            self.apply_unread_snapshot(tab, snapshot);
         }
         match tab {
             MsgTab::Reply | MsgTab::At | MsgTab::Like => {
                 let kind = tab.as_feed_kind().expect("msgfeed kind");
                 if !self.tab(kind).model.borrow().started() {
-                    self.load(kind);
+                    show_loading(self.tab(kind));
                 }
+                // The first GET advances last_view_at. A tab skipped before
+                // paint must not send it or consume the local unread count.
+                let weak = Rc::downgrade(self);
+                after_message_paint(&self.outer, move || {
+                    if let Some(this) = weak.upgrade()
+                        && this.active(tab)
+                    {
+                        this.mark_seen(tab);
+                        if !this.tab(kind).model.borrow().started() {
+                            this.load(kind);
+                        }
+                    }
+                });
             }
             MsgTab::SysMsg => {
                 if !self.sys_tab.model.borrow().started() {
                     self.load_sys();
+                } else {
+                    self.schedule_sys_ack();
                 }
             }
             MsgTab::Whisper => {
+                self.badge.enter_tab(tab);
                 self.whisper.set_active(true);
             }
         }
@@ -728,8 +741,15 @@ impl MessagesPage {
         self.autofill_if_short_tab(tab);
     }
 
+    fn mark_seen(&self, tab: MsgTab) {
+        let snapshot = self.badge.enter_tab(tab);
+        if snapshot > 0 {
+            self.apply_unread_snapshot(tab, snapshot);
+        }
+    }
+
     fn refresh(self: &Rc<Self>) {
-        if !self.logged_in.get() {
+        if !self.active(self.current.get()) {
             return;
         }
         let current = self.current.get();
@@ -743,16 +763,15 @@ impl MessagesPage {
                 tab.model.borrow_mut().restart();
                 tab.items.remove_all();
                 tab.vadj.set_value(0.0);
-                self.badge.enter_tab(current);
-                self.load(kind);
+                self.on_tab(current);
             }
             MsgTab::SysMsg => {
                 let sys = &self.sys_tab;
+                sys.pending_ack.set(None);
                 sys.list_end.set_end(false, false);
                 sys.model.borrow_mut().restart();
                 sys.items.remove_all();
                 sys.vadj.set_value(0.0);
-                self.badge.enter_tab(current);
                 self.load_sys();
             }
             MsgTab::Whisper => {
@@ -894,15 +913,14 @@ impl MessagesPage {
         let end = sys.model.borrow().end();
         sys.list_end.set_end(end, sys.items.n_items() > 0);
 
-        // Explicitly sync the server read cursor after the first page loads
-        // with at least one item; never called on page 2+.
         if let Some(cursor) = first_cursor {
-            self.ack_sys_cursor(ticket.generation, cursor);
+            sys.pending_ack.set(Some((ticket.generation, cursor)));
         }
 
         if sys.items.n_items() > 0 {
             sys.spinner.stop();
             sys.stack.set_visible_child_name("list");
+            self.schedule_sys_ack();
         } else if sys.model.borrow().end() {
             show_sys_empty(sys);
             return;
@@ -921,18 +939,32 @@ impl MessagesPage {
         }
     }
 
-    fn ack_sys_cursor(self: &Rc<Self>, generation: u32, cursor: u64) {
-        if !self.logged_in.get() || self.sys_tab.model.borrow().generation() != generation {
+    fn schedule_sys_ack(self: &Rc<Self>) {
+        if !self.active(MsgTab::SysMsg) || self.sys_tab.items.n_items() == 0 {
             return;
         }
-        let client = self.client.clone();
-        let this = Rc::downgrade(self);
-        crate::runtime::spawn_for_identity(async move {
-            if !this.upgrade().is_some_and(|this| {
-                this.logged_in.get() && this.sys_tab.model.borrow().generation() == generation
-            }) {
-                return;
+        let generation = self.sys_tab.model.borrow().generation();
+        let weak = Rc::downgrade(self);
+        after_message_paint(&self.sys_tab.stack, move || {
+            let Some(this) = weak.upgrade() else { return };
+            let sys = &this.sys_tab;
+            if this.active(MsgTab::SysMsg)
+                && sys.list_end.widget().is_mapped()
+                && sys.model.borrow().generation() == generation
+            {
+                this.mark_seen(MsgTab::SysMsg);
+                if let Some((pending, cursor)) = sys.pending_ack.take()
+                    && pending == generation
+                {
+                    this.ack_sys_cursor(cursor);
+                }
             }
+        });
+    }
+
+    fn ack_sys_cursor(&self, cursor: u64) {
+        let client = self.client.clone();
+        crate::runtime::spawn_for_identity(async move {
             match runtime::spawn(async move { client.sys_msg_update_cursor(cursor).await }).await {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => tracing::debug!(error = %e, "sys msg update_cursor failed"),
@@ -1114,6 +1146,7 @@ fn build_sys_tab(handlers: &Rc<RefCell<Handlers>>) -> SysTab {
         retry_btn,
         vadj,
         unread_limit: Cell::new(0),
+        pending_ack: Cell::new(None),
         list_end,
     }
 }
@@ -1464,6 +1497,139 @@ mod tests {
 
     #[test]
     #[ignore = "needs a display; run under Xvfb + GDK_BACKEND=x11 --test-threads=1"]
+    fn whisper_reentry_syncs_both_panes() {
+        use crate::vod::playback::tests::{LocalMock, run};
+        use crate::widgets::whisper_msg_row::WhisperMsgObject;
+        use crate::widgets::whisper_session_row::WhisperSessionObject;
+        use serde_json::json;
+
+        adw::init().expect("display");
+        gtk4::Settings::default()
+            .unwrap()
+            .set_gtk_enable_animations(false);
+        let message = |seq: u32| {
+            json!({
+                "msg_seqno": seq, "msg_key": seq, "sender_uid": 9001, "receiver_id": 2222,
+                "msg_type": 1, "timestamp": 1_700_000_000 + seq,
+                "content": json!({"content": format!("消息 {seq}")}).to_string()
+            })
+        };
+        let sessions = (1..=4).map(|seq| json!({"code":0, "data":{"session_list":[{
+            "talker_id":9001, "session_type":1, "system_msg_type":7, "account_info":{"name":"通知"},
+            "max_seqno":seq, "last_msg":message(seq), "unread_count":u32::from(seq > 1),
+            "session_ts":1_700_000_000_000_000_u64 + u64::from(seq)
+        }]}})).collect();
+        let messages = (1..=4)
+            .map(|seq| {
+                json!({"code":0,"data":{
+                    "messages":[message(seq)], "max_seqno":seq, "min_seqno":seq
+                }})
+            })
+            .collect();
+        let ack = "/session_svr/v1/session_svr/update_ack";
+        let (server, release_ack) = LocalMock::with_held_response(
+            vec![
+                ("/session_svr/v1/session_svr/get_sessions", sessions),
+                ("/svr_sync/v1/svr_sync/fetch_session_msgs", messages),
+                (ack, vec![json!({"code":0,"data":{}})]),
+            ],
+            ack,
+        );
+        let client = server.logged_in_client();
+        let rail = Rail::new_preview(&[NavId::Messages], RailSide::Left);
+        let badge = MsgBadge::new(client.clone(), &rail, false, false);
+        let toasts = adw::ToastOverlay::new();
+        let page = MessagesPage::new(
+            client.clone(),
+            CoverCache::new(client.clone()),
+            toasts.clone(),
+            badge,
+            Rc::new(|_| {}),
+            true,
+        );
+        let nav = adw::NavigationView::new();
+        nav.add(page.nav_page());
+        toasts.set_child(Some(&nav));
+        let window = gtk4::Window::builder()
+            .default_width(1000)
+            .default_height(700)
+            .child(&toasts)
+            .build();
+        let view = &page.whisper;
+        view.seed_chat_for_test(
+            9001,
+            run(client.whisper_messages(9001, bili_api::WhisperFetchCursor::Initial, 20)).unwrap(),
+        );
+        page.pending_whisper_tab.set(true);
+        page.set_shown(true);
+        window.present();
+        let wait = |ready: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while !ready() && std::time::Instant::now() < deadline {
+                tick_layout(10);
+            }
+            assert!(ready(), "mock whisper response timed out");
+        };
+        let row = || {
+            view.session_store()
+                .item(0)
+                .and_downcast::<WhisperSessionObject>()
+                .unwrap()
+        };
+        wait(&|| view.session_store().n_items() == 1);
+        assert_eq!(row().session().unread_count, 0);
+        let initial = view.msg_store().item(0).unwrap();
+        page.set_shown(false);
+        page.pending_whisper_tab.set(true);
+        page.set_shown(true);
+        wait(&|| view.msg_store().n_items() == 2 && row().session().unread_count == 1);
+        assert!(row().selected());
+        let appended = view
+            .msg_store()
+            .item(1)
+            .and_downcast::<WhisperMsgObject>()
+            .unwrap();
+        assert_eq!(appended.msg().msg_seqno, 2);
+        assert_eq!(row().session().last_msg.as_ref(), Some(appended.msg()));
+        assert_eq!(view.msg_store().item(0).unwrap(), initial);
+        assert!(!view.spinners_spinning());
+        wait(&|| server.requests().iter().any(|r| r.contains(ack)));
+        release_ack.store(true, std::sync::atomic::Ordering::Release);
+        wait(&|| row().session().unread_count == 0);
+
+        // A pushed page hides the view while the Whisper tab stays active.
+        let other = adw::NavigationPage::with_tag(&gtk4::Label::new(Some("空间")), "空间", "space");
+        nav.push(&other);
+        wait(&|| !view.widget().is_mapped());
+        nav.pop();
+        wait(&|| view.msg_store().n_items() == 3 && row().session().max_seqno == 3);
+        wait(&|| {
+            row().session().unread_count == 0
+                && server.requests().iter().filter(|r| r.contains(ack)).count() == 2
+        });
+        page.badge.seed_whisper(2);
+        wait(&|| view.msg_store().n_items() == 4 && row().session().max_seqno == 4);
+        assert_eq!(
+            server
+                .requests()
+                .iter()
+                .filter(|r| r.contains("/get_sessions"))
+                .count(),
+            4
+        );
+        assert_eq!(
+            server
+                .requests()
+                .iter()
+                .filter(|r| r.contains("begin_seqno="))
+                .count(),
+            3
+        );
+        window.destroy();
+    }
+
+    #[test]
+    #[ignore = "needs a display; run under Xvfb + GDK_BACKEND=x11 --test-threads=1"]
     fn messages_page_widget_checks() {
         gtk4::init().expect("display");
         adw::init().expect("adw");
@@ -1543,6 +1709,26 @@ mod tests {
         assert_eq!(page.chip_badges[4].label(), "5");
 
         page.set_logged_in(true);
+        let navigation = adw::NavigationView::new();
+        navigation.add(page.nav_page());
+        toasts.set_child(Some(&navigation));
+        let window = gtk4::Window::builder()
+            .default_width(1000)
+            .default_height(700)
+            .child(&toasts)
+            .build();
+        window.present();
+        // Switching away before the first paint must leave the feeds
+        // untouched. Hidden tabs must not even start their models.
+        page.set_shown(true);
+        page.on_tab(MsgTab::At);
+        page.on_tab(MsgTab::Like);
+        page.set_shown(false);
+        tick_layout(80);
+        assert!(page.tabs.iter().all(|t| !t.model.borrow().started()));
+        assert!(!page.sys_tab.model.borrow().started());
+        assert!(!page.whisper.sessions_started_for_test());
+        page.on_tab(MsgTab::Reply);
         for kind in MsgKind::ALL {
             seed(&page, kind);
             let list = list_from(&page.tab(kind).list_end);
@@ -1568,15 +1754,6 @@ mod tests {
             crate::widgets::grid_end::END_FOOTER_RESERVE
         );
 
-        let navigation = adw::NavigationView::new();
-        navigation.add(page.nav_page());
-        toasts.set_child(Some(&navigation));
-        let window = gtk4::Window::builder()
-            .default_width(1000)
-            .default_height(700)
-            .child(&toasts)
-            .build();
-        window.present();
         page.set_shown(true);
         drain();
         assert!(page.nav_page.is_mapped());
@@ -1603,11 +1780,29 @@ mod tests {
         assert_eq!(reply_rows.iter().filter(|r| r.unread_visible()).count(), 2);
         assert!(reply_rows.iter().all(|r| !r.has_css_class("card")));
 
-        // Switch to system notifications tab and verify SysMsgRow + unread snapshot + selection cleanup.
+        // A hidden response and a switch away before paint both defer the cursor.
+        assert!(page.sys_tab.pending_ack.get().is_some());
+        page.badge.seed_counts(MsgCounts {
+            reply: 0,
+            at: 1,
+            like: 0,
+            sys_msg: 2,
+        });
+        page.on_tab(MsgTab::At);
         page.on_tab(MsgTab::SysMsg);
-        drain();
+        page.on_tab(MsgTab::Reply);
+        tick_layout(60);
+        assert!(page.sys_tab.pending_ack.get().is_some());
+        assert_eq!(page.badge.unread().count(MsgTab::SysMsg), 2);
+        assert_eq!(page.badge.unread().count(MsgTab::At), 1);
+        page.on_tab(MsgTab::SysMsg);
+        tick_layout(60);
+        assert!(page.sys_tab.pending_ack.get().is_none());
+        assert_eq!(page.badge.unread().count(MsgTab::SysMsg), 0);
+        page.badge.seed_counts(MsgCounts::default());
         assert_eq!(page.outer.visible_child_name().as_deref(), Some("sys_msg"));
         assert_eq!(page.tab(MsgKind::Reply).unread_limit.get(), 0);
+        page.apply_unread_snapshot(MsgTab::SysMsg, 0);
         let sys_orig = page
             .sys_tab
             .items
@@ -1868,7 +2063,12 @@ mod tests {
                 max_seqno: Some(2),
             },
         );
-        drain();
+        page.on_tab(MsgTab::Reply);
+        tick_layout(60);
+        assert!(!page.whisper.ack_dispatched_for_test());
+        page.on_tab(MsgTab::Whisper);
+        tick_layout(80);
+        assert!(page.whisper.ack_dispatched_for_test());
         assert_eq!(page.whisper.msg_store().n_items(), 1);
         assert!(page.whisper.composer().is_readonly());
         assert!(page.whisper.composer().readonly_bar_visible());
@@ -1965,6 +2165,29 @@ mod tests {
         assert_eq!(row_by_key(2003).centered_text(), "对方撤回了一条消息");
         assert!(row_by_key(2002).context_menu_labels_at(now_s).is_empty());
         assert!(!page.whisper.spinners_spinning());
+
+        // Re-selecting a loaded session preserves the bound rows.
+        let first = page.whisper.msg_store().item(0).unwrap();
+        page.whisper.open_session_for_test(9002);
+        assert_eq!(page.whisper.msg_store().item(0).unwrap(), first);
+
+        // Switching between cached sessions restores instantly without flashing
+        // the loading status view or spinner.
+        page.whisper.open_session_for_test(9001);
+        assert_eq!(page.whisper.msg_store().n_items(), 1);
+        assert_eq!(
+            page.whisper.chat_body_visible_name().as_deref(),
+            Some("list")
+        );
+        assert!(!page.whisper.spinners_spinning());
+        page.whisper.open_session_for_test(9002);
+        assert_eq!(page.whisper.msg_store().n_items(), 3);
+        assert_eq!(
+            page.whisper.chat_body_visible_name().as_deref(),
+            Some("list")
+        );
+        assert!(!page.whisper.spinners_spinning());
+        drain();
 
         // Simulate narrow window collapse and back-button toggle.
         page.whisper.split_view().set_collapsed(true);
@@ -2166,6 +2389,62 @@ mod tests {
             idle_whisper.set_active(true);
             GtkWindowExt::set_focus(&idle_win, None::<&gtk4::Widget>);
             tick_layout(200);
+            let parts =
+                crate::pages::settings::tests::descendants(idle_whisper.widget().upcast_ref());
+            let filter = parts
+                .iter()
+                .find(|w| w.has_css_class(theme::WHISPER_FILTER_BAR))
+                .unwrap();
+            let header = parts
+                .iter()
+                .find(|w| w.has_css_class(theme::WHISPER_CHAT_HEADER))
+                .unwrap();
+            assert_eq!(filter.height(), header.height());
+            let filter_bounds = filter.compute_bounds(idle_whisper.widget()).unwrap();
+            let header_bounds = header.compute_bounds(idle_whisper.widget()).unwrap();
+            assert!(
+                (filter_bounds.y() + filter_bounds.height()
+                    - header_bounds.y()
+                    - header_bounds.height())
+                .abs()
+                    < 1.0
+            );
+
+            // Whisper composer footer controls are right-aligned both with and
+            // without the byte counter visible.
+            let composer = idle_whisper.composer();
+            let (input_overlay, byte_label, pic_btn, send_btn) = composer.footer_widgets_for_test();
+            assert!(!byte_label.is_visible());
+            let input_b = input_overlay.compute_bounds(idle_whisper.widget()).unwrap();
+            let pic_b_hidden = pic_btn.compute_bounds(idle_whisper.widget()).unwrap();
+            let send_b_hidden = send_btn.compute_bounds(idle_whisper.widget()).unwrap();
+            let input_right = input_b.x() + input_b.width();
+            let input_mid = input_b.x() + input_b.width() / 2.0;
+            assert!(pic_b_hidden.x() > input_mid);
+            assert!(pic_b_hidden.x() + pic_b_hidden.width() <= send_b_hidden.x() + 1.0);
+            assert!(
+                (send_b_hidden.x() + send_b_hidden.width() - input_right).abs() <= 1.0,
+                "send button right edge must align with composer input"
+            );
+
+            let long_text =
+                "a".repeat(crate::widgets::whisper_composer::WHISPER_BYTE_WARN_THRESHOLD + 20);
+            composer.set_text_for_test(&long_text);
+            tick_layout(100);
+            assert!(byte_label.is_visible());
+            let byte_b = byte_label.compute_bounds(idle_whisper.widget()).unwrap();
+            let pic_b_shown = pic_btn.compute_bounds(idle_whisper.widget()).unwrap();
+            let send_b_shown = send_btn.compute_bounds(idle_whisper.widget()).unwrap();
+            assert!(byte_b.x() + byte_b.width() <= pic_b_shown.x() + 1.0);
+            assert!(pic_b_shown.x() + pic_b_shown.width() <= send_b_shown.x() + 1.0);
+            assert!((pic_b_shown.x() - pic_b_hidden.x()).abs() <= 1.0);
+            assert!((send_b_shown.x() - send_b_hidden.x()).abs() <= 1.0);
+
+            composer.set_text_for_test("");
+            GtkWindowExt::set_focus(&idle_win, None::<&gtk4::Widget>);
+            tick_layout(100);
+            assert!(!byte_label.is_visible());
+
             let paints = Rc::new(Cell::new(0u32));
             let paint_id = idle_win.frame_clock().map(|clock| {
                 let paints = Rc::clone(&paints);

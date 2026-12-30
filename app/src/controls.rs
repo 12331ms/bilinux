@@ -17,7 +17,7 @@ use crate::danmaku_layer::DanmakuLayer;
 use crate::danmaku_panel::DanmakuPanel;
 use crate::danmaku_send::{DanmakuSender, RightsSource};
 use crate::osd::{self, AutoHide, OsdWidthTier, Poll};
-use crate::osd_more::{MoreEntry, MoreMenu, icon_button, icon_menu_button};
+use crate::osd_more::{MoreEntry, MoreMenu, icon_button};
 use crate::playback_mode::{self, PlaybackMode, PlaybackSettings, Speed, VideoAspectMode};
 use crate::quality_menu::{MenuOption, QualityMenu};
 use crate::seek_chapters::ChapterTicks;
@@ -48,6 +48,7 @@ pub struct Controls {
     chrome: TopBarChrome,
     top: gtk4::Box,
     bar: gtk4::Box,
+    main_row: gtk4::Box,
     seek_row: gtk4::Box,
     seek_slot: gtk4::Box,
     seek_group: gtk4::Box,
@@ -67,8 +68,6 @@ pub struct Controls {
     volume_menu: RefCell<Option<Rc<VolumeMenu>>>,
     fullscreen_btn: gtk4::Button,
     more_menu: RefCell<Option<Rc<MoreMenu>>>,
-    compose_btn: gtk4::MenuButton,
-    compose_popover: gtk4::Popover,
     width_tier: Cell<OsdWidthTier>,
     pending_tier: Cell<OsdWidthTier>,
     resize_idle: RefCell<Option<glib::SourceId>>,
@@ -85,6 +84,9 @@ pub struct Controls {
     live: bool,
     auto_hide: RefCell<AutoHide>,
     last_pointer: Cell<Option<(f64, f64)>>,
+    picture_pressed: Cell<bool>,
+    click_timer: RefCell<Option<glib::SourceId>>,
+    last_click_toggle: Cell<Option<Instant>>,
     hovering_bar: Cell<bool>,
     hovering_top: Cell<bool>,
     dragging: Cell<bool>,
@@ -103,8 +105,8 @@ pub struct Controls {
     panel: RefCell<Option<Rc<DanmakuPanel>>>,
     /// VOD block rules (danmaku panel 「屏蔽」 page and right-click menu).
     block_editor: RefCell<Option<Rc<BlockEditor>>>,
-    /// Danmaku entry: with the style popover on the detail page, alone on
-    /// the live page.
+    /// Unified danmaku compose button & popover (entry + style on VOD, entry
+    /// alone on live).
     sender: RefCell<Option<Rc<DanmakuSender>>>,
     /// Secondary click on the picture (the danmaku menu).
     on_context: RefCell<Option<ContextHandler>>,
@@ -273,16 +275,6 @@ impl Controls {
         sep_set.set_visible(false);
         let fullscreen_btn = icon_button(crate::icons::FULLSCREEN, "全屏（f）");
         g_set.append(&fullscreen_btn);
-        let compose_popover = gtk4::Popover::builder()
-            .has_arrow(false)
-            .autohide(true)
-            .css_classes(["bilinux-osd-popover", "bilinux-dm-compose-popover"])
-            .build();
-        compose_popover.set_offset(0, -6);
-        let compose_btn =
-            icon_menu_button(crate::icons::CHAT_ADD, "发弹幕（Enter）", &compose_popover);
-        compose_btn.set_visible(false);
-        g_dm.append(&compose_btn);
         let main_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         main_row.append(&g_play);
         main_row.append(&seek_slot);
@@ -312,6 +304,7 @@ impl Controls {
             top: chrome.top.clone(),
             chrome,
             bar,
+            main_row: main_row.clone(),
             seek_row,
             seek_slot,
             seek_group,
@@ -331,8 +324,6 @@ impl Controls {
             volume_menu: RefCell::new(None),
             fullscreen_btn,
             more_menu: RefCell::new(None),
-            compose_btn,
-            compose_popover,
             width_tier: Cell::new(OsdWidthTier::Wide),
             pending_tier: Cell::new(OsdWidthTier::Wide),
             resize_idle: RefCell::new(None),
@@ -349,6 +340,9 @@ impl Controls {
             live,
             auto_hide: RefCell::new(AutoHide::new()),
             last_pointer: Cell::new(None),
+            picture_pressed: Cell::new(false),
+            click_timer: RefCell::new(None),
+            last_click_toggle: Cell::new(None),
             hovering_bar: Cell::new(false),
             hovering_top: Cell::new(false),
             dragging: Cell::new(false),
@@ -459,6 +453,7 @@ impl Controls {
         if !self.alive.replace(false) {
             return;
         }
+        self.cancel_picture_click();
         self.stop_refresh_timer();
         self.stop_hide_timer();
         self.cancel_drag_seek();
@@ -489,7 +484,6 @@ impl Controls {
             vol.teardown();
         }
         self.chapter_ticks.set_chapters(&[]);
-        self.compose_popover.popdown();
         *self.on_live_refresh.borrow_mut() = None;
         if let Some(menu) = self.quality_menu.borrow().as_ref() {
             menu.popdown();
@@ -506,12 +500,6 @@ impl Controls {
         if let Some(menu) = self.aspect_menu.borrow().as_ref() {
             menu.popdown();
         }
-        let sender = self.sender.borrow().clone();
-        if let Some(sender) = sender {
-            sender.set_compose(&self.compose_popover, false);
-        }
-        self.compose_popover.set_child(None::<&gtk4::Widget>);
-        self.compose_btn.set_popover(None::<&gtk4::Popover>);
         // on_back may hold references back into the page's owner; drop it
         // so a torn-down page does not keep that owner alive.
         *self.on_back.borrow_mut() = None;
@@ -599,8 +587,16 @@ impl Controls {
     }
 
     pub fn set_on_episode_step(&self, f: Option<EpisodeStepHook>) {
-        let show = !self.live && f.is_some();
         *self.on_episode_step.borrow_mut() = f;
+        self.sync_episode_buttons();
+    }
+
+    fn sync_episode_buttons(&self) {
+        let tier = self.width_tier.get();
+        let show = !self.live
+            && self.on_episode_step.borrow().is_some()
+            && tier != OsdWidthTier::Portrait
+            && !(self.fullscreen.get() && tier.narrow());
         visible(&self.prev_btn, show);
         visible(&self.next_btn, show);
     }
@@ -856,8 +852,8 @@ impl Controls {
         self.sync_width_layout();
     }
 
-    /// Add the danmaku entry (and, for VOD, the style popover) to the bar,
-    /// after the volume (network VOD or live danmaku layer, after
+    /// Add the unified danmaku compose button & popover to the bar, after the
+    /// danmaku settings button (network VOD or live danmaku layer, after
     /// [`Self::set_danmaku`]). `toast` reports send results. Then
     /// [`Self::set_danmaku_target`] / [`Self::set_live_danmaku_target`].
     pub fn add_danmaku_sender(self: &Rc<Self>, client: bili_api::Client, toast: Rc<dyn Fn(&str)>) {
@@ -867,7 +863,7 @@ impl Controls {
         let Some(layer) = self.danmaku.borrow().clone() else {
             return;
         };
-        // Weak: the entry and popover live in our own bar.
+        // Weak: the button and popover live in our own bar.
         let this = Rc::downgrade(self);
         let sender = DanmakuSender::new(client, &layer, toast, self.live, move |hold| {
             if let Some(this) = this.upgrade() {
@@ -875,7 +871,7 @@ impl Controls {
             }
         });
         self.g_dm.insert_child_after(
-            &sender.root,
+            &sender.button,
             self.panel.borrow().as_ref().map(|p| &p.button),
         );
         *self.sender.borrow_mut() = Some(sender);
@@ -889,9 +885,8 @@ impl Controls {
         self.close_aux_popovers();
         let sender = self.sender.borrow_mut().take();
         if let Some(sender) = sender {
-            sender.set_compose(&self.compose_popover, false);
             sender.detach();
-            self.g_dm.remove(&sender.root);
+            self.g_dm.remove(&sender.button);
         }
         self.sync_width_layout();
     }
@@ -1038,9 +1033,6 @@ impl Controls {
         let more = self.more_menu.borrow().clone();
         if let Some(more) = more {
             more.popdown();
-        }
-        if self.compose_popover.is_visible() {
-            self.compose_popover.popdown();
         }
         let quality = self.quality_menu.borrow().clone();
         if let Some(menu) = quality {
@@ -1325,31 +1317,29 @@ impl Controls {
         glib::Propagation::Stop
     }
 
-    /// Show the OSD and focus the danmaku entry (VOD or live with a sender).
-    /// A blocked entry still shows the OSD (its placeholder says why).
+    /// Show the OSD and open/focus the unified danmaku compose popover (VOD or
+    /// live with a sender). A blocked sender still shows the OSD.
     fn send_action(self: &Rc<Self>) -> glib::Propagation {
         let Some(sender) = self.sender.borrow().clone() else {
             return glib::Propagation::Proceed;
         };
         // Key inside an open bar menu or panel belongs to it.
-        if self.bar_menu_open() || sender.is_open() {
+        if self.bar_menu_open() {
             return glib::Propagation::Proceed;
         }
         self.notify_activity();
-        if self.width_tier.get() == OsdWidthTier::Narrow && sender.can_send() {
-            self.compose_btn.popup();
-        }
-        sender.focus();
+        sender.open_compose();
         glib::Propagation::Stop
     }
 
-    /// A quality / mode / speed / subtitle menu or the danmaku panel is open.
+    /// A quality / mode / speed / subtitle menu, compose popover, or the
+    /// danmaku panel is open.
     fn bar_menu_open(&self) -> bool {
         self.more_menu
             .borrow()
             .as_ref()
             .is_some_and(|m| m.is_open())
-            || self.compose_popover.is_visible()
+            || self.sender.borrow().as_ref().is_some_and(|s| s.is_open())
             || self
                 .chapters_menu
                 .borrow()
@@ -1482,6 +1472,7 @@ impl Controls {
         };
         self.osd_hold.set(n);
         if hold {
+            self.cancel_picture_click();
             self.notify_activity();
         } else {
             self.sync_pinned();
@@ -1558,16 +1549,17 @@ impl Controls {
                     panel.popdown();
                     return glib::Propagation::Stop;
                 }
-                // Esc in the danmaku entry: focus back to the player, the
-                // draft stays.
+                // Esc in the danmaku entry: close compose popover and hand
+                // focus back to the player, the draft stays.
                 let sender = self
                     .sender
                     .borrow()
                     .as_ref()
-                    .filter(|s| s.has_focus())
+                    .filter(|s| s.has_focus() || s.is_open())
                     .map(Rc::clone);
                 if let Some(sender) = sender {
                     sender.release_focus();
+                    sender.popdown();
                     return glib::Propagation::Stop;
                 }
             }
@@ -1795,7 +1787,7 @@ impl Controls {
             {
                 entries.push(MoreEntry::Chapters(Rc::downgrade(chapters)));
             }
-            if tier == OsdWidthTier::Narrow {
+            if tier.narrow() {
                 push_choice(&mut entries, self.quality_menu.borrow().clone());
             }
             push_choice(&mut entries, self.subtitle_menu.borrow().clone());
@@ -1806,11 +1798,6 @@ impl Controls {
                     .as_ref()
                     .map(|m| Rc::clone(&m.menu)),
             );
-            if !self.live
-                && let Some(sender) = self.sender.borrow().as_ref()
-            {
-                entries.push(MoreEntry::Style(Rc::downgrade(sender)));
-            }
         }
         push_choice(
             &mut entries,
@@ -1837,10 +1824,6 @@ impl Controls {
             more.popdown();
             return true;
         }
-        if self.compose_popover.is_visible() {
-            self.compose_popover.popdown();
-            return true;
-        }
         false
     }
 
@@ -1858,6 +1841,27 @@ impl Controls {
             return;
         }
         let tier = self.width_tier.get();
+        let portrait = tier == OsdWidthTier::Portrait;
+        self.sync_episode_buttons();
+        set_css_class(&self.bar, "bilinux-osd-portrait", portrait);
+        // Six contiguous 32px targets plus two 4px insets fit a 200px cell.
+        // Live has a seventh button, and fullscreen targets stay at 42px.
+        let separate_dm = portrait && (self.live || self.fullscreen.get());
+        if separate_dm && self.g_dm.parent().as_ref() == Some(self.main_row.upcast_ref()) {
+            self.main_row.remove(&self.g_dm);
+            self.g_dm.set_halign(gtk4::Align::Center);
+            self.bar
+                .insert_child_after(&self.g_dm, Some(&self.seek_row));
+        } else if !separate_dm && self.g_dm.parent().as_ref() == Some(self.bar.upcast_ref()) {
+            self.bar.remove(&self.g_dm);
+            self.g_dm.set_halign(gtk4::Align::Fill);
+            self.main_row
+                .insert_child_after(&self.g_dm, Some(&self.sep_dm));
+        }
+        for group in [&self.main_row, &self.g_dm, &self.g_set] {
+            group.set_spacing(if portrait { 0 } else { 4 });
+        }
+        self.seek_group.set_spacing(if portrait { 2 } else { 8 });
         let two_row = !self.live && tier != OsdWidthTier::Wide;
         let target = if two_row {
             &self.seek_row
@@ -1872,12 +1876,9 @@ impl Controls {
         }
         let sender = self.sender.borrow().clone();
         visible(&self.seek_row, two_row);
-        visible(
-            &self.seek_slot,
-            !two_row || sender.is_none() || tier == OsdWidthTier::Narrow,
-        );
+        visible(&self.seek_slot, true);
         if let Some(menu) = self.quality_menu.borrow().as_ref() {
-            menu.set_collapsed(tier == OsdWidthTier::Narrow);
+            menu.set_collapsed(tier.narrow());
         }
         if let Some(menu) = self.subtitle_menu.borrow().as_ref() {
             menu.set_collapsed(tier.compact());
@@ -1895,34 +1896,16 @@ impl Controls {
         if let Some(menu) = self.speed_menu.borrow().as_ref() {
             menu.menu.set_collapsed(tier.compact());
         }
-        if let Some(sender) = &sender {
-            let show_style = !self.live && !tier.compact();
-            if !show_style {
-                sender.popdown();
-            }
-            visible(&sender.style_button, show_style);
-            sender.set_compose(&self.compose_popover, tier == OsdWidthTier::Narrow);
-            sender.set_entry_layout(
-                self.fullscreen.get(),
-                two_row,
-                tier.compact(),
-                tier == OsdWidthTier::Narrow,
-            );
-        }
-        visible(
-            &self.compose_btn,
-            sender.is_some() && tier == OsdWidthTier::Narrow,
-        );
         if let Some(vol) = self.volume_menu.borrow().as_ref() {
-            vol.set_layout(tier == OsdWidthTier::Narrow, self.fullscreen.get());
+            vol.set_layout(tier.narrow(), self.fullscreen.get());
         }
         if let Some(name) = &self.chrome.owner_name {
             visible(name, !tier.compact());
         }
         let dm_present = self.panel.borrow().is_some() || sender.is_some();
         visible(&self.g_dm, dm_present);
-        visible(&self.sep_dm, dm_present);
-        visible(&self.sep_set, dm_present);
+        visible(&self.sep_dm, dm_present && !portrait);
+        visible(&self.sep_set, dm_present && !portrait);
         if let Some(more) = self.more_menu.borrow().as_ref() {
             visible(&more.button, !self.more_entries().is_empty());
         }
@@ -2089,31 +2072,6 @@ impl Controls {
                 this.toggle_fullscreen();
             }
         });
-        let weak = Rc::downgrade(self);
-        self.compose_popover.connect_show(move |_| {
-            if let Some(this) = weak.upgrade()
-                && this.alive.get()
-            {
-                this.compose_btn.add_css_class("bilinux-osd-open");
-                this.hold_osd(true);
-                let sender = this.sender.borrow().clone();
-                if let Some(sender) = sender {
-                    sender.focus();
-                }
-            }
-        });
-        let weak = Rc::downgrade(self);
-        self.compose_popover.connect_closed(move |_| {
-            if let Some(this) = weak.upgrade() {
-                let sender = this.sender.borrow().clone();
-                if let Some(sender) = sender {
-                    sender.release_focus();
-                }
-                this.compose_btn.remove_css_class("bilinux-osd-open");
-                this.hold_osd(false);
-            }
-        });
-        self.compose_popover.connect_unmap(release_popover_focus);
         // Controllers and signal handlers live on widgets that Controls (or
         // the page holding it) also references. A strong `Rc<Self>` or a
         // strong overlay here would form a cycle that keeps the popped page
@@ -2144,51 +2102,85 @@ impl Controls {
         }
         overlay.add_controller(motion);
 
-        let dbl = gtk4::GestureClick::new();
-        dbl.set_button(gdk::BUTTON_PRIMARY);
-        {
-            let this = Rc::downgrade(self);
-            // The gesture is owned by the overlay itself: capturing the
-            // overlay strongly here would be a direct overlay self-cycle.
-            let overlay = overlay.downgrade();
-            dbl.connect_pressed(move |_, n_press, x, y| {
-                if n_press > 2 {
-                    return;
-                }
-                let (Some(this), Some(overlay)) = (this.upgrade(), overlay.upgrade()) else {
-                    return;
-                };
-                if this.pointer_on_chrome(&overlay, x, y) {
-                    return;
-                }
-                if n_press == 1 {
-                    // A click on the picture takes focus out of any other
-                    // widget (text input, header back button, panel button,
-                    // list row) so player keys work again while preserving
-                    // any draft. The sequence is not claimed, so the second
-                    // press still triggers fullscreen.
-                    if let Some(window) = this.window() {
-                        let focused = gtk4::prelude::GtkWindowExt::focus(&window);
-                        let on_player = focused
-                            .as_ref()
-                            .is_some_and(|w| w == overlay.upcast_ref::<gtk4::Widget>());
-                        if !on_player {
-                            if overlay.is_focusable() {
-                                overlay.grab_focus();
-                            } else {
-                                gtk4::prelude::GtkWindowExt::set_focus(
-                                    &window,
-                                    None::<&gtk4::Widget>,
-                                );
-                            }
+        let click = gtk4::GestureClick::new();
+        click.set_button(gdk::BUTTON_PRIMARY);
+        let weak = Rc::downgrade(self);
+        click.connect_pressed(move |_, n, x, y| {
+            let Some(this) = weak.upgrade() else { return };
+            let Some(overlay) = this.overlay.upgrade() else {
+                return;
+            };
+            let last = this.last_click_toggle.get();
+            let pending = this.cancel_picture_click();
+            if !this.alive.get() || this.pointer_on_chrome(&overlay, x, y) {
+                return;
+            }
+            match n {
+                1 => {
+                    this.picture_pressed.set(this.osd_hold.get() == 0);
+                    // Preserve drafts and leave the sequence unclaimed for fullscreen.
+                    if !overlay.has_focus() {
+                        if overlay.is_focusable() {
+                            overlay.grab_focus();
+                        } else if let Some(window) = this.window() {
+                            gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&gtk4::Widget>);
                         }
                     }
-                    return;
                 }
-                this.toggle_fullscreen();
+                2 if this.osd_hold.get() == 0 => {
+                    let interval = overlay.settings().gtk_double_click_time();
+                    if !pending
+                        && last.is_some_and(|t| {
+                            t.elapsed() <= Duration::from_millis(interval.max(0) as u64)
+                        })
+                    {
+                        this.toggle_pause();
+                    }
+                    this.toggle_fullscreen();
+                }
+                _ => {}
+            }
+        });
+        let weak = Rc::downgrade(self);
+        click.connect_released(move |_, n, x, y| {
+            let Some(this) = weak.upgrade() else { return };
+            let Some(overlay) = this.overlay.upgrade() else {
+                return;
+            };
+            if !this.picture_pressed.replace(false)
+                || n != 1
+                || this.osd_hold.get() != 0
+                || !this.alive.get()
+                || !overlay.is_mapped()
+                || !(0.0..f64::from(overlay.width())).contains(&x)
+                || !(0.0..f64::from(overlay.height())).contains(&y)
+                || this.pointer_on_chrome(&overlay, x, y)
+            {
+                return;
+            }
+            let delay = single_click_delay(overlay.settings().gtk_double_click_time());
+            let weak = Rc::downgrade(&this);
+            let id = glib::timeout_add_local_once(delay, move || {
+                let Some(this) = weak.upgrade() else { return };
+                this.click_timer.borrow_mut().take();
+                if this.alive.get()
+                    && this.osd_hold.get() == 0
+                    && this.overlay.upgrade().is_some_and(|o| o.is_mapped())
+                {
+                    this.toggle_pause();
+                    this.notify_activity();
+                    this.last_click_toggle.set(Some(Instant::now()));
+                }
             });
-        }
-        overlay.add_controller(dbl);
+            *this.click_timer.borrow_mut() = Some(id);
+        });
+        overlay.add_controller(click);
+        let weak = Rc::downgrade(self);
+        overlay.connect_unmap(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.cancel_picture_click();
+            }
+        });
 
         // Secondary button only, so it never competes with the primary
         // gesture's double-click sequence.
@@ -2198,12 +2190,13 @@ impl Controls {
             let this = Rc::downgrade(self);
             let overlay = overlay.downgrade();
             context.connect_pressed(move |gesture, n_press, x, y| {
-                if n_press != 1 {
-                    return;
-                }
                 let (Some(this), Some(overlay)) = (this.upgrade(), overlay.upgrade()) else {
                     return;
                 };
+                this.cancel_picture_click();
+                if !this.alive.get() || n_press != 1 {
+                    return;
+                }
                 if this.pointer_on_chrome(&overlay, x, y) {
                     return;
                 }
@@ -2508,6 +2501,18 @@ impl Controls {
         )
     }
 
+    /// Returns whether a pending single click was suppressed.
+    fn cancel_picture_click(&self) -> bool {
+        self.picture_pressed.set(false);
+        self.last_click_toggle.set(None);
+        if let Some(id) = self.click_timer.borrow_mut().take() {
+            id.remove();
+            true
+        } else {
+            false
+        }
+    }
+
     fn pointer_on_chrome(&self, overlay: &gtk4::Overlay, x: f64, y: f64) -> bool {
         pointer_in_widget(overlay, &self.bar, x, y) || pointer_in_widget(overlay, &self.top, x, y)
     }
@@ -2567,7 +2572,7 @@ impl Controls {
         let parts = osd::top_status_parts(
             self.paused.get(),
             &status_text,
-            self.width_tier.get() == OsdWidthTier::Narrow,
+            self.width_tier.get().narrow(),
         );
         visible(&self.chrome.quality_label, parts.quality);
         visible(&self.chrome.status_box, parts.group);
@@ -2871,6 +2876,8 @@ impl Controls {
         let Some(window) = self.window() else {
             return;
         };
+        #[cfg(test)]
+        tests::FULLSCREEN_REQUESTS.with(|n| n.set(n.get() + 1));
         if window.is_fullscreen() {
             window.unfullscreen();
         } else {
@@ -2884,6 +2891,10 @@ impl Controls {
             .root()
             .and_then(|root| root.downcast::<gtk4::Window>().ok())
     }
+}
+
+fn single_click_delay(double_click_ms: i32) -> Duration {
+    Duration::from_millis(double_click_ms.clamp(150, 220) as u64)
 }
 
 fn pointer_in_widget(
@@ -3065,6 +3076,168 @@ mod tests {
         while ctx.iteration(false) {}
     }
 
+    // Bare Xvfb does not have a window manager to acknowledge fullscreen.
+    thread_local! {
+        pub(super) static FULLSCREEN_REQUESTS: Cell<u32> = const {Cell::new(0)};
+    }
+
+    #[test]
+    fn picture_click_delay_is_bounded() {
+        for (interval, delay) in [(100, 150), (180, 180), (400, 220)] {
+            assert_eq!(single_click_delay(interval), Duration::from_millis(delay));
+        }
+    }
+
+    #[test]
+    #[ignore = "Xvfb with isolated config"]
+    fn picture_click_pause_fullscreen_and_cancellation() {
+        use crate::pages::settings::tests::settle;
+        gtk4::test_synced(|| {
+            libadwaita::init().unwrap();
+            let (c, window, _layer) = osd_test_controls(false);
+            window.present();
+            settle(100);
+            let overlay = c.overlay.upgrade().unwrap();
+            let controllers = overlay.observe_controllers();
+            let gesture = |button| {
+                let found: Vec<_> = (0..controllers.n_items())
+                    .filter_map(|i| controllers.item(i).and_downcast::<gtk4::GestureClick>())
+                    .filter(|g| g.button() == button)
+                    .collect();
+                assert_eq!(found.len(), 1);
+                found[0].clone()
+            };
+            let primary = gesture(gdk::BUTTON_PRIMARY);
+            let secondary = gesture(gdk::BUTTON_SECONDARY);
+            let press = |n: i32, y: f64| primary.emit_by_name::<()>("pressed", &[&n, &80f64, &y]);
+            let release = |y: f64| primary.emit_by_name::<()>("released", &[&1i32, &80f64, &y]);
+            let single = || {
+                press(1, 180.);
+                release(180.);
+            };
+            let pause = || c.player.get::<bool>("pause").unwrap();
+            let initial = pause();
+            let toggles = Rc::new(Cell::new(0));
+            let count = toggles.clone();
+            c.set_on_user_pause(Some(Rc::new(move |_| count.set(count.get() + 1))));
+            let requests = || FULLSCREEN_REQUESTS.with(Cell::get);
+            let start = requests();
+            single();
+            assert!(c.click_timer.borrow().is_some());
+            press(2, 180.);
+            settle(270);
+            assert_eq!(requests(), start + 1);
+            assert_eq!(toggles.get(), 0);
+            assert_eq!(pause(), initial);
+
+            c.hide_now();
+            single();
+            settle(270);
+            assert!(c.bar.is_visible());
+            assert_eq!(pause(), !initial);
+            press(2, 180.);
+            assert_eq!(requests(), start + 2);
+            assert_eq!(pause(), initial);
+            assert_eq!(toggles.get(), 2);
+            settle(60);
+            for y in [10., f64::from(overlay.height() - 10)] {
+                assert!(c.pointer_on_chrome(&overlay, 80., y));
+                press(1, y);
+                release(y);
+                assert!(c.click_timer.borrow().is_none());
+            }
+            press(1, 180.);
+            release(-1.);
+            assert!(c.click_timer.borrow().is_none());
+            c.hold_osd(true);
+            press(1, 180.);
+            c.hold_osd(false);
+            release(180.);
+            assert!(c.click_timer.borrow().is_none());
+            single();
+            press(3, 180.);
+            assert!(c.click_timer.borrow().is_none());
+            single();
+            secondary.emit_by_name::<()>("pressed", &[&1i32, &80f64, &180f64]);
+            assert!(c.click_timer.borrow().is_none());
+            single();
+            window.set_visible(false);
+            assert!(c.click_timer.borrow().is_none());
+            window.present();
+            settle(100);
+            single();
+            assert!(c.click_timer.borrow().is_some());
+            c.teardown();
+            assert!(c.click_timer.borrow().is_none());
+            settle(270);
+            assert_eq!(toggles.get(), 2);
+            assert_eq!(pause(), initial);
+            window.destroy();
+        });
+    }
+
+    #[test]
+    #[ignore = "Xvfb with isolated config"]
+    fn osd_portrait_geometry() {
+        gtk4::test_synced(|| {
+            libadwaita::init().unwrap();
+            crate::theme::install();
+            let (c, window, layer) = osd_test_controls(false);
+            c.set_danmaku(layer);
+            c.add_danmaku_sender(
+                bili_api::Client::new(Default::default()).unwrap(),
+                Rc::new(|_| {}),
+            );
+            c.set_on_episode_step(Some(Rc::new(|_| {})));
+            c.add_playback_mode_menu();
+            window.present();
+            let overlay = c.overlay.upgrade().unwrap();
+            for width in [200, 220, 280, 340, 379, 380, 500, 200] {
+                window.set_default_size(width, 420);
+                c.notify_activity();
+                c.apply_timeline_display(4000.0, Some(7200.0));
+                crate::pages::settings::tests::settle(150);
+                let more = c.test_more();
+                let min = |x: &gtk4::Box| x.measure(gtk4::Orientation::Horizontal, -1).0;
+                let edge = |x: &gtk4::Widget| {
+                    let b = x.compute_bounds(&overlay).unwrap();
+                    b.x() + b.width()
+                };
+                eprintln!(
+                    "osd w={} bar={} min={} top={} seek={} more={} fs={}",
+                    overlay.width(),
+                    c.bar.width(),
+                    min(&c.bar),
+                    min(&c.top),
+                    min(&c.seek_row),
+                    edge(more.button.upcast_ref()),
+                    edge(c.fullscreen_btn.upcast_ref())
+                );
+                assert_eq!(overlay.width(), width);
+                assert!(min(&c.bar) <= width && min(&c.top) <= width);
+                assert!(min(&c.seek_row) <= c.bar.width());
+                assert_eq!(c.prev_btn.is_visible(), width >= 380);
+                assert_eq!(c.next_btn.is_visible(), width >= 380);
+                for button in [
+                    more.button.upcast_ref::<gtk4::Widget>(),
+                    c.fullscreen_btn.upcast_ref(),
+                ] {
+                    assert!(button.is_mapped());
+                    let b = button.compute_bounds(&c.bar).unwrap();
+                    assert!(b.x() >= 0. && b.x() + b.width() <= c.bar.width() as f32);
+                    assert!(edge(button) <= width as f32);
+                }
+            }
+            c.fullscreen.set(true);
+            c.sync_fullscreen_chrome();
+            c.apply_timeline_display(4000.0, Some(7200.0));
+            crate::pages::settings::tests::settle(120);
+            assert!(c.bar.measure(gtk4::Orientation::Horizontal, -1).0 <= overlay.width());
+            assert!(c.top.measure(gtk4::Orientation::Horizontal, -1).0 <= overlay.width());
+            c.teardown();
+            window.destroy();
+        });
+    }
     #[test]
     #[ignore = "needs Xvfb, isolated BILINUX_CONFIG_DIR and XDG_RUNTIME_DIR"]
     fn osd_controls_four_tiers_refresh_and_lifecycle() {
@@ -3137,10 +3310,12 @@ mod tests {
                     )
                 );
                 assert_eq!(menu.button.is_visible(), tier != OsdWidthTier::Narrow);
-                assert_eq!(
-                    controls.compose_btn.is_visible(),
-                    tier == OsdWidthTier::Narrow
+                let sender = controls.test_sender().expect("sender");
+                assert!(
+                    sender.button.is_visible(),
+                    "unified danmaku compose button stays visible in tier {tier:?}"
                 );
+                assert!(controls.seek_slot.is_visible());
                 assert_eq!(
                     controls
                         .volume_menu
@@ -3183,11 +3358,6 @@ mod tests {
                     "fit_btn stays off g_set"
                 );
                 assert!(controls.resize_idle.borrow().is_none());
-                if two_row && tier != OsdWidthTier::Narrow {
-                    let sender = controls.test_sender().expect("sender");
-                    assert!(sender.root.hexpands());
-                    assert!(sender.entry_wrap.width() <= 360, "stretch is capped");
-                }
             }
             // Pause and state setters occur only on a real change; top bar
             // never repeats "已暂停" and hides its status group when empty.
@@ -3229,14 +3399,7 @@ mod tests {
                     .width_request(),
                 92
             );
-            assert_eq!(
-                controls
-                    .test_sender()
-                    .expect("sender")
-                    .entry_wrap
-                    .height_request(),
-                40
-            );
+            assert!(controls.test_sender().expect("sender").button.is_visible());
             assert_eq!(
                 controls.fullscreen_btn.icon_name().as_deref(),
                 Some(crate::icons::FULLSCREEN_EXIT)
@@ -3278,14 +3441,6 @@ mod tests {
                     .iter()
                     .any(|e| matches!(e, MoreEntry::Fit(_))),
                 "Fit entry must appear in More while windowed"
-            );
-            assert_eq!(
-                controls
-                    .test_sender()
-                    .expect("sender")
-                    .entry_wrap
-                    .height_request(),
-                32
             );
             // Newly introduced signal/idle/menu owners must not retain Controls.
             let weak = Rc::downgrade(&controls);

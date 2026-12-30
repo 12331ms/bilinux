@@ -29,7 +29,6 @@ use crate::widgets::gif_player::GifPlayer;
 use crate::widgets::reply_text::{ReplyText, emote_url};
 
 const PEER_AVATAR_SIZE: i32 = 32;
-const PEER_AVATAR_PX: u32 = 64;
 const IMAGE_RADIUS: f32 = 10.0;
 const BUBBLE_INSET: i32 = 56;
 
@@ -841,7 +840,7 @@ impl WhisperMsgRow {
             imp.peer_avatar_wrap.set_cursor_from_name(None);
         }
         if !data.peer_avatar.is_empty() {
-            let url = bili_api::cover_url(&data.peer_avatar, PEER_AVATAR_PX, PEER_AVATAR_PX);
+            let url = crate::cover_cache::avatar_url(&data.peer_avatar);
             *imp.avatar_url.borrow_mut() = Some(url.clone());
             let alive_weak = self.downgrade();
             let alive_guard = url.clone();
@@ -859,7 +858,7 @@ impl WhisperMsgRow {
                         && row.imp().avatar_url.borrow().as_deref() == Some(guard.as_str())
                         && let Some(texture) = texture
                     {
-                        row.imp().peer_avatar.set_custom_image(Some(texture));
+                        crate::cover_cache::set_avatar_image(&row.imp().peer_avatar, texture);
                     }
                 },
             );
@@ -868,10 +867,7 @@ impl WhisperMsgRow {
 
     fn load_image(&self, url: &str, dw: i32, dh: i32, is_sticker: bool, cache: &Rc<CoverCache>) {
         let imp = self.imp();
-        let scale = self
-            .native()
-            .and_then(|n| n.surface())
-            .map_or(1.0, |s| s.scale());
+        let scale = crate::cover_cache::widget_scale(self);
         if bili_api::is_gif_url(url) || (is_sticker && bili_api::is_webp_url(url)) {
             let req = bili_api::image_url_width(url, 0);
             *imp.image_url.borrow_mut() = Some(req.clone());
@@ -902,7 +898,16 @@ impl WhisperMsgRow {
                 let px = crate::widgets::reply_text::emote_fetch_px(dw.max(dh), scale);
                 emote_url(url, px)
             } else {
-                let px = ((f64::from(dw.max(dh)) * scale).ceil() as u32).max(260);
+                let target = (f64::from(dw.max(dh)) * scale * 1.5).ceil() as u32;
+                let px = if target <= 480 {
+                    480
+                } else if target <= 720 {
+                    720
+                } else if target <= 960 {
+                    960
+                } else {
+                    1280
+                };
                 bili_api::image_url_width(url, px)
             };
             *imp.image_url.borrow_mut() = Some(req.clone());

@@ -786,7 +786,7 @@ impl ArticlePage {
         author_box.append(&lines);
 
         if !author.face.is_empty() {
-            let url = bili_api::cover_url(&author.face, 96, 96);
+            let url = crate::cover_cache::avatar_url(&author.face);
             let weak = avatar.downgrade();
             let generation = Rc::downgrade(&self.generation);
             let built = self.generation.get();
@@ -795,7 +795,7 @@ impl ArticlePage {
                     return;
                 }
                 if let (Some(avatar), Some(texture)) = (weak.upgrade(), texture) {
-                    avatar.set_custom_image(Some(texture));
+                    crate::cover_cache::set_avatar_image(&avatar, texture);
                 }
             });
         }

@@ -199,6 +199,7 @@ pub struct LivePage {
     /// The room was not live when the page opened (「未开播」, not 「已下播」).
     opened_offline: bool,
     refresh_source: RefCell<Option<glib::SourceId>>,
+    audience_task: RefCell<Option<glib::JoinHandle<()>>>,
     refresh_inflight: RefCell<Option<tokio::task::AbortHandle>>,
     /// The one Super Chat snapshot request (chat panel in the tree only).
     sc_snapshot: RefCell<Option<tokio::task::AbortHandle>>,
@@ -367,6 +368,7 @@ impl LivePage {
             title: RefCell::new(room.title.clone()),
             opened_offline,
             refresh_source: RefCell::new(None),
+            audience_task: RefCell::new(None),
             refresh_inflight: RefCell::new(None),
             sc_snapshot: RefCell::new(None),
             on_title_changed: RefCell::new(on_title_changed),
@@ -402,6 +404,29 @@ impl LivePage {
                 page.room_id,
                 Rc::new(move |message: &str| crate::toasts::show(&toasts, message)),
             );
+        }
+        if page.info_panel.is_some()
+            && let Some(mut audience) = page.player_page.live_audience()
+        {
+            let weak = Rc::downgrade(&page);
+            let task = glib::spawn_future_local(async move {
+                loop {
+                    let snapshot = *audience.borrow_and_update();
+                    {
+                        let Some(page) = weak.upgrade() else { break };
+                        if page.torn_down.get() {
+                            break;
+                        }
+                        if let Some(panel) = &page.info_panel {
+                            panel.set_audience(snapshot);
+                        }
+                    }
+                    if audience.changed().await.is_err() {
+                        break;
+                    }
+                }
+            });
+            *page.audience_task.borrow_mut() = Some(task);
         }
         if let Some(chat) = &page.chat {
             let weak = Rc::downgrade(chat);
@@ -644,6 +669,9 @@ impl LivePage {
         }
         self.dismiss_fail_toast();
         self.player_page.set_live_chat_sink(None);
+        if let Some(task) = self.audience_task.borrow_mut().take() {
+            task.abort();
+        }
         if let Some(chat) = &self.chat {
             chat.teardown();
         }
@@ -859,7 +887,7 @@ mod tests {
         nav.set_animate_transitions(false);
 
         let search_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        let search_entry = gtk4::SearchEntry::new();
+        let search_entry = crate::widgets::search_entry::new("搜索关键词，回车");
         search_box.append(&search_entry);
         let root_page = adw::NavigationPage::with_tag(&search_box, "Search", "search");
         nav.add(&root_page);
@@ -967,6 +995,10 @@ mod tests {
         drop(player_root);
         nav.pop();
         page.teardown();
+        assert!(
+            page.audience_task.borrow().is_none(),
+            "teardown detaches the audience subscription"
+        );
         drop(page);
         drop(player);
         pump(&|| {

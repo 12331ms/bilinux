@@ -319,7 +319,6 @@ impl WhisperComposer {
             .css_classes(["flat", theme::ICON_BTN])
             .build();
         let byte_label = gtk4::Label::builder()
-            .hexpand(true)
             .xalign(1.0)
             .valign(gtk4::Align::Center)
             .visible(false)
@@ -348,10 +347,11 @@ impl WhisperComposer {
         let footer = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(8)
+            .halign(gtk4::Align::End)
             .valign(gtk4::Align::Center)
             .build();
-        footer.append(&pic_btn);
         footer.append(&byte_label);
+        footer.append(&pic_btn);
         footer.append(&send_btn);
 
         let editor_box = gtk4::Box::builder()
@@ -524,6 +524,18 @@ impl WhisperComposer {
     #[cfg(test)]
     pub(crate) fn spinners_spinning(&self) -> bool {
         self.send_spinner.is_spinning() || self.pictures.spinning()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn footer_widgets_for_test(
+        &self,
+    ) -> (&gtk4::Overlay, &gtk4::Label, &gtk4::Button, &gtk4::Button) {
+        (
+            &self.input_overlay,
+            &self.byte_label,
+            &self.pic_btn,
+            &self.send_btn,
+        )
     }
 
     fn usable(&self) -> bool {

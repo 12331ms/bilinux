@@ -1,9 +1,9 @@
 //! Own watch-history list: cursor-paginated cover rows with play and
 //! delete, pushed from the mine overview's "观看记录" heading. Category
-//! chips (全部 / 视频 / 直播 / 专栏) pick the cursor `type`; they hide while
-//! the search bar is open. HeaderBar search submits on Enter and switches
-//! to numbered `history_search`; closing the bar returns to the cursor
-//! list. The HeaderBar menu clears the current category (confirm first)
+//! chips (全部 / 视频 / 直播 / 专栏) always stay visible and pick the cursor
+//! `type` or filter search results locally. Permanent HeaderBar search submits
+//! on Enter and switches to numbered `history_search`; clearing the field
+//! returns to the cursor list while preserving the category. The HeaderBar menu clears the current category (confirm first)
 //! and toggles "暂停记录观看历史"; while paused a banner offers "恢复".
 //! The pause state is read once when the page opens.
 //!
@@ -87,7 +87,7 @@ pub struct HistoryModel {
     /// Server search keyword. Empty means the cursor list. [`Self::restart`]
     /// keeps this; write the new value first.
     keyword: String,
-    /// Cursor category. [`Self::restart`] keeps this; write it first.
+    /// Cursor category and local search filter. Restart keeps this; write it first.
     kind: HistoryKind,
 }
 
@@ -98,6 +98,10 @@ impl Default for HistoryModel {
 }
 
 impl HistoryModel {
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
     pub fn new() -> Self {
         Self {
             phase: HistoryPhase::Idle,
@@ -122,7 +126,7 @@ impl HistoryModel {
         self.kind
     }
 
-    /// Store the cursor category. Call before [`Self::restart`].
+    /// Store the cursor category / local search filter before restarting.
     pub fn set_kind(&mut self, kind: HistoryKind) {
         self.kind = kind;
     }
@@ -208,7 +212,17 @@ impl HistoryModel {
         let server_empty = page.items.is_empty();
         let total = u64::try_from(page.total.max(0)).unwrap_or(0);
         let last = u64::from(ticket.page) * u64::from(PREVIEW_PS) >= total;
-        let fresh = self.merge_items(page.items);
+        let kind = self.kind;
+        let fresh = self
+            .merge_items(page.items)
+            .into_iter()
+            .filter(|item| {
+                kind == HistoryKind::All
+                    || kind
+                        .clear_businesses()
+                        .contains(&Some(item.business.as_str()))
+            })
+            .collect();
         self.end = self.end || last || server_empty;
         Some(fresh)
     }
@@ -324,13 +338,11 @@ pub struct HistoryPage {
     toasts: adw::ToastOverlay,
     client: Client,
     model: RefCell<HistoryModel>,
+    pending_removes: Rc<RefCell<HashSet<String>>>,
     handlers: Rc<RefCell<Handlers>>,
     opening: Cell<bool>,
     open_gen: Cell<u32>,
-    search_bar: gtk4::SearchBar,
     search_entry: gtk4::SearchEntry,
-    search_btn: gtk4::ToggleButton,
-    chip_bar: adw::Clamp,
     chips: Vec<(gtk4::ToggleButton, HistoryKind)>,
     banner: adw::Banner,
     clear_action: gio::SimpleAction,
@@ -380,12 +392,6 @@ impl HistoryPage {
         tab_open: Option<TabOpenHooks>,
     ) -> Rc<Self> {
         let header = crate::widgets::page_chrome::header_bar();
-        header.set_title_widget(Some(&gtk4::Label::new(Some("观看记录"))));
-        let search_btn = gtk4::ToggleButton::builder()
-            .icon_name(crate::icons::SEARCH)
-            .tooltip_text("搜索")
-            .css_classes(["flat", crate::theme::ICON_BTN])
-            .build();
         let menu = gio::Menu::new();
         menu.append(Some("清空观看记录"), Some("history.clear"));
         menu.append(Some("暂停记录观看历史"), Some("history.pause"));
@@ -395,7 +401,6 @@ impl HistoryPage {
         menu_btn.add_css_class("flat");
         menu_btn.add_css_class(crate::theme::ICON_BTN);
         header.pack_end(&menu_btn);
-        header.pack_end(&search_btn);
 
         let clear_action = gio::SimpleAction::new("clear", None);
         // Disabled until the first `history_paused` answer arrives.
@@ -439,24 +444,9 @@ impl HistoryPage {
             .build();
         chip_bar.add_css_class(crate::theme::LIBRARY_CHIP_BAR);
 
-        let search_entry = gtk4::SearchEntry::builder()
-            .placeholder_text("搜索观看记录")
-            .hexpand(true)
-            .max_width_chars(80)
-            .css_classes([crate::theme::LIBRARY_SEARCH])
-            .build();
-        let search_clamp = adw::Clamp::builder()
-            .maximum_size(520)
-            .tightening_threshold(520)
-            .hexpand(true)
-            .child(&search_entry)
-            .build();
-        let search_bar = gtk4::SearchBar::builder()
-            .show_close_button(true)
-            .css_classes([crate::theme::LIBRARY_SEARCHBAR])
-            .child(&search_clamp)
-            .build();
-        search_bar.connect_entry(&search_entry);
+        let search_entry = crate::widgets::search_entry::new("搜索观看记录，回车");
+        let search_clamp = crate::widgets::search_entry::clamp(&search_entry);
+        header.set_title_widget(Some(&search_clamp));
 
         let items = HistorySectionModel::new();
         let handlers = Rc::new(RefCell::new(Handlers::default()));
@@ -490,29 +480,22 @@ impl HistoryPage {
 
         let toolbar = crate::widgets::page_chrome::page_toolbar(
             &header,
-            &[
-                search_bar.upcast_ref(),
-                banner.upcast_ref(),
-                chip_bar.upcast_ref(),
-            ],
+            &[banner.upcast_ref(), chip_bar.upcast_ref()],
             stack.upcast_ref(),
         );
 
         let nav_page = adw::NavigationPage::with_tag(&toolbar, "观看记录", "history");
-        search_bar.set_key_capture_widget(Some(&nav_page));
 
         let this = Rc::new(Self {
             nav_page,
             toasts,
             client,
             model: RefCell::new(HistoryModel::new()),
+            pending_removes: Rc::default(),
             handlers,
             opening: Cell::new(false),
             open_gen: Cell::new(0),
-            search_bar: search_bar.clone(),
             search_entry: search_entry.clone(),
-            search_btn: search_btn.clone(),
-            chip_bar,
             chips,
             banner,
             clear_action,
@@ -544,7 +527,7 @@ impl HistoryPage {
                 }
             }));
         }
-        this.bind_widgets(retry_btn, search_btn);
+        this.bind_widgets(retry_btn);
         this.bind_manage();
         this
     }
@@ -576,7 +559,7 @@ impl HistoryPage {
         crate::toasts::show(&self.toasts, message);
     }
 
-    fn bind_widgets(self: &Rc<Self>, retry_btn: gtk4::Button, search_btn: gtk4::ToggleButton) {
+    fn bind_widgets(self: &Rc<Self>, retry_btn: gtk4::Button) {
         {
             let this = Rc::downgrade(self);
             self.nav_page.connect_map(move |_| {
@@ -609,14 +592,6 @@ impl HistoryPage {
         }
         {
             let this = Rc::downgrade(self);
-            search_btn.connect_toggled(move |btn| {
-                if let Some(this) = this.upgrade() {
-                    this.search_bar.set_search_mode(btn.is_active());
-                }
-            });
-        }
-        {
-            let this = Rc::downgrade(self);
             self.search_entry.connect_activate(move |entry| {
                 if let Some(this) = this.upgrade() {
                     this.on_search_activate(&entry.text());
@@ -630,19 +605,6 @@ impl HistoryPage {
                     this.on_search_changed(&entry.text());
                 }
             });
-        }
-        {
-            let this = Rc::downgrade(self);
-            self.search_bar
-                .connect_search_mode_enabled_notify(move |bar| {
-                    if let Some(this) = this.upgrade() {
-                        let enabled = bar.is_search_mode();
-                        if this.search_btn.is_active() != enabled {
-                            this.search_btn.set_active(enabled);
-                        }
-                        this.on_search_mode(enabled);
-                    }
-                });
         }
         {
             let this = Rc::downgrade(self);
@@ -673,18 +635,6 @@ impl HistoryPage {
 
     fn on_search_changed(self: &Rc<Self>, text: &str) {
         if !text.trim().is_empty() {
-            return;
-        }
-        self.clear_search();
-    }
-
-    fn on_search_mode(self: &Rc<Self>, enabled: bool) {
-        // Search spans every category: hide the chips and the per-category
-        // clear while the bar is open.
-        self.chip_bar.set_visible(!enabled);
-        self.clear_action
-            .set_enabled(!enabled && !self.clearing.get());
-        if enabled {
             return;
         }
         self.clear_search();
@@ -853,7 +803,7 @@ impl HistoryPage {
             };
             this.clearing.set(false);
             this.clear_action
-                .set_enabled(!this.search_bar.is_search_mode());
+                .set_enabled(this.model.borrow().keyword().is_empty());
             let cleared = match result {
                 Ok((cleared, Ok(()))) => {
                     this.toast("已清空观看记录");
@@ -882,6 +832,8 @@ impl HistoryPage {
             model.set_keyword(keyword);
             model.restart();
         }
+        self.clear_action
+            .set_enabled(!self.clearing.get() && self.model.borrow().keyword().is_empty());
         self.reload_list();
     }
 
@@ -902,12 +854,8 @@ impl HistoryPage {
     fn park_focus(&self) {
         let focus = self.nav_page.root().and_then(|root| RootExt::focus(&root));
         if focus.is_some_and(|widget| widget.is_ancestor(&self.stack)) {
-            if self.search_bar.is_search_mode() {
-                self.search_entry.grab_focus();
-                self.search_entry.set_position(-1);
-            } else {
-                self.search_btn.grab_focus();
-            }
+            self.search_entry.grab_focus();
+            self.search_entry.set_position(-1);
         }
     }
 
@@ -971,8 +919,14 @@ impl HistoryPage {
         if self.items.n_items() > 0 {
             self.status_spinner.stop();
             self.stack.set_visible_child_name("list");
-        } else if self.model.borrow().end() {
-            self.show_status_empty();
+        } else {
+            if self.model.borrow().end() {
+                self.show_status_empty();
+            } else {
+                // A search page may contain only other categories. The status
+                // view has no viewport, so fetch again without scroll autofill.
+                self.load_page();
+            }
             return;
         }
         if self.model.borrow().can_autofill() {
@@ -1216,49 +1170,83 @@ impl HistoryPage {
         });
     }
 
-    fn start_remove(self: &Rc<Self>, object: &HistoryObject, kid: &str) {
-        if kid.is_empty() {
+    fn start_remove(self: &Rc<Self>, _object: &HistoryObject, kid: &str) {
+        if kid.is_empty() || self.pending_removes.borrow().contains(&kid.to_owned()) {
             return;
         }
-        let Some(obj) = self.find_object(kid) else {
+        let Some((orig_idx, snapshot)) = (0..self.items.n_items()).find_map(|i| {
+            let obj = self.items.item(i).and_downcast::<HistoryObject>()?;
+            (obj.item().delete_kid().as_deref() == Some(kid)).then_some((i, obj))
+        }) else {
             return;
         };
-        if obj.busy() {
+        if snapshot.busy() {
             return;
         }
-        obj.set_busy(true);
-        let client = self.client.clone();
-        let kid = kid.to_owned();
-        let busy_object = object.clone();
-        let this = Rc::downgrade(self);
-        crate::runtime::spawn_for_identity(async move {
-            let del_kid = kid.clone();
-            let result = runtime::spawn(async move { client.history_del(&del_kid).await }).await;
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            match result {
-                Ok(Ok(())) => {
-                    this.remove_kid(&kid);
-                    if this.items.n_items() == 0 {
-                        if this.model.borrow().end() {
-                            this.show_status_empty();
-                        } else {
-                            this.load_page();
-                        }
-                    }
-                }
-                Ok(Err(e)) => {
-                    this.clear_busy(&kid, &busy_object);
-                    this.toast(&history_error_message(&e));
-                }
-                Err(e) => {
-                    this.clear_busy(&kid, &busy_object);
-                    this.toast("后台任务失败");
-                    tracing::warn!(error = %e, "history del join failed");
+        let generation = self.model.borrow().generation();
+        if self.items.n_items() == 1 {
+            self.park_focus();
+        }
+        self.items.remove_at(orig_idx);
+        self.pending_removes.borrow_mut().insert(kid.to_owned());
+        let pending = crate::toasts::PendingRemoval::new(&self.pending_removes, kid.to_owned());
+        if self.items.n_items() == 0 {
+            if self.model.borrow().end() {
+                self.show_status_empty();
+            } else {
+                self.load_page();
+            }
+        }
+        let page = Rc::downgrade(self);
+        let on_undo = {
+            let page = page.clone();
+            let snapshot = snapshot.clone();
+            let pending = Rc::clone(&pending);
+            move || {
+                pending.finish();
+                if let Some(page) = page.upgrade() {
+                    page.restore_removed(orig_idx, &snapshot, generation);
                 }
             }
-        });
+        };
+        let client = self.client.clone();
+        let overlay = self.toasts.downgrade();
+        let del_kid = kid.to_owned();
+        let on_commit = move || {
+            let task = runtime::spawn(async move { client.history_del(&del_kid).await });
+            runtime::spawn_for_identity(async move {
+                let message = match task.await {
+                    Ok(Ok(())) => {
+                        pending.finish();
+                        return;
+                    }
+                    Ok(Err(e)) => history_error_message(&e),
+                    Err(_) => "后台任务失败".to_owned(),
+                };
+                pending.finish();
+                if let Some(page) = page.upgrade() {
+                    page.restore_removed(orig_idx, &snapshot, generation);
+                    page.toast(&message);
+                } else if let Some(overlay) = overlay.upgrade() {
+                    crate::toasts::show(&overlay, &message);
+                }
+            });
+        };
+        crate::toasts::show_with_undo(&self.toasts, "已删除观看记录", "撤销", on_undo, on_commit);
+    }
+
+    fn restore_removed(&self, orig_idx: u32, obj: &HistoryObject, generation: u32) {
+        if self.model.borrow().generation() != generation
+            || self
+                .find_object(&obj.item().delete_kid().unwrap_or_default())
+                .is_some()
+        {
+            return;
+        }
+        self.items
+            .insert_at(orig_idx.min(self.items.n_items()), obj.clone());
+        self.status_spinner.stop();
+        self.stack.set_visible_child_name("list");
     }
 
     fn find_object(&self, kid: &str) -> Option<HistoryObject> {
@@ -1272,26 +1260,16 @@ impl HistoryPage {
         None
     }
 
+    #[cfg(test)]
     fn remove_kid(&self, kid: &str) {
-        let n = self.items.n_items();
-        if n == 1 {
-            self.park_focus();
+        if let Some(i) = (0..self.items.n_items()).find(|&i| {
+            self.items
+                .item(i)
+                .and_downcast::<HistoryObject>()
+                .is_some_and(|obj| obj.item().delete_kid().as_deref() == Some(kid))
+        }) {
+            self.items.remove_at(i);
         }
-        for i in 0..n {
-            if let Some(obj) = self.items.item(i).and_downcast::<HistoryObject>()
-                && obj.item().delete_kid().as_deref() == Some(kid)
-            {
-                self.items.remove_at(i);
-                break;
-            }
-        }
-    }
-
-    fn clear_busy(&self, kid: &str, object: &HistoryObject) {
-        if let Some(obj) = self.find_object(kid) {
-            obj.set_busy(false);
-        }
-        object.set_busy(false);
     }
 
     fn show_status_loading(&self) {
@@ -1736,6 +1714,114 @@ mod tests {
     }
 
     #[test]
+    fn search_results_respect_all_category_businesses() {
+        let businesses = [
+            "archive",
+            "pgc",
+            "cheese",
+            "live",
+            "article",
+            "article-list",
+            "unknown",
+        ];
+        for kind in HistoryKind::ALL {
+            let mut model = HistoryModel::new();
+            model.set_keyword("关键词");
+            model.set_kind(kind);
+            model.restart();
+            let rows = businesses
+                .iter()
+                .enumerate()
+                .map(|(i, business)| HistoryItem {
+                    business: (*business).into(),
+                    ..item(i as i64 + 1, "av1")
+                })
+                .collect();
+            let ticket = model.begin_load().expect("search ticket");
+            let fresh = model
+                .loaded_search(ticket, search_page(rows, 7))
+                .expect("fresh");
+            let actual: Vec<_> = fresh.iter().map(|item| item.business.as_str()).collect();
+            let expected: &[&str] = match kind {
+                HistoryKind::All => &businesses,
+                HistoryKind::Archive => &["archive", "pgc", "cheese"],
+                HistoryKind::Live => &["live"],
+                HistoryKind::Article => &["article", "article-list"],
+            };
+            assert_eq!(actual, expected, "search category {kind:?}");
+            assert_eq!(model.keyword(), "关键词");
+            assert_eq!(model.kind(), kind);
+        }
+    }
+
+    #[test]
+    fn category_filtered_search_pages_continue_until_a_match_or_server_end() {
+        let mut model = HistoryModel::new();
+        model.set_keyword("关键词");
+        model.set_kind(HistoryKind::Live);
+        model.restart();
+        for page_number in 1..=4 {
+            let ticket = model.begin_load().expect("next search page");
+            assert_eq!(ticket.page, page_number);
+            let fresh = model
+                .loaded_search(
+                    ticket,
+                    search_page(vec![item(i64::from(page_number), "av1")], 100),
+                )
+                .expect("fresh");
+            assert!(
+                fresh.is_empty(),
+                "archive row is outside the selected category"
+            );
+            assert!(
+                !model.end(),
+                "filtered pages must not trigger the duplicate-page limit"
+            );
+            assert!(model.can_autofill());
+        }
+        let ticket = model.begin_load().expect("last search page");
+        let fresh = model
+            .loaded_search(
+                ticket,
+                search_page(
+                    vec![HistoryItem {
+                        business: "live".into(),
+                        ..item(5, "live:5")
+                    }],
+                    100,
+                ),
+            )
+            .expect("fresh");
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].business, "live");
+        assert!(model.end(), "server total still ends pagination");
+    }
+
+    #[test]
+    fn switching_category_keeps_search_and_clearing_search_keeps_category() {
+        let mut model = HistoryModel::new();
+        model.set_keyword("关键词");
+        let stale = model.begin_load().expect("old category");
+        model.set_kind(HistoryKind::Article);
+        model.restart();
+        assert_eq!(model.keyword(), "关键词");
+        assert!(
+            model
+                .loaded_search(stale, search_page(vec![item(1, "av1")], 1))
+                .is_none()
+        );
+        let ticket = model.begin_load().expect("new category");
+        assert_eq!(ticket.kind, HistoryKind::Article);
+        assert_eq!(ticket.page, 1);
+        model.set_keyword("");
+        model.restart();
+        let ticket = model.begin_load().expect("cursor list after clearing");
+        assert_eq!(ticket.kind, HistoryKind::Article);
+        assert_eq!(ticket.cursor, HistoryCursor::default());
+        assert_eq!(model.kind(), HistoryKind::Article);
+    }
+
+    #[test]
     fn search_empty_page_ends_despite_huge_total() {
         let mut m = HistoryModel::new();
         m.set_keyword("稿件");
@@ -1927,18 +2013,23 @@ mod tests {
                 .expect("grid parent")
                 .is::<adw::ClampScrollable>()
         );
+        let search_clamp = page_ui.search_entry.parent().expect("search clamp");
+        assert!(search_clamp.is::<adw::Clamp>());
+        assert!(
+            search_clamp
+                .ancestor(adw::HeaderBar::static_type())
+                .is_some()
+        );
         assert!(
             page_ui
-                .search_bar
-                .child()
-                .is_some_and(|c| c.is::<adw::Clamp>()),
-            "SearchBar wraps adw::Clamp(520)"
+                .search_entry
+                .ancestor(gtk4::SearchBar::static_type())
+                .is_none()
         );
-        // Top bar order: SearchBar -> Banner -> chip_bar.
-        let search_next = page_ui.search_bar.next_sibling().expect("after search_bar");
-        assert_eq!(search_next, *page_ui.banner.upcast_ref::<gtk4::Widget>());
-        let banner_next = page_ui.banner.next_sibling().expect("after banner");
-        assert_eq!(banner_next, *page_ui.chip_bar.upcast_ref::<gtk4::Widget>());
+        // The banner and chips remain together below the header search field.
+        let chip_bar = page_ui.banner.next_sibling().expect("category bar");
+        assert!(chip_bar.has_css_class(crate::theme::LIBRARY_CHIP_BAR));
+        assert!(chip_bar.is_visible());
 
         let nav = adw::NavigationView::new();
         nav.set_animate_transitions(false);
@@ -1987,6 +2078,16 @@ mod tests {
         spin(20);
         assert_eq!(page_ui.items.n_items(), 4);
         assert_eq!(page_ui.items.section(1), (1, 3));
+        let snapshot = page_ui.find_object("archive_2").unwrap();
+        page_ui.start_remove(&snapshot, "archive_2");
+        assert!(page_ui.find_object("archive_2").is_none());
+        let undo = crate::toasts::undo_toast_for_test(&toasts);
+        undo.emit_by_name::<()>("button-clicked", &[]);
+        undo.dismiss();
+        assert_eq!(page_ui.items.n_items(), 4);
+        assert_eq!(page_ui.items.section(1), (1, 3));
+        assert!(page_ui.pending_removes.borrow().is_empty());
+        spin(900);
         fn collect_section_headers(w: &gtk4::Widget, out: &mut Vec<(String, bool)>) {
             if let Some(lbl) = w.downcast_ref::<gtk4::Label>()
                 && lbl.has_css_class(crate::theme::LIBRARY_SECTION_HEADER)
@@ -2140,7 +2241,7 @@ mod tests {
         assert_eq!(frames.get(), 0, "idle HistoryPage draws nothing");
         win.close();
 
-        // Separate 1280px window verifies 520px SearchEntry & ToggleButton sync.
+        // Separate 1280px window verifies the permanent 520px header search field.
         let wide_toasts = adw::ToastOverlay::new();
         let wide_page = HistoryPage::new_offline(client, cache, wide_toasts.clone());
         let wide_win = adw::ApplicationWindow::builder()
@@ -2151,13 +2252,17 @@ mod tests {
         wide_toasts.set_child(Some(wide_page.nav_page()));
         wide_win.present();
         run_ms(100);
-        wide_page.search_btn.set_active(true);
-        run_ms(200);
-        assert!(wide_page.search_bar.is_search_mode());
+        assert!(wide_page.search_entry.is_mapped());
         assert_eq!(wide_page.search_entry.width(), 506);
-        wide_page.search_bar.set_search_mode(false);
-        run_ms(150);
-        assert!(!wide_page.search_btn.is_active());
+        assert_eq!(
+            wide_page.search_entry.height(),
+            wide_page
+                .search_entry
+                .measure(gtk4::Orientation::Vertical, -1)
+                .1,
+            "header search keeps its natural height instead of filling a search bar"
+        );
+        assert!(wide_page.chips.iter().all(|(chip, _)| chip.is_mapped()));
         wide_win.close();
         assert_eq!(
             criticals.load(Ordering::Relaxed),

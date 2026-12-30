@@ -117,7 +117,7 @@ impl CreatorButton {
             *self.request_url.borrow_mut() = None;
             return;
         }
-        let url = bili_api::cover_url(face, 40, 40);
+        let url = crate::cover_cache::avatar_url(face);
         *self.request_url.borrow_mut() = Some(url.clone());
         let weak = Rc::downgrade(self);
         let guard = url.clone();
@@ -126,7 +126,7 @@ impl CreatorButton {
                 && this.request_url.borrow().as_deref() == Some(guard.as_str())
                 && let Some(texture) = texture
             {
-                this.avatar.set_custom_image(Some(texture));
+                crate::cover_cache::set_avatar_image(&this.avatar, texture);
             }
         });
     }

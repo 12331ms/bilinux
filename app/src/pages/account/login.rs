@@ -210,6 +210,7 @@ impl AccountInner {
         self.opening.set(false);
         self.mid.set(0);
         self.uname.borrow_mut().clear();
+        *self.avatar_url.borrow_mut() = None;
         self.has_saved_accounts.set(false);
         clear_children(&self.widgets.picker.rows);
         self.sync_picker();

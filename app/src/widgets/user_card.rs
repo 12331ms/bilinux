@@ -325,7 +325,7 @@ impl UserCard {
             return;
         }
         // Avatars are square; the suffix only bounds the download size.
-        let url = bili_api::cover_url(avatar_url, 96, 96);
+        let url = crate::cover_cache::avatar_url(avatar_url);
         *imp.request_url.borrow_mut() = Some(url.clone());
         let alive_weak = self.downgrade();
         let alive_guard = url.clone();
@@ -343,7 +343,7 @@ impl UserCard {
                     && card.imp().request_url.borrow().as_deref() == Some(guard.as_str())
                     && let Some(texture) = texture
                 {
-                    card.imp().avatar.set_custom_image(Some(texture));
+                    crate::cover_cache::set_avatar_image(&card.imp().avatar, texture);
                 }
             },
         );

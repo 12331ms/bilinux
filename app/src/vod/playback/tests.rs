@@ -277,6 +277,8 @@ impl LocalMock {
     pub(crate) fn client(&self) -> Client {
         Client::new(ClientConfig {
             api_base: self.origin.clone(),
+            vc_api_base: self.origin.clone(),
+            message_base: self.origin.clone(),
             passport_base: self.origin.clone(),
             www_base: self.origin.clone(),
             live_api_base: self.origin.clone(),

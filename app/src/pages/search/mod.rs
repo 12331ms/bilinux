@@ -53,6 +53,7 @@ use crate::pages::home::{FEED_GRID, FeedObject, GridOptions, build_grid, install
 use crate::runtime;
 use crate::search_history::{self, Edit, SearchHistory};
 use crate::tab_open::TabOpenHooks;
+#[cfg(test)]
 use crate::theme;
 use crate::vod::{self, VodRequest};
 use crate::widgets::chips::group_chip;
@@ -213,7 +214,8 @@ pub struct SearchPage {
     open_gen: Cell<u64>,
     // Empty-entry view, history and search words.
     home: SearchHome,
-    history: RefCell<SearchHistory>,
+    history: Rc<RefCell<SearchHistory>>,
+    pending_history_clears: Rc<RefCell<std::collections::HashSet<u64>>>,
     /// `None`: in memory only (tests).
     history_path: Option<PathBuf>,
     /// `Some` while the file is still loading on the blocking pool: edits
@@ -270,21 +272,11 @@ impl SearchPage {
     ) -> Rc<Self> {
         install_css();
 
-        let entry = gtk4::SearchEntry::builder()
-            .placeholder_text("BV 号、链接或关键词，回车")
-            .text(keyword)
-            .hexpand(true)
-            .max_width_chars(80)
-            .css_classes([theme::LIBRARY_SEARCH])
-            .build();
+        let entry = crate::widgets::search_entry::new("BV 号、链接或关键词，回车");
+        entry.set_text(keyword);
         let spinner = gtk4::Spinner::builder().visible(false).build();
         let header = crate::widgets::page_chrome::header_bar();
-        let entry_clamp = adw::Clamp::builder()
-            .maximum_size(520)
-            .tightening_threshold(520)
-            .hexpand(true)
-            .child(&entry)
-            .build();
+        let entry_clamp = crate::widgets::search_entry::clamp(&entry);
         header.set_title_widget(Some(&entry_clamp));
         header.pack_end(&spinner);
 
@@ -563,7 +555,8 @@ impl SearchPage {
             suppress_filters: Cell::new(false),
             open_gen: Cell::new(0),
             home,
-            history: RefCell::new(SearchHistory::default()),
+            history: Rc::default(),
+            pending_history_clears: Rc::default(),
             history_pending: RefCell::new(env.history_path.as_ref().map(|_| Vec::new())),
             history_path: env.history_path,
             words_requested: Cell::new(false),
@@ -1774,7 +1767,7 @@ impl SearchPage {
                     // Focus sits on 清空, which hides with the block.
                     this.entry.grab_focus();
                     this.entry.set_position(-1);
-                    this.edit_history(Edit::Clear);
+                    this.clear_history_with_undo();
                 }
             });
         }
@@ -1897,6 +1890,55 @@ impl SearchPage {
         }
     }
 
+    fn clear_history_with_undo(self: &Rc<Self>) {
+        let words = self.history.borrow().words().to_vec();
+        if words.is_empty() {
+            return;
+        }
+        self.history.borrow_mut().clear();
+        if let Some(edits) = self.history_pending.borrow_mut().as_mut() {
+            edits.push(Edit::Clear);
+        }
+        self.home.set_history(&[]);
+        let key = search_history::next_seq();
+        self.pending_history_clears.borrow_mut().insert(key);
+        let pending = crate::toasts::PendingRemoval::new(&self.pending_history_clears, key);
+        let page = Rc::downgrade(self);
+        let history = Rc::clone(&self.history);
+        let path = self.history_path.clone();
+        let on_undo = {
+            let page = page.clone();
+            let pending = Rc::clone(&pending);
+            move || {
+                pending.finish();
+                if let Some(page) = page.upgrade() {
+                    page.history.borrow_mut().restore_older(&words);
+                    if let Some(edits) = page.history_pending.borrow_mut().as_mut() {
+                        let current = page.history.borrow().words().to_vec();
+                        edits.push(Edit::Clear);
+                        edits.extend(current.into_iter().rev().map(Edit::Push));
+                    }
+                    page.history_changed();
+                }
+            }
+        };
+        let on_commit = move || {
+            pending.finish();
+            if let Some(page) = page.upgrade() {
+                page.history_changed();
+            } else if let Some(path) = path {
+                let snapshot = history.borrow().clone();
+                let seq = search_history::next_seq();
+                runtime::spawn_blocking(move || {
+                    if let Err(e) = search_history::save(&path, &snapshot, seq) {
+                        tracing::warn!(error = %e, "search history save failed");
+                    }
+                });
+            }
+        };
+        crate::toasts::show_with_undo(&self.toasts, "已清空搜索历史", "撤销", on_undo, on_commit);
+    }
+
     /// Read the file on the blocking pool, then replay the edits made in
     /// the meantime on top of it (saving if they changed it).
     fn load_history(self: &Rc<Self>) {
@@ -1935,6 +1977,9 @@ impl SearchPage {
     fn history_changed(&self) {
         let snapshot = self.history.borrow().clone();
         self.home.set_history(snapshot.words());
+        if !self.pending_history_clears.borrow().is_empty() {
+            return;
+        }
         let Some(path) = self.history_path.clone() else {
             return;
         };
@@ -2255,7 +2300,7 @@ mod tests {
         identity_reset_returns_to_a_fresh_page();
         entry_width_520_at_1280_and_shrinks_at_480();
         breakpoints_cascade_up_card_filter_bar_and_user_columns();
-        hot_grid_is_column_major_and_top_three_accented();
+        hot_list_is_ranked_and_top_three_accented();
         empty_state_clear_filters_button_resets_and_reloads();
         hidden_tab_and_hot_spinners_stay_stopped_when_not_visible();
         logged_out_short_link_resolves_article_gates_video_and_handles_reset();
@@ -2727,7 +2772,10 @@ mod tests {
         // Logged out: the gate stops the search and nothing is recorded.
         page.search_word("原神");
         assert!(page.home.history_words().is_empty());
-        assert!(!page.home.history_visible(), "no history, no block");
+        assert!(
+            !page.home.history_visible(),
+            "no history, show empty record list"
+        );
         page.set_logged_in(true);
         page.search_word("原神");
         page.search_word("影视飓风");
@@ -2775,6 +2823,14 @@ mod tests {
         spin(10);
         assert!(page.home.history_words().is_empty());
         assert!(!page.home.history_visible());
+        page.record_history("新输入");
+        let undo = crate::toasts::undo_toast_for_test(&page.toasts);
+        undo.emit_by_name::<()>("button-clicked", &[]);
+        undo.dismiss();
+        assert_eq!(page.home.history_words(), ["新输入", "原神", "影视飓风"]);
+        page.home.clear_btn.emit_clicked();
+        crate::toasts::flush_undo_toasts_on(&page.toasts);
+        assert!(page.pending_history_clears.borrow().is_empty());
         // Empty Enter searches the default word.
         page.default_word.replace(Some(DefaultWord {
             show_name: "默认展示".into(),
@@ -2984,7 +3040,7 @@ mod tests {
         w_720.close();
     }
 
-    fn hot_grid_is_column_major_and_top_three_accented() {
+    fn hot_list_is_ranked_and_top_three_accented() {
         let (page, win) = page_in_window();
         let words: Vec<bili_api::HotWord> = (1..=10)
             .map(|i| bili_api::HotWord {
@@ -3004,13 +3060,13 @@ mod tests {
             .and_downcast::<gtk4::Button>()
             .expect("0,4");
         let sixth = grid
-            .child_at(1, 0)
+            .child_at(0, 5)
             .and_downcast::<gtk4::Button>()
-            .expect("1,0");
+            .expect("0,5");
         let tenth = grid
-            .child_at(1, 4)
+            .child_at(0, 9)
             .and_downcast::<gtk4::Button>()
-            .expect("1,4");
+            .expect("0,9");
         let label_texts = |btn: &gtk4::Button| -> (String, bool, String) {
             let bx = btn.child().and_downcast::<gtk4::Box>().expect("box");
             let rank = bx

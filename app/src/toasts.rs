@@ -3,7 +3,8 @@
 //! presentation (`crate::presentation`). Main thread only.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::rc::{Rc, Weak};
 
 use gtk4::glib;
@@ -19,6 +20,42 @@ type OneShot = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
 /// Single-slot toast handle shared across repeated messages of one kind so a
 /// newer message replaces the previous one instead of queueing behind it.
 pub type ToastSlot = Rc<RefCell<Option<adw::Toast>>>;
+
+/// Plain feedback expires without a frame-driven countdown widget.
+pub const PLAIN_TOAST_TIMEOUT_SECS: u32 = 3;
+
+/// Release deduplication state even when an identity switch discards callbacks.
+pub struct PendingRemoval<K: Eq + Hash> {
+    pending: Rc<RefCell<HashSet<K>>>,
+    key: K,
+}
+
+impl<K: Eq + Hash> PendingRemoval<K> {
+    pub fn new(pending: &Rc<RefCell<HashSet<K>>>, key: K) -> Rc<Self> {
+        Rc::new(Self {
+            pending: Rc::clone(pending),
+            key,
+        })
+    }
+
+    pub fn finish(&self) {
+        self.pending.borrow_mut().remove(&self.key);
+    }
+}
+
+impl<K: Eq + Hash> Drop for PendingRemoval<K> {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+fn make_plain_toast(message: &str, timeout_secs: u32) -> adw::Toast {
+    adw::Toast::builder()
+        .title(message)
+        .use_markup(false)
+        .timeout(timeout_secs)
+        .build()
+}
 
 struct OverlayEntry {
     id: u64,
@@ -169,15 +206,28 @@ fn make_timed_toast(message: &str, duration_ms: u64) -> (adw::Toast, ToastCountd
     (toast, countdown)
 }
 
-/// Shows `message` as a timed toast with a countdown ring on `overlay`
+/// Shows `message` as plain, short-lived feedback on `overlay`
 /// (instead of `add_toast`, so the count stays right).
 pub fn show(overlay: &adw::ToastOverlay, message: &str) {
-    let (toast, _countdown) = make_timed_toast(message, DEFAULT_TOAST_TIMEOUT_MS);
+    let toast = make_plain_toast(message, PLAIN_TOAST_TIMEOUT_SECS);
     add(overlay, toast);
 }
 
 /// [`show`] with a button; `on_click` runs when it is pressed.
 pub fn show_with_button(
+    overlay: &adw::ToastOverlay,
+    message: &str,
+    label: &str,
+    on_click: impl Fn() + 'static,
+) {
+    let toast = make_plain_toast(message, PLAIN_TOAST_TIMEOUT_SECS);
+    toast.set_button_label(Some(label));
+    toast.connect_button_clicked(move |_| on_click());
+    add(overlay, toast);
+}
+
+/// Immediate action with a time-limited reversal (for example, blocking danmaku).
+pub fn show_countdown_with_button(
     overlay: &adw::ToastOverlay,
     message: &str,
     label: &str,
@@ -413,8 +463,7 @@ pub fn show_countdown_action(
 /// [`show`] that stays until the caller `dismiss`es the returned toast
 /// (`timeout = 0`), with no countdown ring or animation.
 pub fn show_persistent(overlay: &adw::ToastOverlay, message: &str) -> adw::Toast {
-    let toast = adw::Toast::new(message);
-    toast.set_timeout(0);
+    let toast = make_plain_toast(message, 0);
     add(overlay, toast.clone());
     toast
 }
@@ -428,8 +477,7 @@ pub fn show_persistent_with_button(
     label: &str,
     on_click: impl Fn() + 'static,
 ) -> adw::Toast {
-    let toast = adw::Toast::new(message);
-    toast.set_timeout(0);
+    let toast = make_plain_toast(message, 0);
     toast.set_button_label(Some(label));
     toast.connect_button_clicked(move |_| on_click());
     add(overlay, toast.clone());
@@ -450,7 +498,7 @@ pub fn show_replacing(
     if let Some(old) = old {
         old.dismiss();
     }
-    let (toast, _countdown) = make_timed_toast(message, DEFAULT_TOAST_TIMEOUT_MS);
+    let toast = make_plain_toast(message, PLAIN_TOAST_TIMEOUT_SECS);
     add(overlay, toast.clone());
     *slot.borrow_mut() = Some(toast);
 }
@@ -467,11 +515,24 @@ pub fn show_replacing_with_button(
     if let Some(old) = old {
         old.dismiss();
     }
-    let (toast, _countdown) = make_timed_toast(message, DEFAULT_TOAST_TIMEOUT_MS);
+    let toast = make_plain_toast(message, PLAIN_TOAST_TIMEOUT_SECS);
     toast.set_button_label(Some(label));
     toast.connect_button_clicked(move |_| on_click());
     add(overlay, toast.clone());
     *slot.borrow_mut() = Some(toast);
+}
+
+#[cfg(test)]
+pub(crate) fn undo_toast_for_test(overlay: &adw::ToastOverlay) -> adw::Toast {
+    PENDING_UNDO
+        .with(|list| {
+            list.borrow()
+                .iter()
+                .rev()
+                .find(|entry| entry.overlay_key == overlay_key(overlay))
+                .and_then(|entry| entry.toast.upgrade())
+        })
+        .expect("pending undo toast")
 }
 
 #[cfg(test)]
@@ -868,6 +929,61 @@ mod tests {
         };
         subscribe(&sub);
         assert!(!any());
+
+        // Plain feedback has no countdown, replaces synchronously, and rests at zero paints.
+        let plain = make_plain_toast("Tom & <Jerry>", PLAIN_TOAST_TIMEOUT_SECS);
+        assert!(!plain.uses_markup());
+        assert_eq!(plain.timeout(), 3);
+        assert!(plain.custom_title().is_none());
+        show(&overlay, "普通提示");
+        run_ms(900);
+        frames.set(0);
+        run_ms(500);
+        assert_eq!(frames.get(), 0);
+        spin_until(4_000, &|| !any());
+        let slot = RefCell::new(None);
+        show_replacing(&overlay, "旧提示", &slot);
+        let old = slot.borrow().clone().unwrap();
+        let dismissed = Rc::new(Cell::new(false));
+        let flag = Rc::clone(&dismissed);
+        old.connect_dismissed(move |_| flag.set(true));
+        show_replacing(&overlay, "新提示", &slot);
+        let new = slot.borrow().clone().unwrap();
+        assert!(
+            dismissed.get(),
+            "old feedback is dismissed before adding the replacement"
+        );
+        assert_eq!(LIVE.with(Cell::get), 1);
+        assert!(old.custom_title().is_none() && new.custom_title().is_none());
+        assert_eq!(new.title().as_deref(), Some("新提示"));
+        run_ms(900);
+        frames.set(0);
+        run_ms(500);
+        assert_eq!(frames.get(), 0);
+        new.dismiss();
+        run_ms(900);
+        events.borrow_mut().clear();
+        let clicks = Rc::new(Cell::new(0));
+        let count = Rc::clone(&clicks);
+        show_countdown_with_button(&overlay, "已屏蔽", "撤销", move || {
+            count.set(count.get() + 1)
+        });
+        run_ms(300);
+        let countdown = crate::pages::settings::tests::descendants(overlay.upcast_ref())
+            .into_iter()
+            .find_map(|w| w.downcast::<ToastCountdown>().ok())
+            .expect("countdown button ring");
+        countdown.set_paused(true);
+        run_ms(900);
+        frames.set(0);
+        run_ms(300);
+        assert_eq!(frames.get(), 0);
+        assert!(!countdown.is_ticking());
+        countdown.set_paused(false);
+        spin_until(6_000, &|| !any());
+        assert_eq!(clicks.get(), 0);
+        run_ms(900);
+        events.borrow_mut().clear();
 
         // 1. Timed toast counts down and auto-dismisses; queued toast does NOT
         // tick before it is mapped.

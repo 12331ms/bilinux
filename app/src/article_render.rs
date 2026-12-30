@@ -23,7 +23,7 @@ use crate::cover_cache::{CoverCache, decode_cover};
 use crate::rich_text::push_escaped;
 use crate::runtime;
 use crate::theme;
-use crate::widgets::article_embed_card::{ArticleEmbedCard, EMBED_COVER_RATIO, EMBED_COVER_W};
+use crate::widgets::article_embed_card::ArticleEmbedCard;
 use crate::widgets::dyn_pics::{self, PicTile};
 
 /// Scheme of body links: `bilinux-article:N` indexes the label's link
@@ -32,8 +32,6 @@ const LINK_SCHEME: &str = "bilinux-article";
 const NO_TARGET: &str = "-";
 /// Left margin per indent / list nesting level (the web page's 22px).
 const INDENT_PX: i32 = 22;
-/// Card-cover request sizes are rounded up to this step (device px).
-const CARD_COVER_STEP: u32 = 60;
 /// Corner radius of single body pictures and top images (matches the CSS).
 const PIC_RADIUS: f32 = 10.0;
 /// Corner radius of gallery grid tiles.
@@ -488,22 +486,29 @@ fn roman(n: u32) -> String {
 }
 
 /// Request width (device px) of a single body picture: the column width
-/// rule of `dyn_pics`, also kept under the CDN height cap.
+/// rule of `dyn_pics`, also kept under the CDN height cap. Returns `0` for
+/// the bare original when no resize/cap is needed.
 pub fn pic_request_width(scale: f64, width: u32, height: u32) -> u32 {
     let w = dyn_pics::single_request_width(scale, width);
-    if width == 0 || height == 0 {
+    if width == 0 || height == 0 || u64::from(height) <= CDN_MAX_HEIGHT {
         return w;
     }
-    let cap = CDN_MAX_HEIGHT * u64::from(width) / u64::from(height);
-    u32::try_from(cap).map_or(w, |cap| w.min(cap)).max(1)
+    let cap = u32::try_from(CDN_MAX_HEIGHT * u64::from(width) / u64::from(height))
+        .unwrap_or(u32::MAX)
+        .max(1);
+    if w == 0 { cap } else { w.min(cap).max(1) }
 }
 
-/// Request size of a 16:10 embedded card cover (device px).
+/// Request size bucket of a 16:10 embedded card cover (device px).
 fn card_cover_px(scale: f64) -> (u32, u32) {
-    let w = (f64::from(EMBED_COVER_W) * scale.max(1.0)).ceil() as u32;
-    let w = w.div_ceil(CARD_COVER_STEP) * CARD_COVER_STEP;
-    let h = (f64::from(w) / EMBED_COVER_RATIO).round() as u32;
-    (w, h)
+    let scale = scale.max(1.0);
+    if scale <= 1.25 {
+        (360, 225)
+    } else if scale <= 1.75 {
+        (480, 300)
+    } else {
+        (640, 400)
+    }
 }
 
 fn xalign(align: Align) -> f32 {
@@ -1811,9 +1816,9 @@ mod tests {
 
     #[test]
     fn pic_width_keeps_column_rule_and_height_cap() {
-        assert_eq!(pic_request_width(1.0, 0, 0), 720);
-        assert_eq!(pic_request_width(2.0, 1000, 500), 1000);
-        assert_eq!(pic_request_width(2.0, 520, 2), 520, "thin divider");
+        assert_eq!(pic_request_width(1.0, 0, 0), 960);
+        assert_eq!(pic_request_width(2.0, 1000, 500), 0);
+        assert_eq!(pic_request_width(2.0, 520, 2), 0, "thin divider");
         // 1000×40000 long picture: 16000 × 1000 / 40000 = 400.
         assert_eq!(pic_request_width(2.0, 1000, 40000), 400);
         assert_eq!(pic_request_width(1.0, 1, 100_000), 1, "never 0 (original)");
@@ -1833,9 +1838,9 @@ mod tests {
 
     #[test]
     fn card_cover_px_rounds_up() {
-        assert_eq!(card_cover_px(1.0), (240, 150));
-        assert_eq!(card_cover_px(1.25), (240, 150));
-        assert_eq!(card_cover_px(1.5), (300, 188));
-        assert_eq!(card_cover_px(2.0), (420, 263));
+        assert_eq!(card_cover_px(1.0), (360, 225));
+        assert_eq!(card_cover_px(1.25), (360, 225));
+        assert_eq!(card_cover_px(1.5), (480, 300));
+        assert_eq!(card_cover_px(2.0), (640, 400));
     }
 }

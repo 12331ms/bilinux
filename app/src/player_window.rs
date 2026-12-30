@@ -227,7 +227,7 @@ impl PlayerWindow {
         );
 
         let collapse_btn = tab_bar.collapse_button();
-        collapse_btn.set_margin_start(10);
+        collapse_btn.set_margin_start(18);
         window_header.pack_start(collapse_btn);
 
         body.append(tab_bar.widget());
@@ -1664,9 +1664,9 @@ mod tests {
             .expect("collapse bounds");
         let collapse_cx = collapse_bounds.x() + collapse_bounds.width() * 0.5;
         assert!(
-            (collapse_cx - 32.0).abs() <= 2.0
-                && collapse_bounds.x() + collapse_bounds.width() < 64.0,
-            "collapse button must center over 64px sidebar without crossing seam: {collapse_bounds:?}"
+            (collapse_cx - 40.0).abs() <= 2.0
+                && collapse_bounds.x() + collapse_bounds.width() < 80.0,
+            "collapse button must center over 80px sidebar without crossing seam: {collapse_bounds:?}"
         );
         // `content_host` draws continuous 1 px top + 1 px left L-border.
         let surface_bounds = pw
@@ -1719,7 +1719,7 @@ mod tests {
             "long title inflated full-width player header min width: {min_header_w}"
         );
 
-        // Ctrl+B toggles sidebar collapsed state (240 <-> 64) and persists to appearance.json.
+        // Ctrl+B toggles sidebar collapsed state (272 <-> 80) and persists to appearance.json.
         assert!(!pw.tab_bar.is_collapsed());
         assert_eq!(
             pw.handle_tab_shortcut(gdk::Key::b, gdk::ModifierType::CONTROL_MASK),
