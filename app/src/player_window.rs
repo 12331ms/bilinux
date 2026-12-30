@@ -266,8 +266,12 @@ impl PlayerWindow {
         {
             let weak = Rc::downgrade(&this);
             let fs_id = window.connect_notify_local(Some("fullscreened"), move |w, _| {
-                if let Some(this) = weak.upgrade() {
-                    this.apply_fullscreen_chrome(w.is_fullscreen());
+                // Mounted pages own expansion, including a fullscreen exit
+                // directly into window-fill. Only handle empty windows here.
+                if let Some(this) = weak.upgrade()
+                    && this.active.borrow().is_none()
+                {
+                    this.apply_expanded_chrome(w.is_fullscreen());
                 }
             });
             *this.fullscreen_handler.borrow_mut() = Some((window.downgrade(), fs_id));
@@ -375,14 +379,25 @@ impl PlayerWindow {
         {
             win.disconnect(id);
         }
-        self.tab_bar.teardown();
         self.release_active(unfullscreen);
+        self.apply_expanded_chrome(false);
+        self.tab_bar.teardown();
     }
 
-    fn apply_fullscreen_chrome(&self, fullscreen: bool) {
-        self.window_header.set_visible(!fullscreen);
-        self.tab_bar.set_fullscreen_hidden(fullscreen);
-        if fullscreen {
+    fn expansion_callback(self: &Rc<Self>) -> Rc<dyn Fn(bool)> {
+        let weak = Rc::downgrade(self);
+        Rc::new(move |expanded| {
+            if let Some(this) = weak.upgrade() {
+                // Releasing a tab in OS fullscreen must keep the shell hidden.
+                this.apply_expanded_chrome(expanded || this.is_fullscreen());
+            }
+        })
+    }
+
+    fn apply_expanded_chrome(&self, expanded: bool) {
+        self.window_header.set_visible(!expanded);
+        self.tab_bar.set_fullscreen_hidden(expanded);
+        if expanded {
             self.content_host
                 .add_css_class(crate::theme::PLAYER_SURFACE_FULLSCREEN);
         } else {
@@ -423,7 +438,7 @@ impl PlayerWindow {
         }
         match shortcut {
             TabShortcut::ToggleSidebar => {
-                if self.is_fullscreen() || self.editable_focused() {
+                if !self.window_header.is_visible() || self.editable_focused() {
                     return glib::Propagation::Proceed;
                 }
                 self.toggle_sidebar_collapsed();
@@ -1126,6 +1141,10 @@ impl PlayerWindow {
             if !ok {
                 anyhow::bail!("无法加载所选视频流");
             }
+            // A reused VOD page must reset just like a freshly mounted host.
+            if self.loaded_tab_id() != Some(tab_id) {
+                detail.player_page().reset_window_fill();
+            }
             if let Some(slot) = self.active.borrow_mut().as_mut() {
                 slot.tab_id = tab_id;
             }
@@ -1152,14 +1171,6 @@ impl PlayerWindow {
             Rc::new(move |keyword: String| {
                 if let Some(coord) = coord.upgrade() {
                     coord.open_search_in_main(keyword);
-                }
-            })
-        };
-        let on_fullscreen = {
-            let weak = Rc::downgrade(self);
-            Rc::new(move |fs| {
-                if let Some(this) = weak.upgrade() {
-                    this.apply_fullscreen_chrome(fs);
                 }
             })
         };
@@ -1252,7 +1263,7 @@ impl PlayerWindow {
             on_back: None,
             independent_window_controls: true,
             external_header: true,
-            on_fullscreen: Some(on_fullscreen),
+            on_expanded: Some(self.expansion_callback()),
             on_focus_main: None,
             window: window.clone(),
             own_mid: self.coordinator.own_mid(),
@@ -1315,14 +1326,6 @@ impl PlayerWindow {
                 }
             })
         };
-        let on_fullscreen = {
-            let weak = Rc::downgrade(self);
-            Rc::new(move |fs| {
-                if let Some(this) = weak.upgrade() {
-                    this.apply_fullscreen_chrome(fs);
-                }
-            })
-        };
         let on_title_changed = {
             let weak = Rc::downgrade(self);
             Rc::new(move |title: &str| {
@@ -1347,7 +1350,7 @@ impl PlayerWindow {
             persist_settings: true,
             independent_window_controls: true,
             external_header: true,
-            on_fullscreen: Some(on_fullscreen),
+            on_expanded: Some(self.expansion_callback()),
             on_focus_main: None,
             window: window.clone(),
             toasts: self.toasts.clone(),
@@ -1763,7 +1766,7 @@ mod tests {
 
         // Fullscreen hides full-width header + sidebar (0 px) and removes 1 px L-border;
         // exit restores all three synchronously.
-        pw.apply_fullscreen_chrome(true);
+        pw.apply_expanded_chrome(true);
         assert!(!pw.window_header.is_visible());
         assert!(!pw.tab_bar.widget().is_visible());
         assert!(
@@ -1777,7 +1780,7 @@ mod tests {
         assert_eq!(pw.content_host.width() as f32, fs_bounds.width());
         assert_eq!(pw.content_host.height() as f32, fs_bounds.height());
 
-        pw.apply_fullscreen_chrome(false);
+        pw.apply_expanded_chrome(false);
         assert!(pw.window_header.is_visible());
         assert!(pw.tab_bar.widget().is_visible());
         assert!(

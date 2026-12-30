@@ -11,7 +11,8 @@ Application-bundled symbolic icons for `bilinux`, compiled into the binary via
   - `@material-symbols/svg-500@0.51.0` (`rounded/<slug>.svg`, `wght=500`, `opsz=24`)
   - `@material-symbols/svg-700@0.51.0` (`rounded/search.svg`, used for `bilinux-search-fill-symbolic.svg`)
 - **License**: Apache License 2.0 (see [`LICENSE`](./LICENSE))
-- **Count**: 76 symbolic SVGs
+- **Count**: 78 symbolic SVGs
+- 铺满窗口与退出铺满窗口分别使用 Rounded 的 `open_in_full` 和 `close_fullscreen`。
 
 ## Normalization Rules
 

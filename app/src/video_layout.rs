@@ -1,5 +1,5 @@
 //! Video cell layout shared by pages that put `PlayerPage` in a layout
-//! tree: fit to the picture DAR (lock, drag follow, grid snap), fullscreen
+//! tree: fit to the picture DAR (lock, drag follow, grid snap), expanded layout
 //! hide / restore, unlocked limits, fill crop and the drag-end ratio
 //! write-back.
 
@@ -38,7 +38,7 @@ pub fn fit_available(family: FitFamily, root: &Node) -> bool {
 
 /// Drag-end write-back of the tree's current split ratios.
 pub type SaveRatios = Box<dyn Fn(&[(NodePath, f64)])>;
-type OnFullscreen = Rc<dyn Fn(bool)>;
+type OnExpanded = Rc<dyn Fn(bool)>;
 type OnPictureDar = Rc<dyn Fn(f64) -> bool>;
 
 pub struct VideoLayoutOpen {
@@ -65,9 +65,9 @@ pub struct VideoLayoutOpen {
     /// Picture DAR before mpv reports one (detail: the API page size).
     pub fallback_dar: Box<dyn Fn() -> Option<f64>>,
     pub toast: Box<dyn Fn(&str)>,
-    /// Optional host hook run synchronously on fullscreen enter/exit
+    /// Optional host hook run synchronously on expansion changes
     /// (e.g. hiding/restoring the page `HeaderBar` and 1 px surface border).
-    pub on_fullscreen: Option<Box<dyn Fn(bool)>>,
+    pub on_expanded: Option<Box<dyn Fn(bool)>>,
     /// Optional host hook run when mpv reports a natural display aspect.
     /// Returning `true` indicates the host rebuilt/tore down this layout.
     pub on_picture_dar: Option<Box<dyn Fn(f64) -> bool>>,
@@ -77,16 +77,12 @@ pub struct VideoLayoutHost {
     player_page: Rc<PlayerPage>,
     video_path: Vec<gtk4::Widget>,
     hidden_siblings: RefCell<Vec<(gtk4::Widget, bool)>>,
-    /// Window is fullscreen. Fit is suspended: no crop, no position
+    /// OS fullscreen or window-fill. Fit is suspended: no crop, no position
     /// writes; pending fits wait for exit.
-    fullscreen: Cell<bool>,
-    /// Fullscreen just ended; the restored layout has not been allocated
+    expanded: Cell<bool>,
+    /// Expansion just ended; the restored layout has not been allocated
     /// yet, so the fit idle waits for the video's next allocation.
     fit_wait_layout: Cell<bool>,
-    /// Weak: the CLI live window tears its page down from `destroy`; the
-    /// page must not keep that window alive.
-    fullscreen_handler:
-        RefCell<Option<(glib::WeakRef<adw::ApplicationWindow>, glib::SignalHandlerId)>>,
     torn_down: Cell<bool>,
     layout_root: Node,
     paneds: Vec<(gtk4::Paned, NodePath)>,
@@ -168,7 +164,7 @@ pub struct VideoLayoutHost {
     save_ratios_cb: SaveRatios,
     fallback_dar: Box<dyn Fn() -> Option<f64>>,
     toast: Box<dyn Fn(&str)>,
-    on_fullscreen: RefCell<Option<OnFullscreen>>,
+    on_expanded: RefCell<Option<OnExpanded>>,
     on_picture_dar: RefCell<Option<OnPictureDar>>,
 }
 
@@ -206,7 +202,7 @@ enum FitMode {
 
 impl FitMode {
     /// mpv `panscan=1` while locked in windowed mode. Capped portrait
-    /// letterboxes on purpose; Off has no lock. Fullscreen exit restores
+    /// letterboxes on purpose; Off has no lock. Expansion exit restores
     /// the crop from this too.
     fn crops(self) -> bool {
         matches!(self, Self::Landscape | Self::Portrait)
@@ -280,7 +276,7 @@ impl VideoLayoutHost {
             save_ratios,
             fallback_dar,
             toast,
-            on_fullscreen,
+            on_expanded,
             on_picture_dar,
         } = open;
         let saved_default_fit = if persist_fit {
@@ -294,9 +290,8 @@ impl VideoLayoutHost {
             player_page,
             video_path,
             hidden_siblings: RefCell::new(Vec::new()),
-            fullscreen: Cell::new(false),
+            expanded: Cell::new(false),
             fit_wait_layout: Cell::new(false),
-            fullscreen_handler: RefCell::new(None),
             torn_down: Cell::new(false),
             layout_root,
             paneds,
@@ -339,7 +334,7 @@ impl VideoLayoutHost {
             save_ratios_cb: save_ratios,
             fallback_dar,
             toast,
-            on_fullscreen: RefCell::new(on_fullscreen.map(Rc::from)),
+            on_expanded: RefCell::new(on_expanded.map(Rc::from)),
             on_picture_dar: RefCell::new(on_picture_dar.map(Rc::from)),
         });
         {
@@ -388,8 +383,8 @@ impl VideoLayoutHost {
         page
     }
 
-    pub fn set_on_fullscreen(&self, cb: Option<Box<dyn Fn(bool)>>) {
-        *self.on_fullscreen.borrow_mut() = cb.map(Rc::from);
+    pub fn set_on_expanded(&self, cb: Option<Box<dyn Fn(bool)>>) {
+        *self.on_expanded.borrow_mut() = cb.map(Rc::from);
     }
 
     pub fn set_on_picture_dar(&self, cb: Option<Box<dyn Fn(f64) -> bool>>) {
@@ -409,22 +404,21 @@ impl VideoLayoutHost {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_apply_fullscreen(self: &Rc<Self>, fullscreen: bool) {
-        self.apply_fullscreen(fullscreen);
+    pub(crate) fn test_apply_expanded(self: &Rc<Self>, expanded: bool) {
+        self.apply_expanded(expanded);
     }
 
-    /// Follow the window's `fullscreened` (disconnected in teardown).
-    pub fn connect_fullscreen(self: &Rc<Self>, window: adw::ApplicationWindow) {
+    /// Controls merges OS fullscreen notifications with window-fill requests.
+    pub fn connect_expansion(self: &Rc<Self>, window: adw::ApplicationWindow) {
         let weak = Rc::downgrade(self);
-        let id = window.connect_notify_local(Some("fullscreened"), move |w, _| {
-            if let Some(page) = weak.upgrade() {
-                page.apply_fullscreen(w.is_fullscreen());
-            }
-        });
-        *self.fullscreen_handler.borrow_mut() = Some((window.downgrade(), id));
-        if window.is_fullscreen() {
-            self.apply_fullscreen(true);
-        }
+        self.player_page.bind_expansion(
+            window.upcast(),
+            Rc::new(move |expanded| {
+                if let Some(host) = weak.upgrade() {
+                    host.apply_expanded(expanded);
+                }
+            }),
+        );
     }
 
     /// Restream: drop the old DAR's lock and limits before the new
@@ -495,7 +489,7 @@ impl VideoLayoutHost {
                     }
                     if !page.use_saved_ratios.get()
                         || page.torn_down.get()
-                        || page.is_fullscreen()
+                        || page.is_expanded()
                         || page.fit_wait_layout.get()
                         || page.applying_fit.get()
                     {
@@ -528,10 +522,10 @@ impl VideoLayoutHost {
                 let Some(page) = weak.upgrade() else {
                     return;
                 };
-                // Fullscreen hide / restore moves handles; not user drags.
+                // Expansion hide / restore moves handles; not user drags.
                 if page.applying_fit.get()
                     || page.torn_down.get()
-                    || page.is_fullscreen()
+                    || page.is_expanded()
                     || page.fit_wait_layout.get()
                 {
                     return;
@@ -571,7 +565,7 @@ impl VideoLayoutHost {
                             && g.current_sequence().is_some_and(|seq| {
                                 g.sequence_state(&seq) != gtk4::EventSequenceState::Denied
                             });
-                        if page.is_fullscreen()
+                        if page.is_expanded()
                             || page.fit_wait_layout.get()
                             || (!recognized && !candidate)
                         {
@@ -593,7 +587,7 @@ impl VideoLayoutHost {
                         let Some(page) = weak.upgrade() else { return };
                         if track.begin.borrow().is_empty()
                             || !layout_build::drag_recognized(g)
-                            || page.is_fullscreen()
+                            || page.is_expanded()
                             || page.fit_wait_layout.get()
                         {
                             return;
@@ -618,7 +612,7 @@ impl VideoLayoutHost {
                     let Some(page) = weak.upgrade() else { return };
                     page.user_drag.set(false);
                     if track.moved.replace(false)
-                        && !page.is_fullscreen()
+                        && !page.is_expanded()
                         && !page.fit_wait_layout.get()
                     {
                         page.snap_released_handle(&path);
@@ -653,7 +647,7 @@ impl VideoLayoutHost {
     }
 
     fn snap_released_handle(&self, path: &NodePath) {
-        if self.torn_down.get() || self.is_fullscreen() || self.fit_wait_layout.get() {
+        if self.torn_down.get() || self.is_expanded() || self.fit_wait_layout.get() {
             return;
         }
         // Landscape lock: both axes onto the grid at DAR in one write
@@ -680,7 +674,7 @@ impl VideoLayoutHost {
 
     /// Freeze the snapped positions before a late DAR or tab change.
     fn queue_ratio_save(self: &Rc<Self>) {
-        if !self.autosave || self.is_fullscreen() || self.torn_down.get() {
+        if !self.autosave || self.is_expanded() || self.torn_down.get() {
             return;
         }
         let ratios = layout_build::current_ratios(&self.paneds);
@@ -697,7 +691,7 @@ impl VideoLayoutHost {
 
     fn save_ratios(&self) {
         let ratios = self.ratio_save_queued.take();
-        if !ratios.is_empty() && !self.torn_down.get() && self.autosave && !self.is_fullscreen() {
+        if !ratios.is_empty() && !self.torn_down.get() && self.autosave && !self.is_expanded() {
             (self.save_ratios_cb)(&ratios);
         }
     }
@@ -739,15 +733,15 @@ impl VideoLayoutHost {
         });
     }
 
-    pub(crate) fn is_fullscreen(&self) -> bool {
-        self.fullscreen.get()
+    pub(crate) fn is_expanded(&self) -> bool {
+        self.expanded.get()
     }
 
     fn run_fit_idle(&self) {
         if self.torn_down.get() || self.applying_fit.get() {
             return;
         }
-        if self.is_fullscreen() {
+        if self.is_expanded() {
             // Pending fit / resize / follow stay for exit.
             return;
         }
@@ -825,7 +819,7 @@ impl VideoLayoutHost {
 
     fn schedule_width_refit(self: &Rc<Self>) {
         if self.torn_down.get()
-            || self.is_fullscreen()
+            || self.is_expanded()
             || self.fit_wait_layout.get()
             || self.user_drag.get()
             || self.sidebar_transition_active.get()
@@ -934,7 +928,7 @@ impl VideoLayoutHost {
     /// renders the exact fixed-sibling geometry on the very same frame.
     pub fn on_sidebar_width_step(&self, sidebar_width: i32) {
         if self.torn_down.get()
-            || self.is_fullscreen()
+            || self.is_expanded()
             || self.fit_wait_layout.get()
             || self.user_drag.get()
             || !self.sidebar_transition_active.get()
@@ -1044,13 +1038,13 @@ impl VideoLayoutHost {
     /// Re-evaluate fit / crop after an external sibling (such as
     /// `PlayerWindow`'s collapsible vertical tab bar) changes the container
     /// width. Waits for the video view's next allocation so GTK finishes
-    /// laying out the new paned widths first (matching `apply_fullscreen` exit),
+    /// laying out the new paned widths first (matching `apply_expanded` exit),
     /// queuing an allocation pass on mapped `VideoView`s so `set_on_next_allocate`
     /// still fires even when `width_request` already settled on an earlier frame;
     /// falls back to `DEFAULT_IDLE` only when there is no mapped `VideoView`
     /// (e.g. GtkGLArea).
     pub fn on_container_width_changed(self: &Rc<Self>) {
-        if self.torn_down.get() || self.is_fullscreen() || self.fit_wait_layout.get() {
+        if self.torn_down.get() || self.is_expanded() || self.fit_wait_layout.get() {
             return;
         }
         let weak = Rc::downgrade(self);
@@ -1143,7 +1137,7 @@ impl VideoLayoutHost {
         {
             return;
         }
-        if self.is_fullscreen() || self.fit_wait_layout.get() {
+        if self.is_expanded() || self.fit_wait_layout.get() {
             self.fit_pending.set(Some(FitSource::Mpv(dar)));
             return;
         }
@@ -1165,9 +1159,9 @@ impl VideoLayoutHost {
         if self.torn_down.get() || self.applying_fit.get() {
             return;
         }
-        // Real allocation after a fullscreen exit (height changed); the
+        // Real allocation after returning to normal layout (height changed); the
         // one-shot next-allocate hook may not have fired yet.
-        if height_changed && !self.is_fullscreen() {
+        if height_changed && !self.is_expanded() {
             self.fit_wait_layout.set(false);
         }
         match self.fit_mode.get() {
@@ -1228,8 +1222,8 @@ impl VideoLayoutHost {
         };
         // Clear the user-off mark only once the toggle stays on; a failed
         // turn-on reverts the button, so it must not re-arm restreams or
-        // leave a pending fit behind. Fullscreen (button hidden) defers.
-        let ok = if self.is_fullscreen() || self.fit_wait_layout.get() {
+        // leave a pending fit behind. Expansion (button hidden) defers.
+        let ok = if self.is_expanded() || self.fit_wait_layout.get() {
             self.fit_pending.set(Some(FitSource::Mpv(dar)));
             true
         } else if self.paneds_ready() {
@@ -1278,7 +1272,7 @@ impl VideoLayoutHost {
                 .video_path
                 .last()
                 .is_some_and(|v| v.width() > 0 && v.height() > 0);
-            if dar.is_some() && video_ready && self.paneds_ready() && !self.is_fullscreen() {
+            if dar.is_some() && video_ready && self.paneds_ready() && !self.is_expanded() {
                 if self.set_fit_locked_inner(true, false) {
                     self.player_page.set_fit_toggle(true);
                 }
@@ -1292,7 +1286,7 @@ impl VideoLayoutHost {
         if self.torn_down.get() || !self.fit_available {
             return false;
         }
-        if self.is_fullscreen() {
+        if self.is_expanded() {
             if self.fit_pending.get().is_none() {
                 self.fit_pending.set(Some(FitSource::Mpv(dar)));
             }
@@ -1398,7 +1392,7 @@ impl VideoLayoutHost {
         if !self.fit_locked.get()
             || self.applying_fit.get()
             || self.torn_down.get()
-            || self.is_fullscreen()
+            || self.is_expanded()
         {
             return;
         }
@@ -1466,7 +1460,7 @@ impl VideoLayoutHost {
     }
 
     /// Landscape lock after the cell or a video handle changed outside a
-    /// drag (window resize / maximize, fullscreen exit, a follow idle left
+    /// drag (window resize / maximize, expansion exit, a follow idle left
     /// over after release): the cell holds the DAR again with both handle
     /// edges on the grid ([`layout_build::refit_landscape_after_resize`]).
     /// Program positions, never written back to `layout.json`.
@@ -1555,7 +1549,7 @@ impl VideoLayoutHost {
         self.set_crop(wants_fill_crop(
             self.fit_available,
             self.fit_mode.get(),
-            self.is_fullscreen(),
+            self.is_expanded(),
             cell,
             dar,
             q,
@@ -1605,68 +1599,55 @@ impl VideoLayoutHost {
         }
     }
 
-    /// Fullscreen shows the whole picture: fit's crop goes off and fit
+    /// Expansion shows the whole picture: fit's crop goes off and fit
     /// stops writing positions until exit, which restores the crop and
     /// realigns once against the restored layout.
-    fn apply_fullscreen(self: &Rc<Self>, fullscreen: bool) {
+    fn apply_expanded(self: &Rc<Self>, expanded: bool) {
+        if self.torn_down.get() || self.is_expanded() == expanded {
+            return;
+        }
+        if expanded {
+            self.save_ratios();
+        }
+        self.expanded.set(expanded);
+        self.sidebar_anchor.set(None);
+        self.sidebar_transition_active.set(false);
+        self.sidebar_settle_waiting.set(false);
+        self.sidebar_settle_pending.set(false);
+        self.sidebar_base_w.set(None);
+        self.sidebar_stepped_h_max.set(None);
+        self.restore_sidebar_resize_override();
+        // Positions moved by hiding siblings are not user drags.
+        self.follow_pending.replace(None);
+        if expanded {
+            self.fit_wait_layout.set(false);
+            self.portrait_drag_skip_idle.set(false);
+        }
+        let callback = self.on_expanded.borrow().clone();
+        if let Some(callback) = callback {
+            callback(expanded);
+        }
+        // A deferred orientation change may have replaced this tree.
         if self.torn_down.get() {
             return;
         }
-        if fullscreen {
-            self.save_ratios();
-            if self.fullscreen.replace(true) {
-                return;
-            }
-            self.fit_wait_layout.set(false);
-            self.sidebar_anchor.set(None);
-            self.sidebar_transition_active.set(false);
-            self.sidebar_settle_waiting.set(false);
-            self.sidebar_settle_pending.set(false);
-            self.sidebar_base_w.set(None);
-            self.sidebar_stepped_h_max.set(None);
-            self.restore_sidebar_resize_override();
-            // Positions moved by hiding siblings are not user drags.
-            self.follow_pending.replace(None);
-            self.portrait_drag_skip_idle.set(false);
-            let cb = self.on_fullscreen.borrow().clone();
-            if let Some(cb) = cb {
-                cb(true);
-            }
+        if expanded {
             let hidden = layout_build::hide_non_video_siblings(&self.video_path);
             *self.hidden_siblings.borrow_mut() = hidden;
             self.set_crop(false);
             self.player_page.set_fit_visible(false);
         } else {
-            let was = self.fullscreen.replace(false);
-            self.sidebar_anchor.set(None);
-            self.sidebar_transition_active.set(false);
-            self.sidebar_settle_waiting.set(false);
-            self.sidebar_settle_pending.set(false);
-            self.sidebar_base_w.set(None);
-            self.sidebar_stepped_h_max.set(None);
-            self.restore_sidebar_resize_override();
-            let cb = self.on_fullscreen.borrow().clone();
-            if let Some(cb) = cb {
-                cb(false);
-            }
-            if self.torn_down.get() {
-                return;
-            }
             let saved = self.hidden_siblings.borrow_mut().drain(..).collect();
             layout_build::restore_siblings(saved);
-            if !was {
-                return;
-            }
             self.player_page.set_fit_visible(true);
             // Locked: crop back at once. Off waits for the restored cell
             // (the fit idle after the next allocation applies its rule).
             if self.fit_mode.get().crops() {
                 self.set_crop(true);
             }
-            self.follow_pending.replace(None);
             self.cell_resize_pending.set(true);
             // A HIGH_IDLE queued now runs before the restored layout and
-            // would fit against the fullscreen allocation; wait for it.
+            // would fit against the expanded allocation; wait for it.
             let weak = Rc::downgrade(self);
             let hooked = self.player_page.set_on_next_allocate(Rc::new(move || {
                 if let Some(page) = weak.upgrade() {
@@ -1682,7 +1663,7 @@ impl VideoLayoutHost {
         }
     }
 
-    /// Clears fit state, disconnects the fit / drag / fullscreen handlers
+    /// Clears fit state, disconnects the fit / drag handlers
     /// and restores hidden siblings. Idempotent.
     pub fn teardown(&self) {
         self.save_ratios();
@@ -1697,12 +1678,12 @@ impl VideoLayoutHost {
         for (gesture, id) in self.drag_update_ids.borrow_mut().drain(..) {
             gesture.disconnect(id);
         }
-        if let Some((window, id)) = self.fullscreen_handler.borrow_mut().take()
-            && let Some(window) = window.upgrade()
+        let callback = self.on_expanded.take();
+        if self.expanded.replace(false)
+            && let Some(callback) = callback
         {
-            window.disconnect(id);
+            callback(false);
         }
-        *self.on_fullscreen.borrow_mut() = None;
         *self.on_picture_dar.borrow_mut() = None;
         *self.fit_listener.borrow_mut() = None;
         let saved = self.hidden_siblings.borrow_mut().drain(..).collect();
@@ -1711,7 +1692,7 @@ impl VideoLayoutHost {
 }
 
 /// mpv `panscan=1` (crop to fill) for the video cell. A tree that does
-/// not support fit (`fit_available` false) and fullscreen never crop (the
+/// not support fit (`fit_available` false) and expanded layouts never crop (the
 /// whole picture, letterboxed). Locked fit crops the grid step
 /// its cell may be off; capped portrait letterboxes on purpose. With fit
 /// off the cell keeps whatever the user left: crop only while it is still
@@ -1721,12 +1702,12 @@ impl VideoLayoutHost {
 fn wants_fill_crop(
     fit_available: bool,
     mode: FitMode,
-    fullscreen: bool,
+    expanded: bool,
     cell: Option<(f64, f64)>,
     dar: Option<f64>,
     q: f64,
 ) -> bool {
-    if !fit_available || fullscreen {
+    if !fit_available || expanded {
         return false;
     }
     match mode {
@@ -2348,7 +2329,7 @@ mod tests {
             save_ratios: Box::new(|_| {}),
             fallback_dar: Box::new(|| Some(16.0 / 9.0)),
             toast: Box::new(|_| {}),
-            on_fullscreen: None,
+            on_expanded: None,
             on_picture_dar: None,
         });
         let weak_host = Rc::downgrade(&host);
@@ -2402,7 +2383,7 @@ mod tests {
             .default_height(1000)
             .content(&body)
             .build();
-        host.connect_fullscreen(win.clone());
+        host.connect_expansion(win.clone());
         win.present();
         pump(120);
 
@@ -2468,9 +2449,9 @@ mod tests {
         // Fullscreen entered mid-transition restores resize flags immediately.
         bar.set_collapsed(false);
         pump(20);
-        host.test_apply_fullscreen(true);
+        host.test_apply_expanded(true);
         assert!(h_paned.resizes_start_child() && h_paned.resizes_end_child());
-        host.test_apply_fullscreen(false);
+        host.test_apply_expanded(false);
         bar.set_fullscreen_hidden(true);
         bar.set_fullscreen_hidden(false);
         pump(60);
@@ -2730,6 +2711,55 @@ mod live_tests {
 
     #[test]
     #[ignore = "isolated Xvfb + xdotool"]
+    fn window_fill_live_layout_and_release() {
+        if isolate_widget_test("video_layout::live_tests::window_fill_live_layout_and_release") {
+            return;
+        }
+        use gtk4::gdk::{Key, ModifierType};
+        let room = Room::new();
+        let host = room.open(true, (1200, 680));
+        dar(&host);
+        let video = host.player_page.widget();
+        let window = video.root().and_downcast::<gtk4::Window>().unwrap();
+        let normal = cell(&host);
+        let key = |k| {
+            assert_eq!(
+                host.player_page.on_key(k, ModifierType::empty()),
+                glib::Propagation::Stop
+            )
+        };
+        key(Key::t);
+        settle(120);
+        assert!(!window.is_fullscreen());
+        assert_eq!(cell(&host), (window.width(), window.height()));
+        assert!(host.is_expanded() && !host.fill_crop.get());
+        let siblings = host.hidden_siblings.borrow().clone();
+        assert!(!siblings.is_empty());
+        assert!(siblings.iter().all(|(w, _)| !w.is_visible()));
+        key(Key::Escape);
+        settle(160);
+        assert_eq!(cell(&host), normal);
+        assert!(host.fill_crop.get());
+        assert!(
+            siblings
+                .iter()
+                .all(|(w, visible)| w.is_visible() == *visible)
+        );
+
+        key(Key::t);
+        let next = room.open(true, (1200, 680));
+        assert!(host.torn_down.get() && !next.is_expanded());
+        assert!(
+            siblings
+                .iter()
+                .all(|(w, visible)| w.is_visible() == *visible)
+        );
+        dar(&next);
+        assert_eq!(cell(&next), normal);
+    }
+
+    #[test]
+    #[ignore = "isolated Xvfb + xdotool"]
     fn live_narrow_start_maximize() {
         if !isolate_widget_test("video_layout::live_tests::live_narrow_start_maximize") {
             check_narrow_start(TreeSlot::Live);
@@ -2754,9 +2784,9 @@ mod live_tests {
         for slot in [TreeSlot::Live, DETAIL] {
             let host = narrow_page(&room, slot, HIGH, true);
             let before = disk();
-            host.test_apply_fullscreen(true);
+            host.test_apply_expanded(true);
             settle(80);
-            host.test_apply_fullscreen(false);
+            host.test_apply_expanded(false);
             settle(120);
             at_base(&host, 1617);
             assert_eq!(cell(&host), (1365, 768));
@@ -3098,9 +3128,9 @@ mod live_tests {
             resize(&host, (1560, 940));
             room.player.toggle_sidebar_collapsed();
             settle(400);
-            host.test_apply_fullscreen(true);
+            host.test_apply_expanded(true);
             settle(60);
-            host.test_apply_fullscreen(false);
+            host.test_apply_expanded(false);
             settle(100);
             host.player_page.test_emit_display_aspect(1.6);
             settle(80);

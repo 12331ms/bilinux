@@ -52,13 +52,13 @@ pub struct LiveOpen {
     /// `HeaderBar` and `PLAYER_SURFACE`, so `LivePage` wraps the layout root
     /// directly in `adw::NavigationPage` with zero inner header or surface.
     pub external_header: bool,
-    /// Optional host fullscreen callback run synchronously before
+    /// Optional host expansion callback run synchronously before
     /// `VideoLayoutHost` arms `set_on_next_allocate` (used with `external_header`).
-    pub on_fullscreen: Option<Rc<dyn Fn(bool)>>,
+    pub on_expanded: Option<Rc<dyn Fn(bool)>>,
     /// Optional "return to main window" button on the header bar start
     /// (ignored when `external_header == true`).
     pub on_focus_main: Option<Rc<dyn Fn()>>,
-    /// Fullscreen hides the video's siblings (weakly held).
+    /// Expansion hides the video's siblings (weakly held).
     pub window: adw::ApplicationWindow,
     pub toasts: adw::ToastOverlay,
     pub cache: Rc<CoverCache>,
@@ -220,7 +220,7 @@ impl LivePage {
             persist_settings,
             independent_window_controls,
             external_header,
-            on_fullscreen,
+            on_expanded,
             on_focus_main,
             window,
             toasts,
@@ -296,11 +296,11 @@ impl LivePage {
             "live page tree built"
         );
 
-        let (nav_page, on_fullscreen_cb) = if external_header {
+        let (nav_page, on_expanded_cb) = if external_header {
             let nav_page = adw::NavigationPage::with_tag(&root, &room.title, "live");
-            let fs_cb: Option<Box<dyn Fn(bool)>> =
-                on_fullscreen.map(|cb| Box::new(move |fs| cb(fs)) as _);
-            (nav_page, fs_cb)
+            let expanded_cb: Option<Box<dyn Fn(bool)>> =
+                on_expanded.map(|cb| Box::new(move |expanded| cb(expanded)) as _);
+            (nav_page, expanded_cb)
         } else {
             let header = if independent_window_controls {
                 crate::widgets::page_chrome::player_header_bar()
@@ -314,15 +314,15 @@ impl LivePage {
             }
             let chrome = crate::widgets::page_chrome::player_toolbar(&header, &root);
             let nav_page = adw::NavigationPage::with_tag(&chrome.toolbar, &room.title, "live");
-            let chrome_fs = chrome.fullscreen_callback();
-            let fs_cb: Box<dyn Fn(bool)> = match on_fullscreen {
-                Some(host_cb) => Box::new(move |fs| {
-                    chrome_fs(fs);
-                    host_cb(fs);
+            let chrome_expanded = chrome.expansion_callback();
+            let expanded_cb: Box<dyn Fn(bool)> = match on_expanded {
+                Some(host_cb) => Box::new(move |expanded| {
+                    chrome_expanded(expanded);
+                    host_cb(expanded);
                 }),
-                None => chrome_fs,
+                None => chrome_expanded,
             };
-            (nav_page, Some(fs_cb))
+            (nav_page, Some(expanded_cb))
         };
         let layout = VideoLayoutHost::new(VideoLayoutOpen {
             player_page: Rc::clone(&player_page),
@@ -349,7 +349,7 @@ impl LivePage {
                 let toasts = toasts.clone();
                 Box::new(move |message| crate::toasts::show(&toasts, message))
             },
-            on_fullscreen: on_fullscreen_cb,
+            on_expanded: on_expanded_cb,
             on_picture_dar: None,
         });
 
@@ -382,7 +382,7 @@ impl LivePage {
         // host ignores this when `fit_available` is false: the toggle
         // stays off and the picture letterboxes.
         page.layout.arm(None);
-        page.layout.connect_fullscreen(window);
+        page.layout.connect_expansion(window);
 
         if let Some(panel) = &page.info_panel {
             panel.set_state(initial, opened_offline);
@@ -941,7 +941,7 @@ mod tests {
             persist_settings: true,
             independent_window_controls: false,
             external_header: false,
-            on_fullscreen: None,
+            on_expanded: None,
             on_focus_main: None,
             window: window.clone(),
             toasts: toasts.clone(),

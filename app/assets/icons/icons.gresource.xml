@@ -75,6 +75,8 @@
     <file>scalable/actions/bilinux-warning-symbolic.svg</file>
     <file>scalable/actions/bilinux-watch-later-symbolic.svg</file>
     <file>scalable/actions/bilinux-wifi-off-symbolic.svg</file>
+    <file>scalable/actions/bilinux-window-fill-exit-symbolic.svg</file>
+    <file>scalable/actions/bilinux-window-fill-symbolic.svg</file>
     <file>scalable/actions/bilinux-zoom-in-symbolic.svg</file>
     <file>scalable/actions/bilinux-zoom-out-symbolic.svg</file>
   </gresource>

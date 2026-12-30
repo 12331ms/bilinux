@@ -41,6 +41,8 @@ pub(crate) struct TopBarChrome {
     pub quality_label: gtk4::Label,
 }
 
+type ExpansionHandler = Rc<dyn Fn(bool)>;
+
 pub struct Controls {
     player: Arc<Player>,
     video: glib::WeakRef<gtk4::Widget>,
@@ -52,6 +54,7 @@ pub struct Controls {
     seek_row: gtk4::Box,
     seek_slot: gtk4::Box,
     seek_group: gtk4::Box,
+    g_play: gtk4::Box,
     g_dm: gtk4::Box,
     g_set: gtk4::Box,
     sep_dm: gtk4::Separator,
@@ -67,6 +70,8 @@ pub struct Controls {
     chapters_menu: RefCell<Option<Rc<ChaptersMenu>>>,
     volume_menu: RefCell<Option<Rc<VolumeMenu>>>,
     fullscreen_btn: gtk4::Button,
+    window_fill_btn: gtk4::Button,
+    shortcut_listener: RefCell<Option<crate::shortcuts::Listener>>,
     more_menu: RefCell<Option<Rc<MoreMenu>>>,
     width_tier: Cell<OsdWidthTier>,
     pending_tier: Cell<OsdWidthTier>,
@@ -75,6 +80,8 @@ pub struct Controls {
     realize_handler: RefCell<Option<glib::SignalHandlerId>>,
     fullscreen_handler: RefCell<Option<(glib::WeakRef<gtk4::Window>, glib::SignalHandlerId)>>,
     fullscreen: Cell<bool>,
+    window_fill: Cell<bool>,
+    on_expanded: RefCell<Option<ExpansionHandler>>,
     has_external_header: bool,
     fit_available: Cell<bool>,
     alive: Cell<bool>,
@@ -273,7 +280,10 @@ impl Controls {
         sep_dm.set_visible(false);
         let sep_set = osd_separator();
         sep_set.set_visible(false);
-        let fullscreen_btn = icon_button(crate::icons::FULLSCREEN, "全屏（f）");
+        let window_fill_btn = icon_button(crate::icons::WINDOW_FILL, "铺满窗口");
+        window_fill_btn.set_visible(has_external_header);
+        g_set.append(&window_fill_btn);
+        let fullscreen_btn = icon_button(crate::icons::FULLSCREEN, "全屏");
         g_set.append(&fullscreen_btn);
         let main_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         main_row.append(&g_play);
@@ -308,6 +318,7 @@ impl Controls {
             seek_row,
             seek_slot,
             seek_group,
+            g_play,
             g_dm,
             g_set,
             sep_dm,
@@ -323,6 +334,8 @@ impl Controls {
             chapters_menu: RefCell::new(None),
             volume_menu: RefCell::new(None),
             fullscreen_btn,
+            window_fill_btn,
+            shortcut_listener: RefCell::new(None),
             more_menu: RefCell::new(None),
             width_tier: Cell::new(OsdWidthTier::Wide),
             pending_tier: Cell::new(OsdWidthTier::Wide),
@@ -331,6 +344,8 @@ impl Controls {
             realize_handler: RefCell::new(None),
             fullscreen_handler: RefCell::new(None),
             fullscreen: Cell::new(false),
+            window_fill: Cell::new(false),
+            on_expanded: RefCell::new(None),
             has_external_header,
             fit_available: Cell::new(false),
             alive: Cell::new(true),
@@ -444,7 +459,7 @@ impl Controls {
 
     /// Bottom OSD bar: its visibility is the canonical signal for whether any
     /// OSD chrome covers the video (`Cover::Osd`), since the top bar is hidden
-    /// while windowed on pages with an external header bar.
+    /// when an external header bar is visible.
     pub(crate) fn bar(&self) -> &gtk4::Box {
         &self.bar
     }
@@ -502,6 +517,8 @@ impl Controls {
         }
         // on_back may hold references back into the page's owner; drop it
         // so a torn-down page does not keep that owner alive.
+        self.shortcut_listener.take();
+        self.on_expanded.take();
         *self.on_back.borrow_mut() = None;
         *self.on_drag.borrow_mut() = None;
         *self.on_user_pause.borrow_mut() = None;
@@ -536,6 +553,7 @@ impl Controls {
         if self.alive.get()
             && let Some(callback) = callback
         {
+            self.exit_expanded();
             callback();
         }
     }
@@ -793,7 +811,7 @@ impl Controls {
         self.set_fit_toggle(false);
     }
 
-    /// Show or hide the fit toggle (fullscreen hides it). Keeps its state
+    /// Show or hide the fit toggle (expansion hides it). Keeps its state
     /// and runs no callback.
     pub fn set_fit_visible(&self, visible: bool) {
         self.fit_available.set(visible);
@@ -1653,10 +1671,7 @@ impl Controls {
                     panel.popdown();
                 }
                 glib::Propagation::Stop
-            } else if let Some(window) = self.window()
-                && window.is_fullscreen()
-            {
-                window.unfullscreen();
+            } else if self.exit_expanded() {
                 glib::Propagation::Stop
             } else {
                 // Bind the clone before calling: `on_back` pops the page
@@ -1741,6 +1756,13 @@ impl Controls {
                     glib::Propagation::Proceed
                 }
             }
+            ShortcutAction::ToggleWindowFill => {
+                if !self.has_external_header {
+                    return glib::Propagation::Proceed;
+                }
+                self.toggle_window_fill();
+                glib::Propagation::Stop
+            }
             ShortcutAction::ToggleFullscreen => {
                 self.toggle_fullscreen();
                 glib::Propagation::Stop
@@ -1804,7 +1826,10 @@ impl Controls {
             self.mode_menu.borrow().as_ref().map(|(m, _)| Rc::clone(m)),
         );
         push_choice(&mut entries, self.aspect_menu.borrow().clone());
-        if !self.fullscreen.get()
+        if self.has_external_header && tier == OsdWidthTier::Portrait {
+            entries.push(MoreEntry::WindowFill(self.window_fill_title()));
+        }
+        if !self.expanded()
             && self.fit_available.get()
             && let Some(fit) = self.fit_btn.borrow().as_ref()
         {
@@ -1843,10 +1868,25 @@ impl Controls {
         let tier = self.width_tier.get();
         let portrait = tier == OsdWidthTier::Portrait;
         self.sync_episode_buttons();
+        visible(&self.window_fill_btn, self.has_external_header && !portrait);
         set_css_class(&self.bar, "bilinux-osd-portrait", portrait);
         // Six contiguous 32px targets plus two 4px insets fit a 200px cell.
         // Live has a seventh button, and fullscreen targets stay at 42px.
-        let separate_dm = portrait && (self.live || self.fullscreen.get());
+        let fullscreen = self.fullscreen.get();
+        let separate_dm =
+            (portrait && (self.live || fullscreen)) || (tier.narrow() && self.live && fullscreen);
+        // Five 42px buttons cannot share a 200px row. Keep refresh
+        // alongside the other live controls on the second row.
+        let move_refresh = portrait && self.live && fullscreen;
+        if move_refresh && self.refresh_btn.parent().as_ref() == Some(self.g_play.upcast_ref()) {
+            self.g_play.remove(&self.refresh_btn);
+            self.g_dm.prepend(&self.refresh_btn);
+        } else if !move_refresh
+            && self.refresh_btn.parent().as_ref() == Some(self.g_dm.upcast_ref())
+        {
+            self.g_dm.remove(&self.refresh_btn);
+            self.g_play.append(&self.refresh_btn);
+        }
         if separate_dm && self.g_dm.parent().as_ref() == Some(self.main_row.upcast_ref()) {
             self.main_row.remove(&self.g_dm);
             self.g_dm.set_halign(gtk4::Align::Center);
@@ -1903,16 +1943,35 @@ impl Controls {
             visible(name, !tier.compact());
         }
         let dm_present = self.panel.borrow().is_some() || sender.is_some();
-        visible(&self.g_dm, dm_present);
-        visible(&self.sep_dm, dm_present && !portrait);
-        visible(&self.sep_set, dm_present && !portrait);
+        visible(&self.g_dm, dm_present || move_refresh);
+        // At 380px the extra inline target needs the separators' margins.
+        let separators = dm_present && !portrait && !(tier.narrow() && self.has_external_header);
+        visible(&self.sep_dm, separators);
+        visible(&self.sep_set, separators);
         if let Some(more) = self.more_menu.borrow().as_ref() {
             visible(&more.button, !self.more_entries().is_empty());
         }
     }
 
     fn bind_fullscreen(self: &Rc<Self>) {
-        let Some(window) = self.window() else { return };
+        if let Some(window) = self.window() {
+            self.bind_window(window);
+        }
+    }
+
+    /// Connect before the page is mapped, including when replacing a layout
+    /// inside an already fullscreen window.
+    pub(crate) fn bind_expansion(
+        self: &Rc<Self>,
+        window: gtk4::Window,
+        callback: ExpansionHandler,
+    ) {
+        self.bind_window(window);
+        *self.on_expanded.borrow_mut() = Some(callback.clone());
+        callback(self.expanded());
+    }
+
+    fn bind_window(self: &Rc<Self>, window: gtk4::Window) {
         if self
             .fullscreen_handler
             .borrow()
@@ -1933,14 +1992,105 @@ impl Controls {
             if let Some(this) = weak.upgrade()
                 && this.alive.get()
             {
-                this.fullscreen.set(window.is_fullscreen());
-                if this.auto_hide.borrow().is_visible() {
-                    this.sync_fullscreen_chrome();
-                }
+                this.fullscreen_changed(window.is_fullscreen());
             }
         });
         *self.fullscreen_handler.borrow_mut() = Some((window.downgrade(), id));
-        self.fullscreen.set(window.is_fullscreen());
+        self.fullscreen_changed(window.is_fullscreen());
+    }
+
+    fn expanded(&self) -> bool {
+        self.fullscreen.get() || self.window_fill.get()
+    }
+
+    fn fullscreen_changed(&self, fullscreen: bool) {
+        // Consume window-fill only once the compositor confirms entry.
+        // A rejected fullscreen request thus leaves window-fill intact.
+        if self.fullscreen.get() != fullscreen {
+            self.update_mode(fullscreen, !fullscreen && self.window_fill.get());
+        }
+    }
+
+    fn update_mode(&self, fullscreen: bool, window_fill: bool) {
+        let was_expanded = self.expanded();
+        self.fullscreen.set(fullscreen);
+        self.window_fill.set(window_fill);
+        if self.expanded() != was_expanded {
+            // Restoring may rebuild the orientation and replace this callback.
+            let callback = self.on_expanded.borrow().clone();
+            if let Some(callback) = callback {
+                callback(self.expanded());
+            }
+        }
+        if self.auto_hide.borrow().is_visible() {
+            self.sync_fullscreen_chrome();
+        }
+    }
+
+    pub(crate) fn reset_window_fill(&self) {
+        if self.window_fill.get() {
+            self.update_mode(self.fullscreen.get(), false);
+        }
+    }
+
+    fn exit_expanded(&self) -> bool {
+        let expanded = self.expanded();
+        self.reset_window_fill();
+        if self.fullscreen.get()
+            && let Some(window) = self.window()
+        {
+            window.unfullscreen();
+        }
+        expanded
+    }
+
+    pub(crate) fn toggle_window_fill(&self) {
+        if !self.has_external_header || !self.alive.get() {
+            return;
+        }
+        if self.fullscreen.get() {
+            // Set the destination before requesting the asynchronous OS exit.
+            self.window_fill.set(true);
+            if let Some(window) = self.window() {
+                window.unfullscreen();
+            }
+        } else {
+            self.update_mode(false, !self.window_fill.get());
+        }
+    }
+
+    fn window_fill_title(&self) -> &'static str {
+        if self.window_fill.get() && !self.fullscreen.get() {
+            "退出铺满窗口"
+        } else {
+            "铺满窗口"
+        }
+    }
+
+    fn sync_mode_tooltips(&self, settings: &crate::shortcuts::ShortcutSettings) {
+        use crate::shortcuts::ShortcutAction;
+        for (button, action, title) in [
+            (
+                &self.fullscreen_btn,
+                ShortcutAction::ToggleFullscreen,
+                if self.fullscreen.get() {
+                    "退出全屏"
+                } else {
+                    "全屏"
+                },
+            ),
+            (
+                &self.window_fill_btn,
+                ShortcutAction::ToggleWindowFill,
+                self.window_fill_title(),
+            ),
+        ] {
+            let mut hint = crate::shortcuts::format_hint_parens(settings.binding(action));
+            if settings.is_action_default(action) {
+                hint.make_ascii_lowercase();
+            }
+            tooltip(button, &format!("{title}{hint}"));
+        }
     }
 
     fn sync_fullscreen_chrome(&self) {
@@ -1953,19 +2103,22 @@ impl Controls {
         if self.fullscreen_btn.icon_name().as_deref() != Some(icon) {
             self.fullscreen_btn.set_icon_name(icon);
         }
-        tooltip(
-            &self.fullscreen_btn,
-            if fullscreen {
-                "退出全屏（f）"
-            } else {
-                "全屏（f）"
-            },
-        );
+        let fill_icon = if self.window_fill.get() && !fullscreen {
+            crate::icons::WINDOW_FILL_EXIT
+        } else {
+            crate::icons::WINDOW_FILL
+        };
+        if self.window_fill_btn.icon_name().as_deref() != Some(fill_icon) {
+            self.window_fill_btn.set_icon_name(fill_icon);
+        }
+        crate::shortcuts::with(|settings| self.sync_mode_tooltips(settings));
         if let Some(back) = &self.chrome.back_btn {
             tooltip(
                 back,
                 if fullscreen {
                     "退出全屏并返回"
+                } else if self.window_fill.get() {
+                    "退出铺满窗口并返回"
                 } else {
                     "返回"
                 },
@@ -1984,7 +2137,7 @@ impl Controls {
     fn sync_top_visibility(&self) {
         let show = osd::top_bar_visible(
             self.auto_hide.borrow().is_visible(),
-            self.fullscreen.get(),
+            self.expanded(),
             self.has_external_header,
         );
         visible(&self.top, show);
@@ -2062,6 +2215,22 @@ impl Controls {
                 if let Some(refresh) = refresh {
                     refresh();
                 }
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let listener: crate::shortcuts::Listener = Rc::new(move |settings| {
+            if let Some(this) = weak.upgrade()
+                && this.auto_hide.borrow().is_visible()
+            {
+                this.sync_mode_tooltips(settings);
+            }
+        });
+        crate::shortcuts::subscribe(&listener);
+        *self.shortcut_listener.borrow_mut() = Some(listener);
+        let weak = Rc::downgrade(self);
+        self.window_fill_btn.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.toggle_window_fill();
             }
         });
         let weak = Rc::downgrade(self);
@@ -2878,7 +3047,8 @@ impl Controls {
         };
         #[cfg(test)]
         tests::FULLSCREEN_REQUESTS.with(|n| n.set(n.get() + 1));
-        if window.is_fullscreen() {
+        if self.fullscreen.get() {
+            self.reset_window_fill();
             window.unfullscreen();
         } else {
             window.fullscreen();
@@ -3178,11 +3348,144 @@ mod tests {
 
     #[test]
     #[ignore = "Xvfb with isolated config"]
+    fn window_fill_controls_transitions() {
+        if crate::pages::settings::tests::isolate_widget_test(
+            "controls::tests::window_fill_controls_transitions",
+        ) {
+            return;
+        }
+        gtk4::test_synced(|| {
+            use crate::shortcuts::{self, KeyChord, ShortcutAction};
+            libadwaita::init().unwrap();
+            let (c, window, layer) = osd_test_controls_with_header(false, true);
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let log = events.clone();
+            c.bind_expansion(
+                window.clone(),
+                Rc::new(move |expanded| log.borrow_mut().push(expanded)),
+            );
+            c.set_on_fit(Rc::new(|_| true));
+            window.present();
+            pump();
+            let key = |k| {
+                assert_eq!(
+                    c.on_key(k, gdk::ModifierType::empty()),
+                    glib::Propagation::Stop
+                )
+            };
+            let requests = FULLSCREEN_REQUESTS.get();
+            key(gdk::Key::t);
+            assert!(!c.bar.is_visible());
+            assert_eq!(FULLSCREEN_REQUESTS.get(), requests);
+            c.notify_activity();
+            assert!(c.top.is_visible() && c.window_fill_btn.is_visible());
+            assert!(!c.bar.has_css_class("bilinux-osd-fullscreen"));
+            assert_eq!(
+                c.chrome
+                    .back_btn
+                    .as_ref()
+                    .unwrap()
+                    .tooltip_text()
+                    .as_deref(),
+                Some("退出铺满窗口并返回")
+            );
+            assert_eq!(
+                c.window_fill_btn.icon_name().as_deref(),
+                Some(crate::icons::WINDOW_FILL_EXIT)
+            );
+            assert_eq!(
+                c.window_fill_btn.tooltip_text().as_deref(),
+                Some("退出铺满窗口（t）")
+            );
+            assert!(
+                !c.more_entries()
+                    .iter()
+                    .any(|e| matches!(e, MoreEntry::Fit(_)))
+            );
+            // Simulate compositor acknowledgements independently of the requests.
+            key(gdk::Key::f);
+            assert_eq!(FULLSCREEN_REQUESTS.get(), requests + 1);
+            c.fullscreen_changed(true);
+            assert!(c.bar.has_css_class("bilinux-osd-fullscreen"));
+            assert_eq!(
+                c.chrome
+                    .back_btn
+                    .as_ref()
+                    .unwrap()
+                    .tooltip_text()
+                    .as_deref(),
+                Some("退出全屏并返回")
+            );
+            c.window_fill_btn.emit_clicked();
+            c.fullscreen_changed(false);
+            assert!(c.top.is_visible() && !c.top.has_css_class("bilinux-osd-fullscreen"));
+            assert_eq!(*events.borrow(), [false, true]);
+            key(gdk::Key::Escape);
+            assert!(!c.top.is_visible());
+            assert!(
+                c.more_entries()
+                    .iter()
+                    .any(|e| matches!(e, MoreEntry::Fit(_)))
+            );
+            c.window_fill_btn.emit_clicked();
+            c.fullscreen_changed(true);
+            key(gdk::Key::f);
+            c.fullscreen_changed(false);
+            assert_eq!(*events.borrow(), [false, true, false, true, false]);
+            assert!(!c.expanded());
+            shortcuts::set_binding(
+                ShortcutAction::ToggleWindowFill,
+                KeyChord::normalize(gdk::Key::y, gdk::ModifierType::empty()),
+            )
+            .unwrap();
+            assert_eq!(
+                c.window_fill_btn.tooltip_text().as_deref(),
+                Some("铺满窗口（Y）")
+            );
+            key(gdk::Key::y);
+            c.apply_width_tier(OsdWidthTier::Portrait);
+            let more = c.test_more();
+            more.button.popup();
+            assert!(more.test_main_row_state("退出铺满窗口").is_some());
+            key(gdk::Key::Escape);
+            assert!(c.expanded() && !more.is_open());
+            key(gdk::Key::y);
+            assert!(!c.expanded());
+            c.teardown();
+            layer.teardown();
+            window.destroy();
+
+            let (cli, window, layer) = osd_test_controls(false);
+            cli.notify_activity();
+            assert!(!cli.window_fill_btn.is_visible());
+            cli.apply_width_tier(OsdWidthTier::Portrait);
+            assert!(
+                !cli.more_entries()
+                    .iter()
+                    .any(|e| matches!(e, MoreEntry::WindowFill(_)))
+            );
+            assert_eq!(
+                cli.on_key(gdk::Key::y, gdk::ModifierType::empty()),
+                glib::Propagation::Proceed
+            );
+            cli.teardown();
+            layer.teardown();
+            window.destroy();
+        });
+    }
+
+    #[test]
+    #[ignore = "Xvfb with isolated config"]
     fn osd_portrait_geometry() {
+        if crate::pages::settings::tests::isolate_widget_test(
+            "controls::tests::osd_portrait_geometry",
+        ) {
+            return;
+        }
         gtk4::test_synced(|| {
             libadwaita::init().unwrap();
             crate::theme::install();
-            let (c, window, layer) = osd_test_controls(false);
+            let (c, window, layer) = osd_test_controls_with_header(false, true);
             c.set_danmaku(layer);
             c.add_danmaku_sender(
                 bili_api::Client::new(Default::default()).unwrap(),
@@ -3191,6 +3494,7 @@ mod tests {
             c.set_on_episode_step(Some(Rc::new(|_| {})));
             c.add_playback_mode_menu();
             window.present();
+            c.toggle_window_fill();
             let overlay = c.overlay.upgrade().unwrap();
             for width in [200, 220, 280, 340, 379, 380, 500, 200] {
                 window.set_default_size(width, 420);
@@ -3216,6 +3520,13 @@ mod tests {
                 assert_eq!(overlay.width(), width);
                 assert!(min(&c.bar) <= width && min(&c.top) <= width);
                 assert!(min(&c.seek_row) <= c.bar.width());
+                assert_eq!(c.window_fill_btn.is_mapped(), width >= 380);
+                assert_eq!(
+                    c.more_entries()
+                        .iter()
+                        .any(|e| matches!(e, MoreEntry::WindowFill(_))),
+                    width < 380
+                );
                 assert_eq!(c.prev_btn.is_visible(), width >= 380);
                 assert_eq!(c.next_btn.is_visible(), width >= 380);
                 for button in [
@@ -3228,13 +3539,31 @@ mod tests {
                     assert!(edge(button) <= width as f32);
                 }
             }
-            c.fullscreen.set(true);
-            c.sync_fullscreen_chrome();
+            c.fullscreen_changed(true);
             c.apply_timeline_display(4000.0, Some(7200.0));
             crate::pages::settings::tests::settle(120);
             assert!(c.bar.measure(gtk4::Orientation::Horizontal, -1).0 <= overlay.width());
             assert!(c.top.measure(gtk4::Orientation::Horizontal, -1).0 <= overlay.width());
             c.teardown();
+            window.destroy();
+
+            let (live, window, layer) = osd_test_controls_with_header(true, true);
+            live.set_danmaku(layer);
+            live.add_danmaku_sender(
+                bili_api::Client::new(Default::default()).unwrap(),
+                Rc::new(|_| {}),
+            );
+            window.present();
+            for (width, fullscreen) in [(200, false), (200, true), (380, true), (380, false)] {
+                window.set_default_size(width, 420);
+                live.notify_activity();
+                live.fullscreen_changed(fullscreen);
+                crate::pages::settings::tests::settle(120);
+                assert!(live.refresh_btn.is_mapped() && live.fullscreen_btn.is_mapped());
+                assert_eq!(live.window_fill_btn.is_mapped(), width >= 380);
+                assert!(live.bar.measure(gtk4::Orientation::Horizontal, -1).0 <= width);
+            }
+            live.teardown();
             window.destroy();
         });
     }

@@ -34,7 +34,7 @@ impl ShortcutCategory {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ShortcutAction {
-    // Playback (16)
+    // Playback (17)
     PlayPause,
     SeekBackShort,
     SeekForwardShort,
@@ -45,6 +45,7 @@ pub enum ShortcutAction {
     ToggleMute,
     ToggleDanmaku,
     ToggleFullscreen,
+    ToggleWindowFill,
     SpeedDown,
     SpeedUp,
     ToggleSubtitle,
@@ -64,7 +65,7 @@ pub enum ShortcutAction {
 }
 
 impl ShortcutAction {
-    pub const COUNT: usize = 24;
+    pub const COUNT: usize = 25;
 
     pub const ALL: [Self; Self::COUNT] = [
         Self::PlayPause,
@@ -77,6 +78,7 @@ impl ShortcutAction {
         Self::ToggleMute,
         Self::ToggleDanmaku,
         Self::ToggleFullscreen,
+        Self::ToggleWindowFill,
         Self::SpeedDown,
         Self::SpeedUp,
         Self::ToggleSubtitle,
@@ -109,6 +111,7 @@ impl ShortcutAction {
             Self::ToggleMute => "toggle_mute",
             Self::ToggleDanmaku => "toggle_danmaku",
             Self::ToggleFullscreen => "toggle_fullscreen",
+            Self::ToggleWindowFill => "toggle_window_fill",
             Self::SpeedDown => "speed_down",
             Self::SpeedUp => "speed_up",
             Self::ToggleSubtitle => "toggle_subtitle",
@@ -138,6 +141,7 @@ impl ShortcutAction {
             | Self::ToggleMute
             | Self::ToggleDanmaku
             | Self::ToggleFullscreen
+            | Self::ToggleWindowFill
             | Self::SpeedDown
             | Self::SpeedUp
             | Self::ToggleSubtitle
@@ -165,6 +169,7 @@ impl ShortcutAction {
             Self::ToggleMute => "静音 / 取消静音",
             Self::ToggleDanmaku => "开关弹幕",
             Self::ToggleFullscreen => "全屏 / 退出全屏",
+            Self::ToggleWindowFill => "铺满窗口 / 退出铺满窗口",
             Self::SpeedDown => "降低倍速",
             Self::SpeedUp => "提高倍速",
             Self::ToggleSubtitle => "开关字幕",
@@ -212,6 +217,7 @@ impl ShortcutAction {
             Self::ToggleMute => KeyChord::plain(gdk::Key::m),
             Self::ToggleDanmaku => KeyChord::plain(gdk::Key::d),
             Self::ToggleFullscreen => KeyChord::plain(gdk::Key::f),
+            Self::ToggleWindowFill => KeyChord::plain(gdk::Key::t),
             Self::SpeedDown => KeyChord::plain(gdk::Key::bracketleft),
             Self::SpeedUp => KeyChord::plain(gdk::Key::bracketright),
             Self::ToggleSubtitle => KeyChord::plain(gdk::Key::c),
@@ -642,7 +648,7 @@ pub struct FixedShortcutRef {
 
 pub const FIXED_SHORTCUT_REFS: &[FixedShortcutRef] = &[
     FixedShortcutRef {
-        title: "关闭浮层 / 退出全屏 / 返回",
+        title: "关闭浮层 / 退出全屏或铺满窗口 / 返回",
         subtitle: Some("按优先级依次触发；录键时用于取消"),
         alternatives: &[&["Esc"]],
     },
@@ -946,6 +952,7 @@ mod tests {
             (ShortcutAction::ToggleMute, "M"),
             (ShortcutAction::ToggleDanmaku, "D"),
             (ShortcutAction::ToggleFullscreen, "F"),
+            (ShortcutAction::ToggleWindowFill, "T"),
             (ShortcutAction::SpeedDown, "["),
             (ShortcutAction::SpeedUp, "]"),
             (ShortcutAction::ToggleSubtitle, "C"),
@@ -1079,7 +1086,7 @@ mod tests {
         // Override claims another action's default; reserved key & bad key ignored.
         std::fs::write(
             &path,
-            r#"{"version":1,"bindings":{"play_pause":"f","toggle_mute":"Escape","coin":"not-a-key","unknown":"x"}}"#,
+            r#"{"version":1,"bindings":{"play_pause":"f","like":"t","toggle_mute":"Escape","coin":"not-a-key","unknown":"x"}}"#,
         )
         .expect("write");
         let recovered = load(&path);
@@ -1088,6 +1095,11 @@ mod tests {
             Some(KeyChord::plain(gdk::Key::f))
         );
         assert_eq!(recovered.binding(ShortcutAction::ToggleFullscreen), None);
+        assert_eq!(recovered.binding(ShortcutAction::ToggleWindowFill), None);
+        assert_eq!(
+            recovered.match_player_action(gdk::Key::t, gdk::ModifierType::empty()),
+            Some(ShortcutAction::Like)
+        );
         assert_eq!(
             recovered.binding(ShortcutAction::ToggleMute),
             Some(ShortcutAction::ToggleMute.default_chord())

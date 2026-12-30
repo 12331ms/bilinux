@@ -470,7 +470,7 @@ pub struct PageOptions {
     pub show_back: bool,
     /// True when the hosting page provides an external header bar (`DetailPage` /
     /// `LivePage`); the in-video top OSD bar stays hidden while windowed and
-    /// appears only in fullscreen.
+    /// appears in fullscreen and window-fill.
     pub has_external_header: bool,
     pub title: String,
     pub on_back: Option<Box<dyn Fn()>>,
@@ -1446,6 +1446,14 @@ impl PlayerPage {
         if !self.torn_down.get() {
             self.controls.ensure_paused("switch-user-pause");
         }
+    }
+
+    pub(crate) fn bind_expansion(&self, window: gtk4::Window, callback: Rc<dyn Fn(bool)>) {
+        self.controls.bind_expansion(window, callback);
+    }
+
+    pub(crate) fn reset_window_fill(&self) {
+        self.controls.reset_window_fill();
     }
 
     pub fn set_on_fit(&self, f: Rc<dyn Fn(bool) -> bool>) {

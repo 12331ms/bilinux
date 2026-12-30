@@ -251,10 +251,10 @@ pub struct PlayerChrome {
 
 impl PlayerChrome {
     /// Immediately hide/show the top bar and clear/restore the 1 px surface
-    /// border for fullscreen playback (zero transition, zero extra frames).
-    pub fn set_fullscreen(&self, fullscreen: bool) {
-        self.header.set_visible(!fullscreen);
-        if fullscreen {
+    /// border for expanded playback (zero transition, zero extra frames).
+    pub fn set_expanded(&self, expanded: bool) {
+        self.header.set_visible(!expanded);
+        if expanded {
             self.surface.add_css_class(theme::PLAYER_SURFACE_FULLSCREEN);
         } else {
             self.surface
@@ -262,12 +262,12 @@ impl PlayerChrome {
         }
     }
 
-    /// Weak-reference callback for `VideoLayoutOpen::on_fullscreen`.
-    pub fn fullscreen_callback(&self) -> Box<dyn Fn(bool)> {
+    /// Weak-reference callback for `VideoLayoutOpen::on_expanded`.
+    pub fn expansion_callback(&self) -> Box<dyn Fn(bool)> {
         let toolbar = self.toolbar.downgrade();
         let header = self.header.downgrade();
         let surface = self.surface.downgrade();
-        Box::new(move |fullscreen| {
+        Box::new(move |expanded| {
             if let (Some(toolbar), Some(header), Some(surface)) =
                 (toolbar.upgrade(), header.upgrade(), surface.upgrade())
             {
@@ -276,7 +276,7 @@ impl PlayerChrome {
                     header,
                     surface,
                 }
-                .set_fullscreen(fullscreen);
+                .set_expanded(expanded);
             }
         })
     }
@@ -644,7 +644,7 @@ mod tests {
         assert_eq!(window.width(), 1000);
 
         // Fullscreen immediately hides HeaderBar and removes all surface borders (0 px).
-        let fs_cb = player_chrome.fullscreen_callback();
+        let fs_cb = player_chrome.expansion_callback();
         fs_cb(true);
         assert!(!player_chrome.header.is_visible());
         assert!(

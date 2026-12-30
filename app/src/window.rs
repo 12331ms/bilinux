@@ -87,7 +87,7 @@ pub fn build_live(
         persist_settings: false,
         independent_window_controls: true,
         external_header: false,
-        on_fullscreen: None,
+        on_expanded: None,
         on_focus_main: None,
         window: window.clone(),
         toasts: toasts.clone(),

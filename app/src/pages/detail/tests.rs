@@ -265,7 +265,7 @@ fn pgc_detail_page_reuses_player_tree_and_rebinds_capabilities_widget_checks() {
         on_back: Some(Box::new(|| {})),
         independent_window_controls: false,
         external_header: false,
-        on_fullscreen: None,
+        on_expanded: None,
         on_focus_main: None,
         window: window.clone(),
         own_mid: 0,
@@ -671,7 +671,7 @@ fn configured_page(
         on_back: Some(Box::new(|| {})),
         independent_window_controls: false,
         external_header: false,
-        on_fullscreen: None,
+        on_expanded: None,
         on_focus_main: None,
         window: window.clone(),
         own_mid: 0,
@@ -1330,7 +1330,7 @@ fn pgc_autoplay_menu_downgrade_abort_queue_and_guest_teardown_widget_checks() {
         on_back: Some(Box::new(|| {})),
         independent_window_controls: false,
         external_header: false,
-        on_fullscreen: None,
+        on_expanded: None,
         on_focus_main: None,
         window: q_window.clone(),
         own_mid: 0,
@@ -1881,7 +1881,7 @@ fn pgc_interactions_danmaku_comments_share_and_up_info_widget_checks() {
             on_back: Some(Box::new(|| {})),
             independent_window_controls: false,
             external_header: false,
-            on_fullscreen: None,
+            on_expanded: None,
             on_focus_main: None,
             window: window.clone(),
             own_mid: 0,
@@ -2479,7 +2479,7 @@ fn detail_orientation_rebuild_reuses_player_and_defers_fullscreen() {
         on_back: Some(Box::new(|| {})),
         independent_window_controls: false,
         external_header: false,
-        on_fullscreen: None,
+        on_expanded: None,
         on_focus_main: None,
         window: window.clone(),
         own_mid: 0,
@@ -2567,6 +2567,24 @@ fn detail_orientation_rebuild_reuses_player_and_defers_fullscreen() {
     assert_eq!(Rc::as_ptr(&page.player_page), player_ptr);
     assert!(video_widget.is_ancestor(surface));
     assert_ne!(surface.first_child(), Some(portrait_root.clone()));
+
+    // A real window-fill exit can replace the layout callback synchronously.
+    let key = |key| {
+        assert_eq!(
+            page.player_page
+                .on_key(key, gtk4::gdk::ModifierType::empty()),
+            glib::Propagation::Stop
+        )
+    };
+    key(gtk4::gdk::Key::t);
+    assert!(!page.chrome.as_ref().unwrap().header.is_visible());
+    page.player_page.test_emit_display_aspect(9.0 / 16.0);
+    assert_eq!(page.test_pending_kind(), Some(DetailKind::Portrait));
+    assert_eq!(page.test_kind(), DetailKind::Landscape);
+    key(gtk4::gdk::Key::Escape);
+    assert_eq!(page.test_kind(), DetailKind::Portrait);
+    assert!(page.chrome.as_ref().unwrap().header.is_visible());
+    assert_eq!(Rc::as_ptr(&page.player_page), player_ptr);
 
     // Popping the detail page while the window stays open must release
     // DetailPage, PlayerPage, the video widget, and Player with zero cycles.
@@ -2811,7 +2829,7 @@ fn autoplay_switch_edge_cases_widget_checks() {
         on_back: Some(Box::new(|| {})),
         independent_window_controls: false,
         external_header: false,
-        on_fullscreen: None,
+        on_expanded: None,
         on_focus_main: None,
         window: window.clone(),
         own_mid: 0,
@@ -3247,7 +3265,7 @@ fn player_focus_parking_click_recovery_and_idle_paints_widget_checks() {
         on_back: Some(Box::new(|| {})),
         independent_window_controls: false,
         external_header: false,
-        on_fullscreen: None,
+        on_expanded: None,
         on_focus_main: None,
         window: window.clone(),
         own_mid: 42,
@@ -3672,7 +3690,7 @@ fn capture_space_pauses_from_button_and_thread_but_yields_to_inputs_and_popovers
         on_back: Some(Box::new(|| {})),
         independent_window_controls: false,
         external_header: false,
-        on_fullscreen: None,
+        on_expanded: None,
         on_focus_main: None,
         window: window.clone(),
         own_mid: 42,
@@ -3954,7 +3972,7 @@ fn episode_nav_related_and_pgc_chapters_body() {
         on_back: Some(Box::new(|| {})),
         independent_window_controls: false,
         external_header: false,
-        on_fullscreen: None,
+        on_expanded: None,
         on_focus_main: None,
         window: window.clone(),
         own_mid: 0,

@@ -1,5 +1,5 @@
 //! Dedicated keyboard shortcuts sub-page (`tag = "shortcuts"`): lists all
-//! 24 customizable actions grouped by category, plus a read-only reference for
+//! 25 customizable actions grouped by category, plus a read-only reference for
 //! fixed context shortcuts, with a modal key-capture window for rebinding.
 
 use std::cell::RefCell;
@@ -800,10 +800,11 @@ mod tests {
         let assert_right_aligned = |phase: &str| {
             let ref_x = keycap_right_edge(ShortcutAction::PlayPause.title());
             for title in [
+                ShortcutAction::ToggleWindowFill.title(),
                 ShortcutAction::SpeedDown.title(),
                 ShortcutAction::Like.title(),
                 ShortcutAction::QuitApp.title(),
-                "关闭浮层 / 退出全屏 / 返回",
+                FIXED_SHORTCUT_REFS[0].title,
             ] {
                 let x = keycap_right_edge(title);
                 assert!(

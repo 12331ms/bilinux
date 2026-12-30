@@ -122,10 +122,10 @@ pub fn tick_overlaps_slider(x: f32, slider_x: f32, slider_r: f32) -> bool {
 
 /// Whether the in-video top OSD bar should be shown. Pages wrapped in an
 /// external header bar (`DetailPage` / `LivePage`) hide the in-video top bar
-/// while windowed and show it only in fullscreen; standalone CLI windows keep
-/// it in both states.
-pub fn top_bar_visible(osd_visible: bool, fullscreen: bool, has_external_header: bool) -> bool {
-    osd_visible && (fullscreen || !has_external_header)
+/// until fullscreen or window-fill hides the header. Standalone CLI windows
+/// always show the title with the OSD.
+pub fn top_bar_visible(osd_visible: bool, expanded: bool, has_external_header: bool) -> bool {
+    osd_visible && (expanded || !has_external_header)
 }
 
 /// Formats a playback position. NaN, infinities, and negatives become `0:00`.
@@ -716,7 +716,7 @@ mod tests {
 
     #[test]
     fn top_bar_visible_truth_table() {
-        for (osd_visible, fullscreen, has_external_header, expected) in [
+        for (osd_visible, expanded, has_external_header, expected) in [
             (false, false, false, false),
             (false, false, true, false),
             (false, true, false, false),
@@ -727,9 +727,9 @@ mod tests {
             (true, true, true, true),
         ] {
             assert_eq!(
-                top_bar_visible(osd_visible, fullscreen, has_external_header),
+                top_bar_visible(osd_visible, expanded, has_external_header),
                 expected,
-                "osd_visible={osd_visible}, fullscreen={fullscreen}, has_external_header={has_external_header}"
+                "osd_visible={osd_visible}, expanded={expanded}, has_external_header={has_external_header}"
             );
         }
     }

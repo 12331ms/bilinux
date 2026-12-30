@@ -9,6 +9,7 @@ use std::rc::{Rc, Weak};
 
 pub(crate) enum MoreEntry {
     Choice(Weak<QualityMenu>),
+    WindowFill(&'static str),
     Fit(glib::WeakRef<gtk4::ToggleButton>),
     Chapters(Weak<ChaptersMenu>),
 }
@@ -158,6 +159,20 @@ impl MoreMenu {
                         None,
                     )
                 }
+                MoreEntry::WindowFill(title) => {
+                    let row = nav_row(title, "", false);
+                    let weak = Rc::downgrade(self);
+                    row.connect_clicked(move |_| {
+                        if let Some(menu) = weak.upgrade()
+                            && let Some(controls) = menu.controls.upgrade()
+                        {
+                            menu.popdown();
+                            controls.toggle_window_fill();
+                        }
+                    });
+                    main.append(&row);
+                    continue;
+                }
                 MoreEntry::Fit(fit) => {
                     let Some(fit) = fit.upgrade() else { continue };
                     let row = nav_row("贴紧视频", "", false);
@@ -217,7 +232,7 @@ impl MoreMenu {
                 }
                 "视频章节".into()
             }
-            MoreEntry::Fit(_) => return,
+            MoreEntry::Fit(_) | MoreEntry::WindowFill(_) => return,
         };
         let page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         let (header, back) = subpage_header(&title);
@@ -282,7 +297,7 @@ impl MoreMenu {
                 drop(slots);
                 page.append(&scroll);
             }
-            MoreEntry::Fit(_) => return,
+            MoreEntry::Fit(_) | MoreEntry::WindowFill(_) => return,
         }
         self.stack.add_named(&page, Some("detail"));
         self.stack.set_visible_child_name("detail");

@@ -75,6 +75,8 @@ pub const LABEL: &str = "bilinux-label-symbolic";
 pub const ARTICLE: &str = "bilinux-article-symbolic";
 pub const DELETE: &str = "bilinux-delete-symbolic";
 pub const VIDEO: &str = "bilinux-video-symbolic";
+pub const WINDOW_FILL: &str = "bilinux-window-fill-symbolic";
+pub const WINDOW_FILL_EXIT: &str = "bilinux-window-fill-exit-symbolic";
 pub const FULLSCREEN: &str = "bilinux-fullscreen-symbolic";
 pub const GRID: &str = "bilinux-grid-symbolic";
 pub const MORE_HORIZ: &str = "bilinux-more-horiz-symbolic";
@@ -156,6 +158,8 @@ pub const ALL: &[&str] = &[
     ARTICLE,
     DELETE,
     VIDEO,
+    WINDOW_FILL,
+    WINDOW_FILL_EXIT,
     FULLSCREEN,
     GRID,
     MORE_HORIZ,
@@ -215,7 +219,7 @@ mod tests {
 
     #[test]
     fn all_icons_have_bilinux_symbolic_naming() {
-        assert_eq!(ALL.len(), 76, "expected 76 bundled icons");
+        assert_eq!(ALL.len(), 78, "expected 78 bundled icons");
         let mut seen = HashSet::new();
         for &name in ALL {
             assert!(

@@ -35,19 +35,19 @@ use crate::widgets::page_chrome::PlayerChrome;
 
 pub type OnContentChanged = Rc<dyn Fn(&VodContent, u64)>;
 pub type OnBeforeSwitch = Rc<dyn Fn(&PlayTarget) -> bool>;
-pub type OnFullscreen = Rc<dyn Fn(bool)>;
+pub type OnExpanded = Rc<dyn Fn(bool)>;
 
 pub struct DetailPage {
     nav_page: adw::NavigationPage,
     chrome: Option<PlayerChrome>,
-    on_fullscreen: RefCell<Option<OnFullscreen>>,
+    on_expanded: RefCell<Option<OnExpanded>>,
     player_page: Rc<PlayerPage>,
     ctx: Rc<DetailCtx>,
     store: Rc<LayoutStore>,
     autosave: bool,
     window: glib::WeakRef<adw::ApplicationWindow>,
     kind: Cell<DetailKind>,
-    /// Target orientation recorded while fullscreen; flushed on fullscreen exit.
+    /// Target orientation recorded while expanded; flushed on return to normal layout.
     pending_kind: Cell<Option<DetailKind>>,
     panels: RefCell<Vec<Rc<dyn Panel>>>,
     layout: RefCell<Rc<VideoLayoutHost>>,
@@ -179,9 +179,9 @@ pub struct DetailOpen {
     /// `HeaderBar` and `PLAYER_SURFACE`, so `DetailPage` wraps the layout root
     /// directly in `adw::NavigationPage` with zero inner header or surface.
     pub external_header: bool,
-    /// Optional host fullscreen callback run synchronously before
+    /// Optional host expansion callback run synchronously before
     /// `VideoLayoutHost` arms `set_on_next_allocate` (used with `external_header`).
-    pub on_fullscreen: Option<Rc<dyn Fn(bool)>>,
+    pub on_expanded: Option<Rc<dyn Fn(bool)>>,
     /// Optional "return to main window" button on the header bar start
     /// (ignored when `external_header == true`).
     pub on_focus_main: Option<Rc<dyn Fn()>>,
@@ -227,7 +227,7 @@ impl DetailPage {
             on_back,
             independent_window_controls,
             external_header,
-            on_fullscreen,
+            on_expanded,
             on_focus_main,
             window,
             own_mid,
@@ -447,13 +447,13 @@ impl DetailPage {
                     }
                 })
             },
-            on_fullscreen: None,
+            on_expanded: None,
             on_picture_dar: None,
         });
         let page = Rc::new(Self {
             nav_page,
             chrome,
-            on_fullscreen: RefCell::new(on_fullscreen),
+            on_expanded: RefCell::new(on_expanded),
             player_page,
             ctx,
             store,
@@ -578,7 +578,7 @@ impl DetailPage {
                 }
             }));
         }
-        layout_host.connect_fullscreen(window);
+        layout_host.connect_expansion(window);
         let info = page.ctx.content.borrow().clone();
         for panel in page.panels.borrow().iter() {
             panel.on_video_changed(&info);
@@ -788,17 +788,17 @@ impl DetailPage {
     }
 
     fn bind_layout_callbacks(self: &Rc<Self>, host: &Rc<VideoLayoutHost>) {
-        let fs_chrome = self.chrome.as_ref().map(|c| c.fullscreen_callback());
+        let expanded_chrome = self.chrome.as_ref().map(|c| c.expansion_callback());
         let weak = Rc::downgrade(self);
-        host.set_on_fullscreen(Some(Box::new(move |fullscreen| {
-            if let Some(cb) = &fs_chrome {
-                cb(fullscreen);
+        host.set_on_expanded(Some(Box::new(move |expanded| {
+            if let Some(cb) = &expanded_chrome {
+                cb(expanded);
             }
             if let Some(page) = weak.upgrade() {
-                if let Some(host_cb) = page.on_fullscreen.borrow().clone() {
-                    host_cb(fullscreen);
+                if let Some(host_cb) = page.on_expanded.borrow().clone() {
+                    host_cb(expanded);
                 }
-                if !fullscreen {
+                if !expanded {
                     page.flush_pending_orientation();
                 }
             }
@@ -823,7 +823,7 @@ impl DetailPage {
             self.pending_kind.set(None);
             return false;
         }
-        if self.layout.borrow().is_fullscreen() {
+        if self.layout.borrow().is_expanded() {
             self.pending_kind.set(Some(target));
             return false;
         }
@@ -843,7 +843,7 @@ impl DetailPage {
             self.pending_kind.set(None);
             return false;
         }
-        if self.layout.borrow().is_fullscreen() {
+        if self.layout.borrow().is_expanded() {
             self.pending_kind.set(Some(target));
             return false;
         }
@@ -866,7 +866,7 @@ impl DetailPage {
     /// Rebuilds the detail layout tree for `target_kind` while reusing the
     /// exact same `PlayerPage` (and active mpv core / render thread / danmaku
     /// clock). Safe to invoke on orientation changes during part/related
-    /// switches, mpv natural DAR corrections, or fullscreen exit.
+    /// switches, mpv natural DAR corrections, or expansion exit.
     fn rebuild_layout(
         self: &Rc<Self>,
         target_kind: DetailKind,
@@ -1008,7 +1008,7 @@ impl DetailPage {
                     }
                 })
             },
-            on_fullscreen: None,
+            on_expanded: None,
             on_picture_dar: None,
         });
         self.bind_layout_callbacks(&new_layout);
@@ -1017,9 +1017,8 @@ impl DetailPage {
             new_layout.set_sidebar_transition(true, width);
         }
         if let Some(window) = self.window.upgrade() {
-            let is_fs = window.is_fullscreen();
-            new_layout.connect_fullscreen(window);
-            if !is_fs {
+            new_layout.connect_expansion(window);
+            if !new_layout.is_expanded() {
                 self.player_page.set_fit_visible(true);
             }
         } else {
@@ -1055,7 +1054,7 @@ impl DetailPage {
     #[cfg(test)]
     pub(crate) fn test_set_fullscreen(self: &Rc<Self>, on: bool) {
         let layout = Rc::clone(&self.layout.borrow());
-        layout.test_apply_fullscreen(on);
+        layout.test_apply_expanded(on);
     }
 
     fn on_user_pause(&self, paused: bool) {
@@ -1903,7 +1902,7 @@ impl DetailPage {
         }
         *self.comments.borrow_mut() = None;
         *self.comments_tab.borrow_mut() = None;
-        *self.on_fullscreen.borrow_mut() = None;
+        *self.on_expanded.borrow_mut() = None;
         *self.on_content_changed.borrow_mut() = None;
         *self.on_before_switch.borrow_mut() = None;
         #[cfg(test)]
