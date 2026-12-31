@@ -214,68 +214,30 @@ impl PendingSeek {
     }
 }
 
-/// Action returned by [`DragSeekCoalescer::update`] while dragging the seek bar.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum DragSeekAction {
-    /// Send a keyframe seek to this target right away.
-    EmitNow(f64),
-    /// Target recorded; ensure a one-shot timer is armed for this remaining delay.
-    Defer(Duration),
-}
-
-/// Coalesces high-frequency seek-bar drag moves into throttled keyframe seeks
-/// (`INTERVAL`) and returns the final target on release for one exact seek.
+/// Holds a UI-only drag target for one exact seek on release. Resetting during
+/// a stream change ignores the rest of that gesture until a new press.
 #[derive(Debug, Default)]
-pub struct DragSeekCoalescer {
+pub struct DragSeekPreview {
     active: bool,
-    last_emit: Option<Instant>,
-    pending_target: Option<f64>,
     latest_target: Option<f64>,
 }
 
-impl DragSeekCoalescer {
-    pub const INTERVAL: Duration = Duration::from_millis(100);
-
+impl DragSeekPreview {
     pub fn begin(&mut self) {
         self.reset();
         self.active = true;
     }
 
-    pub fn update(&mut self, target: f64, now: Instant) -> DragSeekAction {
-        self.active = true;
-        self.latest_target = Some(target);
-        match self.last_emit {
-            None => {
-                self.last_emit = Some(now);
-                self.pending_target = None;
-                DragSeekAction::EmitNow(target)
-            }
-            Some(prev) => {
-                let elapsed = now.saturating_duration_since(prev);
-                if elapsed >= Self::INTERVAL {
-                    self.last_emit = Some(now);
-                    self.pending_target = None;
-                    DragSeekAction::EmitNow(target)
-                } else {
-                    self.pending_target = Some(target);
-                    let remaining = Self::INTERVAL
-                        .saturating_sub(elapsed)
-                        .max(Duration::from_millis(1));
-                    DragSeekAction::Defer(remaining)
-                }
-            }
+    pub fn update(&mut self, target: f64) -> bool {
+        if !self.active {
+            return false;
         }
+        self.latest_target = Some(target);
+        true
     }
 
-    /// Runs when the one-shot throttle timer fires. Returns the latest
-    /// coalesced target if one is still pending.
-    pub fn on_timer(&mut self, now: Instant) -> Option<f64> {
-        if !self.active {
-            return None;
-        }
-        let target = self.pending_target.take()?;
-        self.last_emit = Some(now);
-        Some(target)
+    pub fn target(&self) -> Option<f64> {
+        self.latest_target
     }
 
     /// Ends the drag and returns the last target seen during the drag (if any)
@@ -288,8 +250,6 @@ impl DragSeekCoalescer {
 
     pub fn reset(&mut self) {
         self.active = false;
-        self.last_emit = None;
-        self.pending_target = None;
         self.latest_target = None;
     }
 }
@@ -494,49 +454,34 @@ mod tests {
     }
 
     #[test]
-    fn drag_seek_coalescer_throttles_coalesces_and_releases_final_target() {
-        let t0 = Instant::now();
-        let mut c = DragSeekCoalescer::default();
+    fn drag_seek_preview_releases_only_the_latest_target_once() {
+        let mut preview = DragSeekPreview::default();
+        preview.begin();
+        assert_eq!(preview.release(), None);
 
-        // Press + release without moves emits nothing.
-        c.begin();
-        assert_eq!(c.on_timer(t0), None);
-        assert_eq!(c.release(), None);
+        preview.begin();
+        for target in [10.0, 12.0, 18.0, 25.0, 32.0, 29.5] {
+            assert!(preview.update(target));
+            assert_eq!(preview.target(), Some(target));
+        }
+        assert_eq!(preview.release(), Some(29.5));
+        assert_eq!(preview.target(), None);
+        assert_eq!(preview.release(), None);
+    }
 
-        // First move emits immediately; rapid moves within 100 ms coalesce to latest.
-        c.begin();
-        assert_eq!(c.update(10.0, t0), DragSeekAction::EmitNow(10.0));
-        assert_eq!(
-            c.update(12.0, t0 + Duration::from_millis(20)),
-            DragSeekAction::Defer(Duration::from_millis(80))
-        );
-        assert_eq!(
-            c.update(18.0, t0 + Duration::from_millis(60)),
-            DragSeekAction::Defer(Duration::from_millis(40))
-        );
-        // Timer fires at 100 ms -> emits latest (18.0), clears pending.
-        let t1 = t0 + Duration::from_millis(100);
-        assert_eq!(c.on_timer(t1), Some(18.0));
-        assert_eq!(c.on_timer(t1 + Duration::from_millis(5)), None);
-
-        // Another move within 100 ms of t1 defers; a move past 100 ms emits immediately
-        // and clears any pending timer payload.
-        assert_eq!(
-            c.update(25.0, t1 + Duration::from_millis(30)),
-            DragSeekAction::Defer(Duration::from_millis(70))
-        );
-        let t2 = t1 + Duration::from_millis(120);
-        assert_eq!(c.update(32.0, t2), DragSeekAction::EmitNow(32.0));
-        assert_eq!(c.on_timer(t2 + Duration::from_millis(1)), None);
-
-        // Move right before release: release returns latest target and resets.
-        assert_eq!(
-            c.update(29.5, t2 + Duration::from_millis(10)),
-            DragSeekAction::Defer(Duration::from_millis(90))
-        );
-        assert_eq!(c.release(), Some(29.5));
-        assert_eq!(c.on_timer(t2 + Duration::from_millis(100)), None);
-        assert_eq!(c.release(), None);
+    #[test]
+    fn cancelled_drag_preview_cannot_seek_a_replaced_stream() {
+        let mut preview = DragSeekPreview::default();
+        assert!(!preview.update(10.0));
+        preview.begin();
+        assert!(preview.update(12.0));
+        preview.reset();
+        assert!(!preview.update(18.0));
+        assert_eq!(preview.target(), None);
+        assert_eq!(preview.release(), None);
+        preview.begin();
+        assert!(preview.update(5.0));
+        assert_eq!(preview.release(), Some(5.0));
     }
 
     #[test]

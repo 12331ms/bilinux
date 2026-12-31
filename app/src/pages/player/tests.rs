@@ -1373,6 +1373,11 @@ fn heatmap_normal_player_entry_and_part_switch() {
         wait(&|| (player.get::<f64>("time-pos").unwrap_or(0.0) - 12.0).abs() < 0.5);
         page.controls.test_set_dragging(true);
         page.controls.test_drag_to(8.0);
+        assert_eq!(
+            session.borrow().last_pos,
+            12.0,
+            "uncommitted drag preview cannot change the saved playback position"
+        );
         page.controls.test_set_dragging(false);
         wait(&|| (player.get::<f64>("time-pos").unwrap_or(0.0) - 8.0).abs() < 0.5);
         assert_eq!(session.borrow().last_pos, 8.0);
