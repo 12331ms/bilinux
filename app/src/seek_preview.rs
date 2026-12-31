@@ -102,6 +102,7 @@ impl SeekPreview {
         root.set_can_target(false);
         root.set_focusable(false);
         let picture = gtk4::Picture::new();
+        picture.set_overflow(gtk4::Overflow::Hidden);
         picture.set_can_shrink(true);
         picture.set_content_fit(gtk4::ContentFit::Contain);
         picture.set_visible(false);
@@ -616,6 +617,17 @@ mod tests {
         );
         assert!(card_position(0.0, 20.0, 100, 40, 204, 140).is_none());
     }
+    fn install_preview_theme() {
+        crate::theme::install();
+        let provider = gtk4::CssProvider::new();
+        provider.load_from_string(crate::pages::player::CSS);
+        gtk4::style_context_add_provider_for_display(
+            &gdk::Display::default().unwrap(),
+            &provider,
+            crate::theme::APP_STYLE_PRIORITY,
+        );
+    }
+
     fn sprite_bytes() -> Vec<u8> {
         let mut rgba = Vec::new();
         for y in 0..18 {
@@ -652,14 +664,7 @@ mod tests {
             use crate::vod::playback::tests::LocalMock;
             use std::sync::atomic::{AtomicUsize, Ordering};
             libadwaita::init().unwrap();
-            crate::theme::install();
-            let provider = gtk4::CssProvider::new();
-            provider.load_from_string(crate::pages::player::CSS);
-            gtk4::style_context_add_provider_for_display(
-                &gdk::Display::default().unwrap(),
-                &provider,
-                crate::theme::APP_STYLE_PRIORITY,
-            );
+            install_preview_theme();
             let images = LocalMock::media(sprite_bytes());
             let body = storyboard_body(images.media_url());
             let api = LocalMock::new(vec![(
@@ -987,6 +992,7 @@ mod tests {
         gtk4::test_synced(|| {
             use crate::vod::playback::tests::LocalMock;
             libadwaita::init().unwrap();
+            install_preview_theme();
             let (controls, window, layer) = crate::controls::osd_test_controls(false);
             let preview = controls.seek_preview.clone();
             let overlay = preview.overlay.upgrade().unwrap();
@@ -1096,6 +1102,43 @@ mod tests {
                 preview.root.width(),
                 preview.root.height()
             );
+            // Check the rendered pixels, including the image itself. A radius
+            // on the background alone would leave the sprite corners square.
+            let card = preview.card.compute_bounds(&overlay).unwrap();
+            let at = |x: usize, y: usize| &pixels[y * stride + x * 4..][..4];
+            for right in [false, true] {
+                for bottom in [false, true] {
+                    let sample = |rect: &graphene::Rect, dx: usize, dy: usize| {
+                        let x = if right {
+                            rect.width() as usize - 1 - dx
+                        } else {
+                            dx
+                        };
+                        let y = if bottom {
+                            rect.height() as usize - 1 - dy
+                        } else {
+                            dy
+                        };
+                        at(rect.x() as usize + x, rect.y() as usize + y)
+                    };
+                    assert!(
+                        sample(&card, 2, 2)[3] < 80,
+                        "outer corner must reveal the video"
+                    );
+                    assert!(
+                        sample(&card, 14, 2)[3] > 160,
+                        "card edge must retain its background"
+                    );
+                    assert!(
+                        sample(&picture_bounds, 0, 0)[1] < 40,
+                        "image corner must reveal the card"
+                    );
+                    assert!(
+                        sample(&picture_bounds, 6, 6)[1] > 170,
+                        "image interior must remain visible"
+                    );
+                }
+            }
             assert_eq!(api.count("/x/player/videoshot"), 1);
             assert_eq!(images.count("/p6-local.wav"), 1);
             assert!(

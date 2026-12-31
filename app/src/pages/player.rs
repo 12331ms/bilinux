@@ -287,8 +287,11 @@ popover.bilinux-osd-popover button.bilinux-osd-icon image { -gtk-icon-size: 16px
 .bilinux-osd-heatmap { color: var(--osd-accent); }
 .bilinux-osd.bilinux-osd-seek-preview {
   background-color: var(--osd-popover-bg); color: var(--osd-fg);
-  border-radius: var(--bilinux-radius-md); padding: 6px;
+  border-radius: var(--bilinux-radius-xl); padding: 6px;
   border: 0; box-shadow: none; text-shadow: none;
+}
+.bilinux-osd-seek-preview > picture {
+  border-radius: var(--bilinux-radius-sm);
 }
 .bilinux-osd scale.bilinux-osd-seek {
   min-height: 24px; min-width: 40px; padding: 0; margin: 0;
