@@ -14,6 +14,39 @@ const CACHE_BYTES: usize = 24 * 1024 * 1024;
 
 type PendingSheet = (usize, u64, tokio::task::AbortHandle);
 
+struct PreviewTrace {
+    file: RefCell<std::fs::File>,
+    last: RefCell<String>,
+    remaining: Cell<u16>,
+}
+
+impl PreviewTrace {
+    fn open() -> Option<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_TRACE: AtomicU64 = AtomicU64::new(1);
+        if std::env::var("BILINUX_SEEK_PREVIEW_TRACE").as_deref() != Ok("1") {
+            return None;
+        }
+        let path = std::env::temp_dir().join(format!(
+            "bilinux-seek-preview-{}-{}.log",
+            std::process::id(),
+            NEXT_TRACE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .ok()?;
+        Some(Self {
+            file: RefCell::new(file),
+            last: RefCell::new(String::new()),
+            remaining: Cell::new(128),
+        })
+    }
+}
+
 pub(crate) struct SeekPreview {
     pub(crate) root: gtk4::Fixed,
     card: gtk4::Box,
@@ -42,6 +75,7 @@ pub(crate) struct SeekPreview {
     dragging: Cell<bool>,
     drag_target: Cell<Option<f64>>,
     position: Cell<Option<(i32, i32)>>,
+    trace: Option<PreviewTrace>,
 }
 
 fn hover_seconds(x: f64, width: i32, duration: f64, radius: f64) -> Option<f64> {
@@ -131,6 +165,7 @@ impl SeekPreview {
             dragging: Cell::new(false),
             drag_target: Cell::new(None),
             position: Cell::new(None),
+            trace: PreviewTrace::open(),
         });
         let motion = gtk4::EventControllerMotion::new();
         let weak = Rc::downgrade(&this);
@@ -232,11 +267,13 @@ impl SeekPreview {
         self.ready.set(false);
         self.duration.set(0.0);
         self.dismiss();
+        self.trace_state("file-pending");
     }
 
     pub(crate) fn file_loaded(self: &Rc<Self>, duration: Option<f64>) {
         self.ready.set(true);
         self.sync_duration(duration);
+        self.trace_state("file-loaded");
     }
 
     pub(crate) fn sync_duration(self: &Rc<Self>, duration: Option<f64>) {
@@ -260,11 +297,13 @@ impl SeekPreview {
             self.hover.set(None);
             self.dismiss();
         }
+        self.trace_state("osd");
     }
 
     pub(crate) fn begin_drag(&self) {
         self.dragging.set(true);
         self.drag_target.set(None);
+        self.trace_state("drag-begin");
     }
 
     pub(crate) fn show_drag(self: &Rc<Self>, target: f64) {
@@ -288,7 +327,9 @@ impl SeekPreview {
     }
 
     fn hover_at(self: &Rc<Self>, x: f64) {
-        self.hover.set(Some(x));
+        if self.hover.replace(Some(x)).is_none() {
+            self.trace_state("pointer");
+        }
         self.refresh();
     }
     fn leave(self: &Rc<Self>) {
@@ -303,6 +344,47 @@ impl SeekPreview {
             self.card.set_visible(false);
         }
         self.abort_sheet();
+        self.trace_state("dismiss");
+    }
+
+    fn trace_state(&self, stage: &'static str) {
+        use std::io::Write;
+        let Some(trace) = self.trace.as_ref().filter(|t| t.remaining.get() > 0) else {
+            return;
+        };
+        // This explicit field list must never include API errors, identities,
+        // request payloads, or image/media URLs. Diagnostics are opt-in only.
+        let state = format!(
+            "{stage} backend={} alive={} scale-mapped={} osd={} ready={} duration-ready={} target={} hover={} dragging={} metadata-requested={} metadata-pending={} metadata-ready={} sheet-pending={} picture={} card={} card-mapped={} scale={}x{} root={}x{} card-size={}x{}",
+            self.scale.display().type_().name(),
+            self.alive.get(),
+            self.scale.is_mapped(),
+            self.osd_visible.get(),
+            self.ready.get(),
+            self.duration.get() > 0.0,
+            self.target.get().is_some(),
+            self.hover.get().is_some(),
+            self.dragging.get(),
+            self.requested.get(),
+            self.metadata_pending.borrow().is_some(),
+            self.data.borrow().is_some(),
+            self.sheet_pending.borrow().is_some(),
+            self.picture.get_visible(),
+            self.card.get_visible(),
+            self.card.is_mapped(),
+            self.scale.width(),
+            self.scale.height(),
+            self.root.width(),
+            self.root.height(),
+            self.card.width(),
+            self.card.height(),
+        );
+        if *trace.last.borrow() == state {
+            return;
+        }
+        let _ = writeln!(trace.file.borrow_mut(), "{state}");
+        *trace.last.borrow_mut() = state;
+        trace.remaining.set(trace.remaining.get() - 1);
     }
 
     fn clear_picture(&self) {
@@ -463,6 +545,7 @@ impl SeekPreview {
         if !self.card.get_visible() {
             self.card.set_visible(true);
         }
+        self.trace_state("shown");
     }
 
     fn request_sheet(self: &Rc<Self>, data: Arc<VideoStoryboard>, sheet: usize) {
@@ -548,6 +631,21 @@ impl SeekPreview {
     #[cfg(test)]
     pub(crate) fn test_target(&self) -> Option<(u64, u64)> {
         self.target.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_assert_hover_visible(self: &Rc<Self>) {
+        self.hover_at(self.scale.width() as f64 * 0.3);
+        assert!(
+            self.card.is_visible(),
+            "normal page preview: alive={} mapped={} osd={} ready={} duration={} target={:?}",
+            self.alive.get(),
+            self.scale.is_mapped(),
+            self.osd_visible.get(),
+            self.ready.get(),
+            self.duration.get(),
+            self.target.get()
+        );
     }
 }
 impl Drop for SeekPreview {
@@ -1024,6 +1122,35 @@ mod tests {
                 preview.hover.get()
             );
             wait(&|| preview.picture.is_visible());
+            settle(60);
+            let picture_bounds = preview.picture.compute_bounds(&overlay).unwrap();
+            let snapshot = gtk4::Snapshot::new();
+            gtk4::WidgetPaintable::new(Some(&overlay)).snapshot(
+                &snapshot,
+                overlay.width() as f64,
+                overlay.height() as f64,
+            );
+            let texture = window.renderer().unwrap().render_texture(
+                snapshot.to_node().unwrap(),
+                Some(&graphene::Rect::new(
+                    0.0,
+                    0.0,
+                    overlay.width() as f32,
+                    overlay.height() as f32,
+                )),
+            );
+            let stride = texture.width() as usize * 4;
+            let mut pixels = vec![0; stride * texture.height() as usize];
+            texture.download(&mut pixels, stride);
+            let x = (picture_bounds.x() + picture_bounds.width() * 0.5) as usize;
+            let y = (picture_bounds.y() + picture_bounds.height() * 0.5) as usize;
+            let pixel = &pixels[y * stride + x * 4..][..4];
+            assert!(
+                pixel[1] > 200 && pixel[0] < 30 && pixel[2] < 30,
+                "the green thumbnail tile must reach the final overlay snapshot: pixel={pixel:?} picture={picture_bounds:?} root={}x{}",
+                preview.root.width(),
+                preview.root.height()
+            );
             assert_eq!(api.count("/x/player/videoshot"), 1);
             assert_eq!(images.count("/p6-local.wav"), 1);
             assert!(

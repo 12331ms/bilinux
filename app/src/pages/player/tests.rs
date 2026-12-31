@@ -1343,7 +1343,7 @@ fn heatmap_normal_player_entry_and_part_switch() {
             }),
             PageOptions {
                 show_back: false,
-                has_external_header: false,
+                has_external_header: true,
                 title: "测试视频".into(),
                 on_back: None,
                 owner_row: None,
@@ -1393,6 +1393,24 @@ fn heatmap_normal_player_entry_and_part_switch() {
         };
         load_local();
         assert!(page.progress.loaded.get());
+        // Keep the production page and FileLoaded subscription, but substitute
+        // a blank video child so this headless check cannot start a renderer.
+        page.overlay
+            .set_child(Some(&gtk4::Box::new(gtk4::Orientation::Vertical, 0)));
+        let toolbar = adw::ToolbarView::new();
+        toolbar.set_content(Some(page.widget()));
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&toolbar));
+        let window = gtk4::Window::builder()
+            .child(&toasts)
+            .default_width(1400)
+            .default_height(600)
+            .build();
+        window.present();
+        crate::pages::settings::tests::settle(80);
+        page.controls.test_show_osd();
+        crate::pages::settings::tests::settle(40);
+        page.controls.seek_preview.test_assert_hover_visible();
         assert!(
             page.controls.heatmap.test_duration() > 0.0,
             "current FileLoaded opens duration gate"
@@ -1462,6 +1480,7 @@ fn heatmap_normal_player_entry_and_part_switch() {
         page.teardown();
         assert!(page.controls.heatmap.test_data().is_none());
         player.command("stop", &[]).unwrap();
+        window.destroy();
         std::fs::remove_file(path).unwrap();
     });
 }
