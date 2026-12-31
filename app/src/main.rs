@@ -86,6 +86,7 @@ mod rich_text;
 mod runtime;
 mod search_history;
 mod seek_chapters;
+mod seek_heatmap;
 mod selftest;
 mod share_link;
 mod shortcuts;

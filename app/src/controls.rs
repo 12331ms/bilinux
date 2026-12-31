@@ -23,6 +23,7 @@ use crate::playback_mode::{
 };
 use crate::quality_menu::{MenuOption, QualityMenu};
 use crate::seek_chapters::ChapterTicks;
+use crate::seek_heatmap::HeatmapController;
 use crate::vod::VodSession;
 use crate::volume_menu::VolumeMenu;
 
@@ -90,6 +91,7 @@ pub struct Controls {
     dur_label: gtk4::Label,
     scale: gtk4::Scale,
     chapter_ticks: ChapterTicks,
+    pub(crate) heatmap: Rc<HeatmapController>,
     prev_btn: gtk4::Button,
     play_btn: gtk4::Button,
     next_btn: gtk4::Button,
@@ -275,7 +277,10 @@ impl Controls {
         let chapter_ticks = ChapterTicks::new();
         let scale_overlay = gtk4::Overlay::new();
         scale_overlay.set_hexpand(true);
-        scale_overlay.set_child(Some(&scale));
+        let heatmap = HeatmapController::new(&scale, &chapter_ticks);
+        scale_overlay.set_child(Some(&heatmap.widget));
+        scale_overlay.add_overlay(&scale);
+        scale_overlay.set_measure_overlay(&scale, true);
         scale_overlay.add_overlay(&chapter_ticks);
         let seek_group = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         seek_group.set_hexpand(true);
@@ -369,6 +374,7 @@ impl Controls {
             dur_label,
             scale,
             chapter_ticks,
+            heatmap,
             prev_btn,
             play_btn,
             next_btn,
@@ -567,6 +573,7 @@ impl Controls {
             vol.teardown();
         }
         self.chapter_ticks.set_chapters(&[]);
+        self.heatmap.teardown();
         *self.on_live_refresh.borrow_mut() = None;
         if let Some(menu) = self.quality_menu.borrow().as_ref() {
             menu.popdown();
@@ -2393,6 +2400,7 @@ impl Controls {
             panel.set_icon_size(if fullscreen { 20 } else { 16 });
         }
         self.chapter_ticks.set_fullscreen(fullscreen);
+        self.heatmap.set_fullscreen(fullscreen);
         self.sync_width_layout();
         self.sync_top_visibility();
     }
@@ -2760,6 +2768,7 @@ impl Controls {
         };
         tracing::debug!(dragging, seeked_away, "seek bar drag state");
         self.chapter_ticks.set_dragging(dragging);
+        self.heatmap.set_dragging(dragging);
         self.sync_pinned();
         if !dragging && let Some(dm) = self.danmaku.borrow().as_ref() {
             dm.seek_settled();
@@ -3118,6 +3127,7 @@ impl Controls {
     /// Write timeline labels, seek scale, and chapter ticks using integer-second
     /// deduplication so unchanged seconds perform zero GTK writes.
     fn apply_timeline_display(&self, pos: f64, duration: Option<f64>) {
+        self.heatmap.sync_duration(duration);
         let pos_sec = if pos.is_finite() && pos >= 0.0 {
             pos as i64
         } else {

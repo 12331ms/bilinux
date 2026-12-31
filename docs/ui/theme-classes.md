@@ -9,6 +9,7 @@
 
 ## 必须
 
+- `.bilinux-osd-heatmap` 用于原生进度条下方的静态高能曲线层：颜色继承 `--osd-accent`，以 0.32 透明度填充槽道上方；不接收事件或焦点。有效数据和当前文件时长同时就绪时，小窗增加 12px、全屏增加 18px 空间，原进度条热区不变；无数据时不占额外高度，无动画。
 - 播放器（`pages/player.rs`）的 `.bilinux-osd-bottom.bilinux-osd-portrait` 只在视频格小于 380px 时生效，左右内边距为 4px，沿用原渐变与无动画规则。
 
 - 封面与无框卡（`home.rs`）：`.bilinux-media-card`（透明无盒）、`.bilinux-rank[-top]`、`.bilinux-feed-dimmed`（首页、不感兴趣）。

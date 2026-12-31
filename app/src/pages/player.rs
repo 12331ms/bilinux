@@ -284,6 +284,7 @@ popover.bilinux-osd-popover button.bilinux-osd-icon image { -gtk-icon-size: 16px
   min-width: 1px; min-height: 20px; margin: 0 8px;
   background-color: var(--osd-line); background-image: none;
 }
+.bilinux-osd-heatmap { color: var(--osd-accent); }
 .bilinux-osd scale.bilinux-osd-seek {
   min-height: 24px; min-width: 40px; padding: 0; margin: 0;
 }
@@ -1214,6 +1215,12 @@ impl PlayerPage {
                 page.sync_media_state();
             }
         }));
+        if let Some(session) = &page.session {
+            let session = session.borrow();
+            page.controls
+                .heatmap
+                .set_target(session.client(), session.heatmap_target());
+        }
         page
     }
 
@@ -1316,6 +1323,12 @@ impl PlayerPage {
         }
         if let Some(session) = &self.session {
             let session = session.borrow();
+            self.controls
+                .heatmap
+                .set_target(session.client(), session.heatmap_target());
+            if session.is_failed() {
+                self.controls.heatmap.file_pending();
+            }
             self.controls.set_quality(session.quality_line());
             self.controls.set_playback_mode_available(
                 session.allows_autoplay(),
@@ -1791,6 +1804,10 @@ impl PlayerPage {
                 prepared.session.qn(),
             );
         }
+        self.controls.heatmap.file_pending();
+        self.controls
+            .heatmap
+            .set_target(prepared.session.client(), prepared.session.heatmap_target());
         *session.borrow_mut() = prepared.session;
         self.controls.set_chapters(prepared.chapters);
         self.sync_playback_mode();
@@ -2684,6 +2701,14 @@ fn bind_playback(
                         );
                         if current && let Some(dm) = &danmaku {
                             dm.on_file_loaded(true);
+                        }
+                        if current
+                            && session.is_some()
+                            && let Some(controls) = controls.upgrade()
+                        {
+                            controls
+                                .heatmap
+                                .file_loaded(player.get::<f64>("duration").ok());
                         }
                         if let Some(session) = &session {
                             on_vod_file_loaded(session, &progress, playlist_entry_id);

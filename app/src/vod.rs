@@ -195,6 +195,7 @@ impl Drop for DmFirst {
 /// in PlaybackSession; content never becomes an archive-shaped placeholder.
 pub struct VodSession {
     core: PlaybackSession,
+    archive_aid: Option<u64>,
     pub last_pos: f64,
     title: String,
     logged_in: bool,
@@ -244,6 +245,25 @@ impl VodSession {
 
     pub fn quality_menu_options(&self) -> Vec<crate::quality_menu::MenuOption> {
         quality_menu_options(self.qns(), self.support_formats(), self.logged_in)
+    }
+
+    /// Only full, untrimmed CID timelines can use BVC sample seconds.
+    pub(crate) fn heatmap_target(&self) -> Option<(u64, u64)> {
+        if self.is_failed() {
+            return None;
+        }
+        let aid = if self.is_pgc() {
+            if self.access() != Some(bili_api::pgc::Access::Full)
+                || self.core.selected()?.dash().is_none()
+            {
+                return None;
+            }
+            self.pgc_target()?.aid()
+        } else {
+            self.archive_aid?
+        };
+        let cid = self.cid();
+        (aid > 0 && cid > 0).then_some((aid, cid))
     }
 
     pub fn is_pgc(&self) -> bool {
@@ -924,11 +944,13 @@ async fn assemble_from_info(
     let codecs = selected.codecs.clone();
     let logged_in = verified_login;
     let quality_line = quality_line(selected.dash().expect("archive selection"), logged_in);
+    let archive_aid = Some(info.aid);
     let content = VodContent::Archive(info);
     let owner = content.owner();
     Ok(PreparedVod {
         session: VodSession {
             core: PlaybackSession::new(client, selected, pref),
+            archive_aid,
             last_pos,
             title: content.title(),
             logged_in,
@@ -1022,6 +1044,7 @@ fn finish_pgc_page(
     };
     let session = VodSession {
         core: prepared.session,
+        archive_aid: None,
         last_pos: prepared.start.unwrap_or(0.0),
         title,
         logged_in: false,
@@ -1286,6 +1309,7 @@ mod tests {
         .expect("selection");
         let session = VodSession {
             core: PlaybackSession::new(client, selected, Preference::default()),
+            archive_aid: None,
             last_pos: 0.0,
             title: "fixture".into(),
             logged_in: false,
@@ -1305,6 +1329,7 @@ mod tests {
 
     fn session(video: usize, audio: usize) -> VodSession {
         VodSession {
+            archive_aid: Some(170001),
             core: PlaybackSession::new(
                 Client::new(ClientConfig::default()).expect("client"),
                 playback::test_archive_selection(
@@ -1344,6 +1369,16 @@ mod tests {
             video: (0..video).map(|i| format!("rv{i}")).collect(),
             audio: (0..audio).map(|i| format!("ra{i}")).collect(),
         }
+    }
+
+    #[test]
+    fn heatmap_identity_uses_metadata_and_current_part_not_quality_ticket() {
+        let mut s = session(2, 1);
+        assert_eq!(s.heatmap_target(), Some((170001, 1)));
+        let _ticket = s.begin_request(RequestKind::Quality, s.pref());
+        assert_eq!(s.heatmap_target(), Some((170001, 1)));
+        s.archive_aid = None;
+        assert_eq!(s.heatmap_target(), None);
     }
 
     #[test]

@@ -135,6 +135,18 @@ fn pgc_product_inputs_keep_real_content_no_owner_reporter_or_side_requests() {
 }
 
 #[test]
+fn heatmap_pgc_uses_real_target_and_hides_unconfirmed_timelines() {
+    let server = LocalMock::new(vec![
+        (SEASON, vec![season_body()]),
+        (PLAY, vec![full_body(), preview_body(3001)]),
+    ]);
+    let full = pgc(&server, None);
+    assert_eq!(full.session.heatmap_target(), Some((4001, 5001)));
+    let preview = pgc(&server, None);
+    assert_eq!(preview.session.heatmap_target(), None);
+}
+
+#[test]
 fn pgc_segments_adapter_keeps_all_segments_global_start_unknown_codec_and_preview() {
     let mut body = preview_body(3001);
     let mut second = body["result"]["video_info"]["durl"][0].clone();
@@ -148,6 +160,7 @@ fn pgc_segments_adapter_keeps_all_segments_global_start_unknown_codec_and_previe
     let server = LocalMock::new(vec![(SEASON, vec![season_body()]), (PLAY, vec![body])]);
     let prepared = pgc(&server, Some(90.0));
     assert_eq!(prepared.session.access(), Some(Access::Preview));
+    assert_eq!(prepared.session.heatmap_target(), None);
     assert_eq!(prepared.session.codec(), None);
     assert_eq!(prepared.session.dimensions(), None);
     assert_eq!(prepared.codecs, None);

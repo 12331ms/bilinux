@@ -18,6 +18,7 @@ mod error;
 mod fav_collected;
 mod feed;
 mod feedback;
+mod heatmap;
 mod interact;
 mod live;
 mod live_discover;
@@ -81,6 +82,7 @@ pub use error::{Error, Result};
 pub use fav_collected::{COLLECTED_PS, CollectedItem, CollectedKind, CollectedPage};
 pub use feed::{DislikeTarget, FeedItem, cover_url, image_url_width, is_gif_url, is_webp_url};
 pub use feedback::{DISLIKE_REASON_CONTENT, DISLIKE_REASON_UP};
+pub use heatmap::VideoHeatmap;
 pub use interact::{ArchiveRelation, CoinResult, FavFolderState, TripleResult};
 pub use live::{
     LiveCodec, LiveFormat, LivePlay, LiveProtocol, LiveRoom, LiveRoomRef, LiveStatus, LiveStream,

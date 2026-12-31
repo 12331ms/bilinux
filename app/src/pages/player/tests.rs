@@ -719,7 +719,7 @@ fn pgc_quality_sync_load_failure_does_not_save_default_widget_checks() {
     assert!(!page.progress.loaded.get());
     denied.assert_pgc_only(2);
     page.teardown();
-    server.assert_pgc_only(2);
+    server.assert_pgc_with_heatmap(2, 4001, 5001);
 }
 
 #[test]
@@ -1217,5 +1217,216 @@ fn watching_top_chrome_placement_widget_check() {
         assert!(!chrome.watching_label.can_target());
         assert_eq!(chrome.watching_label.valign(), gtk4::Align::Center);
         assert!(chrome.watching_label.has_css_class("bilinux-osd-dim"));
+    });
+}
+
+#[test]
+#[ignore = "Xvfb with isolated config; localhost metadata and vo=null only"]
+fn heatmap_normal_player_entry_and_part_switch() {
+    if crate::pages::settings::tests::isolate_widget_test(
+        "pages::player::tests::heatmap_normal_player_entry_and_part_switch",
+    ) {
+        return;
+    }
+    gtk4::test_synced(|| {
+        libadwaita::init().unwrap();
+        crate::pin_c_numeric_locale();
+        use crate::vod::playback::tests::archive_body;
+        use serde_json::json;
+        let payload = |values| json!({"modules":[{"name":"pbp","params":{"data":{"step_sec":3,"events":{"default":values}}}}]});
+        let server = LocalMock::new(vec![
+            ("/x/player/wbi/playurl", vec![archive_body()]),
+            (
+                "/pbp/data",
+                vec![
+                    payload(json!([0, 2, 1])),
+                    payload(json!([1, 5, 2])),
+                    json!({"modules":[]}),
+                ],
+            ),
+        ]);
+        let info = bili_api::VideoInfo {
+            bvid: "BV1GJ411x7h7".into(),
+            aid: 4001,
+            title: "测试视频".into(),
+            pic: String::new(),
+            owner_name: "测试用户".into(),
+            owner_mid: 1,
+            owner_face: String::new(),
+            pages: [5001, 5002]
+                .into_iter()
+                .enumerate()
+                .map(|(i, cid)| bili_api::VideoPage {
+                    page: i as u32 + 1,
+                    cid,
+                    part: format!("P{}", i + 1),
+                    duration: 30,
+                    width: 640,
+                    height: 480,
+                })
+                .collect(),
+            desc: String::new(),
+            pubdate: 0,
+            stat: Default::default(),
+            season: None,
+            copyright: 1,
+            no_reprint: false,
+            argue_msg: String::new(),
+        };
+        let prepare = |cid| {
+            run(vod::prepare_cid(
+                server.client(),
+                info.clone(),
+                cid,
+                Preference::default(),
+                vod::ProgressMode::switch(false, true),
+            ))
+            .unwrap()
+        };
+        let prepared = prepare(5001);
+        assert_eq!(prepared.session.heatmap_target(), Some((4001, 5001)));
+        let session = Rc::new(RefCell::new(prepared.session));
+        let player = Player::new(&player::PlayerOptions {
+            hwdec: "no".into(),
+            extra: vec![
+                ("vo".into(), "null".into()),
+                ("ao".into(), "null".into()),
+                ("config".into(), "no".into()),
+                ("load-scripts".into(), "no".into()),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+        let page = PlayerPage::new(
+            player.clone(),
+            &Args {
+                hwdec: "no".into(),
+                video_path: crate::VideoPath::GlArea,
+                looping: false,
+                uri: None,
+                dm_file: None,
+            },
+            &Arc::new(Stats::default()),
+            PageSource::Vod(VodBind {
+                quality_line: prepared.quality_line,
+                session: session.clone(),
+                dm_first: None,
+                reporter: None,
+            }),
+            PageOptions {
+                show_back: false,
+                has_external_header: false,
+                title: "测试视频".into(),
+                on_back: None,
+                owner_row: None,
+                toasts: None,
+            },
+        );
+        // Never root/realize the video widget. Exercise the production event
+        // subscription with local silence on a null VO instead of opening GUI.
+        let wait = |condition: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while !condition() && std::time::Instant::now() < deadline {
+                while glib::MainContext::default().iteration(false) {}
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(condition(), "bounded player metadata/event delivery");
+        };
+        wait(&|| page.controls.heatmap.test_data().is_some());
+        assert_eq!(
+            page.controls.heatmap.test_data().unwrap().values(),
+            [0.0, 2.0, 1.0]
+        );
+        assert_eq!(
+            page.controls.heatmap.widget.height(),
+            0,
+            "no visible window was opened"
+        );
+        // Same target (quality/CDN state notification) does not issue a request.
+        page.sync_media_state();
+        assert_eq!(server.count("/pbp/data"), 1);
+        let path = std::env::temp_dir().join(format!("bilinux-heatmap-{}.wav", std::process::id()));
+        crate::vod::page_tests::silent_wav(&path);
+        let load_local = || {
+            let entry = player
+                .load_stream(&player::StreamSource {
+                    video_url: path.to_string_lossy().into_owned(),
+                    audio_url: None,
+                    start: None,
+                    title: "local fixture".into(),
+                    user_agent: String::new(),
+                    referrer: String::new(),
+                    extra_opts: None,
+                })
+                .unwrap();
+            session.borrow_mut().note_load(entry);
+            wait(&|| session.borrow().is_loaded());
+        };
+        load_local();
+        assert!(page.progress.loaded.get());
+        assert!(
+            page.controls.heatmap.test_duration() > 0.0,
+            "current FileLoaded opens duration gate"
+        );
+        page.controls.test_show_osd();
+        page.controls.seek_absolute(12.0);
+        wait(&|| (player.get::<f64>("time-pos").unwrap_or(0.0) - 12.0).abs() < 0.5);
+        page.controls.test_set_dragging(true);
+        page.controls.test_drag_to(8.0);
+        page.controls.test_set_dragging(false);
+        wait(&|| (player.get::<f64>("time-pos").unwrap_or(0.0) - 8.0).abs() < 0.5);
+        assert_eq!(session.borrow().last_pos, 8.0);
+        assert_eq!(
+            page.controls
+                .on_key(gdk::Key::Left, gdk::ModifierType::empty()),
+            glib::Propagation::Stop
+        );
+        assert!(session.borrow().last_pos < 8.0);
+        assert_eq!(
+            server.count("/pbp/data"),
+            1,
+            "seek and drag do not request metadata"
+        );
+        let mut second = prepare(5002);
+        crate::vod::page_tests::invalid_load_title(&mut second);
+        assert!(
+            !page.restream(second),
+            "invalid title prevents fixture URLs being loaded"
+        );
+        assert!(
+            page.controls.heatmap.test_data().is_none(),
+            "clear P1 before P2 reply"
+        );
+        assert_eq!(page.controls.heatmap.test_duration(), 0.0);
+        wait(&|| page.controls.heatmap.test_data().is_some());
+        assert_eq!(
+            page.controls.heatmap.test_data().unwrap().values(),
+            [1.0, 5.0, 2.0]
+        );
+        assert_eq!(session.borrow().heatmap_target(), Some((4001, 5002)));
+        load_local();
+        let mut reopened = prepare(5001);
+        crate::vod::page_tests::invalid_load_title(&mut reopened);
+        page.restream(reopened);
+        wait(&|| server.count("/pbp/data") == 3);
+        crate::pages::settings::tests::settle(50);
+        assert!(
+            page.controls.heatmap.test_data().is_none(),
+            "absent data safely hides curve"
+        );
+        let requests: Vec<_> = server
+            .requests()
+            .into_iter()
+            .filter(|r| r.starts_with("GET /pbp/data?"))
+            .collect();
+        for (request, cid) in requests.iter().zip([5001, 5002, 5001]) {
+            assert!(request.contains("aid=4001"));
+            assert!(request.contains(&format!("cid={cid}")));
+            assert!(request.contains("r=loader"));
+        }
+        page.teardown();
+        assert!(page.controls.heatmap.test_data().is_none());
+        player.command("stop", &[]).unwrap();
+        std::fs::remove_file(path).unwrap();
     });
 }
