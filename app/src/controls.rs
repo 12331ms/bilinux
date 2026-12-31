@@ -526,10 +526,12 @@ impl Controls {
         let weak_preview = Rc::downgrade(&this.seek_preview);
         this.bar.connect_visible_notify(move |bar| {
             if let Some(preview) = weak_preview.upgrade() {
-                preview.set_osd_visible(bar.is_visible());
+                // This notification owns the bar's local visible property;
+                // ancestor visibility can change later without notifying it.
+                preview.set_osd_visible(bar.get_visible());
             }
         });
-        this.seek_preview.set_osd_visible(this.bar.is_visible());
+        this.seek_preview.set_osd_visible(this.bar.get_visible());
         this
     }
 

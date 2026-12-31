@@ -42,3 +42,20 @@ API 测试覆盖请求身份、头部占位、时间与拼图边界、有界解�
 - `cargo build --release -p bilinux` 和 `git diff --check` 通过。当前可执行程序为本 worktree 的 `target/release/bilinux`，日志在 `/tmp/bilinux-thumbnail-validation/`。
 
 本轮代码已完成实现自查和自动验证，独立代码审查、用户真实 Wayland 上屏确认及远端绿色 CI 尚待完成；不宣称硬件性能提升。
+
+## 上屏反馈后的显示门控修复
+
+用户反馈悬停和拖动时完全没有浮窗。新增真实鼠标事件回归，在父容器隐藏时初始化 OSD、再显示父容器，原实现复现失败：鼠标事件和当前文件时长都已到达，但预览仍保存 `osd=false`。
+
+原因是 OSD 的 `visible` 属性通知中读取了包含所有祖先状态的 `is_visible()`；父页面稍后显示时，OSD 自身的属性没有再次变化，错误状态便一直保留。改为读取 OSD 自身的 `get_visible()`，浮窗和图片的本地显示状态也采用相同区分；进度条未映射时不刷新浮窗，卸载映射时清理悬停和本地显示状态。参照 [GTK 自身可见属性](https://docs.gtk.org/gtk4/method.Widget.get_visible.html) 与 [祖先可见性判断](https://docs.gtk.org/gtk4/method.Widget.is_visible.html)。
+
+回归通过 Xvfb 中的真实鼠标移动、按下和拖动测试完整事件分发，不再只手动调用悬停信号。测试仅在明确设置 `BILINUX_NATIVE_POINTER_TEST=1` 和 X11 后执行，鼠标命令限定在当前测试窗口，使用本地静音媒体、拼图和隔离配置，不操作用户桌面。
+
+本次修复的实际验证：
+
+- 新增原生鼠标回归在旧显示门控下失败，修复后通过，覆盖父页面先隐藏再显示、悬停与拖动显示图片、隐藏页面清理以及返回页面重新显示。隐藏期间的迟到刷新不会重新展示浮窗。
+- 五项工程检查全部通过：`cargo fmt --all --check`；`cargo clippy --workspace --all-targets -- -D warnings`；`cargo test --workspace`（21 组、2381 项通过、0 项失败、204 项保留忽略）；`python3 scripts/dev/ui_audit.py`（0 错误、0 警告）；`python3 -B -m unittest scripts/dev/test_ui_audit.py`（45 项通过）。
+- 显式运行全部 14 项 Xvfb 回归通过，包含新增原生鼠标场景及真实接口图片进入生产预览组件；主播放继续、松手才跳转、切换目标、取消请求、高能曲线、章节和自动连播回归均通过。
+- `cargo build --release -p bilinux` 通过，已重建本 worktree 的 `target/release/bilinux`；本次日志和命令结果记录在 `/tmp/bilinux-preview-diagnose/`。
+
+本轮仍未启动用户可见 GUI、推送或创建 PR。用户真实 Wayland 上屏复验、追加实现的独立审查和远端绿色 CI 尚待完成，不将这些结果视为已通过。

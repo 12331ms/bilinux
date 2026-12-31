@@ -155,6 +155,7 @@ impl SeekPreview {
         let weak = Rc::downgrade(&this);
         scale.connect_unmap(move |_| {
             if let Some(this) = weak.upgrade() {
+                this.hover.set(None);
                 this.dismiss();
             }
         });
@@ -298,7 +299,7 @@ impl SeekPreview {
     }
 
     pub(crate) fn dismiss(&self) {
-        if self.card.is_visible() {
+        if self.card.get_visible() {
             self.card.set_visible(false);
         }
         self.abort_sheet();
@@ -307,7 +308,7 @@ impl SeekPreview {
     fn clear_picture(&self) {
         if self.painted.borrow().is_none()
             && self.picture.paintable().is_none()
-            && !self.picture.is_visible()
+            && !self.picture.get_visible()
         {
             return;
         }
@@ -318,6 +319,7 @@ impl SeekPreview {
 
     fn refresh(self: &Rc<Self>) {
         if !self.alive.get()
+            || !self.scale.is_mapped()
             || !self.osd_visible.get()
             || !self.ready.get()
             || self.duration.get() <= 0.0
@@ -420,7 +422,7 @@ impl SeekPreview {
         if self.picture.width_request() != image_w || self.picture.height_request() != image_h {
             self.picture.set_size_request(image_w, image_h);
         }
-        let content_w = if self.picture.is_visible() {
+        let content_w = if self.picture.get_visible() {
             image_w
         } else {
             self.label
@@ -434,7 +436,7 @@ impl SeekPreview {
         // Measure GTK's actual outer box, including theme padding and font
         // metrics, before positioning it. Visibility and position settle in
         // this callback, before the next snapshot.
-        if !self.card.is_visible() {
+        if !self.card.get_visible() {
             self.card.set_visible(true);
         }
         let outer_w = self.card.measure(gtk4::Orientation::Horizontal, -1).1;
@@ -458,7 +460,7 @@ impl SeekPreview {
             self.root
                 .move_(&self.card, position.0 as f64, position.1 as f64);
         }
-        if !self.card.is_visible() {
+        if !self.card.get_visible() {
             self.card.set_visible(true);
         }
     }
@@ -928,6 +930,163 @@ mod tests {
             drop(preview);
             assert!(weak.upgrade().is_none());
             window.destroy();
+        });
+    }
+
+    #[test]
+    #[ignore = "Xvfb with BILINUX_NATIVE_POINTER_TEST=1; xdotool targets this test window only"]
+    fn thumbnail_native_pointer_after_hidden_parent_initialization() {
+        assert_eq!(
+            std::env::var("BILINUX_NATIVE_POINTER_TEST").as_deref(),
+            Ok("1")
+        );
+        assert_eq!(std::env::var("GDK_BACKEND").as_deref(), Ok("x11"));
+        gtk4::test_synced(|| {
+            use crate::vod::playback::tests::LocalMock;
+            libadwaita::init().unwrap();
+            let (controls, window, layer) = crate::controls::osd_test_controls(false);
+            let preview = controls.seek_preview.clone();
+            let overlay = preview.overlay.upgrade().unwrap();
+            let images = LocalMock::media(sprite_bytes());
+            let api = LocalMock::new(vec![(
+                "/x/player/videoshot",
+                vec![storyboard_body(images.media_url())],
+            )]);
+            preview.set_target(api.client(), Some((4001, 5001)));
+            let player = controls.test_player();
+            let path = std::env::temp_dir()
+                .join(format!("bilinux-native-preview-{}.wav", std::process::id()));
+            crate::vod::page_tests::silent_wav(&path);
+            player
+                .load_stream(&player::StreamSource {
+                    video_url: path.to_string_lossy().into_owned(),
+                    audio_url: None,
+                    start: None,
+                    title: "local fixture".into(),
+                    user_agent: String::new(),
+                    referrer: String::new(),
+                    extra_opts: None,
+                })
+                .unwrap();
+            let settle = crate::pages::settings::tests::settle;
+            let wait = |condition: &dyn Fn() -> bool| {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                while !condition() && std::time::Instant::now() < until {
+                    settle(5);
+                }
+                assert!(condition(), "bounded native preview delivery");
+            };
+            wait(&|| player.get::<f64>("duration").unwrap_or(0.0) > 0.0);
+            let title = format!("bilinux-thumbnail-pointer-{}", std::process::id());
+            window.set_title(Some(&title));
+            // Normal navigation prepares pages before exposing their parent.
+            overlay.set_visible(false);
+            controls.test_show_osd();
+            controls.hold_osd(true);
+            preview.file_loaded(Some(30.0));
+            overlay.set_visible(true);
+            window.present();
+            settle(100);
+            preview.scale.set_range(0.0, 30.0);
+            let search = std::process::Command::new("xdotool")
+                .args(["search", "--name", &title])
+                .output()
+                .unwrap();
+            assert!(search.status.success());
+            let ids = String::from_utf8(search.stdout).unwrap();
+            let id = ids.lines().next().unwrap();
+            let move_pointer = |x: i32, y: i32| {
+                assert!(
+                    std::process::Command::new("xdotool")
+                        .args(["mousemove", "--window", id, &x.to_string(), &y.to_string()])
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+                settle(40);
+            };
+            move_pointer(40, 80);
+            let bounds = preview.scale.compute_bounds(&window).unwrap();
+            move_pointer(
+                (bounds.x() + bounds.width() * 0.3) as i32,
+                (bounds.y() + bounds.height() * 0.5) as i32,
+            );
+            assert!(
+                preview.hover.get().is_some(),
+                "native motion must reach the Scale's preview controller"
+            );
+            assert!(
+                preview.card.is_visible(),
+                "native hover after parent becomes visible: osd={} ready={} duration={} hover={:?}",
+                preview.osd_visible.get(),
+                preview.ready.get(),
+                preview.duration.get(),
+                preview.hover.get()
+            );
+            wait(&|| preview.picture.is_visible());
+            assert_eq!(api.count("/x/player/videoshot"), 1);
+            assert_eq!(images.count("/p6-local.wav"), 1);
+            assert!(
+                std::process::Command::new("xdotool")
+                    .args(["mousedown", "1"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            move_pointer(
+                (bounds.x() + bounds.width() * 0.6) as i32,
+                (bounds.y() + bounds.height() * 0.5) as i32,
+            );
+            assert!(
+                preview.drag_target.get().is_some(),
+                "native drag must feed the preview target"
+            );
+            assert!(
+                preview.card.is_visible(),
+                "native dragging keeps the preview visible"
+            );
+            controls.cancel_drag_seek();
+            assert!(
+                std::process::Command::new("xdotool")
+                    .args(["mouseup", "1"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            settle(20);
+            move_pointer(40, 80);
+            move_pointer(
+                (bounds.x() + bounds.width() * 0.4) as i32,
+                (bounds.y() + bounds.height() * 0.5) as i32,
+            );
+            assert!(preview.card.is_visible());
+            overlay.set_visible(false);
+            settle(20);
+            assert!(
+                !preview.card.get_visible(),
+                "unmapping an ancestor clears the card's own visible state"
+            );
+            preview.refresh();
+            assert!(
+                !preview.card.get_visible(),
+                "late refresh cannot show a card while the Scale is unmapped"
+            );
+            overlay.set_visible(true);
+            settle(40);
+            move_pointer(40, 80);
+            move_pointer(
+                (bounds.x() + bounds.width() * 0.4) as i32,
+                (bounds.y() + bounds.height() * 0.5) as i32,
+            );
+            assert!(
+                preview.card.is_visible(),
+                "native hover works after navigation returns"
+            );
+            controls.teardown();
+            player.command("stop", &[]).unwrap();
+            layer.teardown();
+            window.destroy();
+            std::fs::remove_file(path).unwrap();
         });
     }
 
