@@ -1497,9 +1497,9 @@ impl DanmakuLayer {
         self.step_clock(Trigger::Seek, "seek", None);
     }
 
-    pub fn on_playback_restart(self: &Rc<Self>, fetch: bool) {
+    pub fn on_playback_restart(self: &Rc<Self>) {
         self.step_clock(Trigger::Restart, "restart", None);
-        if !fetch || !self.enabled.get() || self.fixture.is_some() {
+        if !self.enabled.get() || self.fixture.is_some() {
             return;
         }
         self.fetch_around_playhead(true, "restart");

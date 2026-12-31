@@ -194,6 +194,18 @@ pub fn decode_gif_or_static(bytes: Vec<u8>, max_bytes: usize) -> Result<DecodedI
     decode_static(bytes, max_bytes)
 }
 
+/// Decode one static sprite within a caller-owned RGBA budget. Headers are
+/// checked before GDK allocates the decoded image; no animation is scheduled.
+pub(crate) fn decode_bounded_static_texture(
+    bytes: Vec<u8>,
+    max_bytes: usize,
+) -> Result<gdk::Texture, String> {
+    match decode_static(bytes, max_bytes)? {
+        DecodedImage::Static(texture) => Ok(texture),
+        DecodedImage::Animated(_) => Err("expected a static image".to_owned()),
+    }
+}
+
 fn decode_static(bytes: Vec<u8>, max_bytes: usize) -> Result<DecodedImage, String> {
     if bytes.len() > MAX_STATIC_INPUT_BYTES {
         return Err("image payload exceeds size limit".to_owned());

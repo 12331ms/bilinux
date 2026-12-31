@@ -285,6 +285,11 @@ popover.bilinux-osd-popover button.bilinux-osd-icon image { -gtk-icon-size: 16px
   background-color: var(--osd-line); background-image: none;
 }
 .bilinux-osd-heatmap { color: var(--osd-accent); }
+.bilinux-osd.bilinux-osd-seek-preview {
+  background-color: var(--osd-popover-bg); color: var(--osd-fg);
+  border-radius: var(--bilinux-radius-md); padding: 6px;
+  border: 0; box-shadow: none; text-shadow: none;
+}
 .bilinux-osd scale.bilinux-osd-seek {
   min-height: 24px; min-width: 40px; padding: 0; margin: 0;
 }
@@ -1220,6 +1225,9 @@ impl PlayerPage {
             page.controls
                 .heatmap
                 .set_target(session.client(), session.heatmap_target());
+            page.controls
+                .seek_preview
+                .set_target(session.client(), session.heatmap_target());
         }
         page
     }
@@ -1326,8 +1334,12 @@ impl PlayerPage {
             self.controls
                 .heatmap
                 .set_target(session.client(), session.heatmap_target());
+            self.controls
+                .seek_preview
+                .set_target(session.client(), session.heatmap_target());
             if session.is_failed() {
                 self.controls.heatmap.file_pending();
+                self.controls.seek_preview.file_pending();
             }
             self.controls.set_quality(session.quality_line());
             self.controls.set_playback_mode_available(
@@ -1805,8 +1817,12 @@ impl PlayerPage {
             );
         }
         self.controls.heatmap.file_pending();
+        self.controls.seek_preview.file_pending();
         self.controls
             .heatmap
+            .set_target(prepared.session.client(), prepared.session.heatmap_target());
+        self.controls
+            .seek_preview
             .set_target(prepared.session.client(), prepared.session.heatmap_target());
         *session.borrow_mut() = prepared.session;
         self.controls.set_chapters(prepared.chapters);
@@ -2710,6 +2726,9 @@ fn bind_playback(
                             controls
                                 .heatmap
                                 .file_loaded(player.get::<f64>("duration").ok());
+                            controls
+                                .seek_preview
+                                .file_loaded(player.get::<f64>("duration").ok());
                         }
                         if let Some(session) = &session {
                             on_vod_file_loaded(session, &progress, playlist_entry_id);
@@ -2755,9 +2774,6 @@ fn bind_playback(
                         }
                     }
                     PlayerEvent::Seeking => {
-                        if let Some(controls) = controls.upgrade() {
-                            controls.on_seeking();
-                        }
                         on_vod_seeking(&progress);
                         if let Some(dm) = &danmaku {
                             dm.on_seeking();
@@ -2769,9 +2785,8 @@ fn bind_playback(
                         }
                         progress.stall_guard.borrow_mut().on_cache_recovered();
                         stats.count_restart();
-                        let dragging = controls.upgrade().is_some_and(|c| c.is_seek_dragging());
                         if let Some(dm) = &danmaku {
-                            dm.on_playback_restart(!dragging);
+                            dm.on_playback_restart();
                         }
                         if let Some(controls) = controls.upgrade() {
                             controls.on_playback_restart();
@@ -2874,9 +2889,6 @@ fn sample_vod_tick(
     progress: &ProgressHooks,
     is_stalled: bool,
 ) {
-    if progress.eof_gate.borrow().is_dragging() {
-        return;
-    }
     let Ok(pos) = player.get::<f64>("time-pos") else {
         return;
     };
@@ -2909,7 +2921,8 @@ fn sample_vod_tick(
             watch_progress::send(session.borrow().client(), beat, false);
         }
     }
-    if is_stalled && !eof && !paused {
+    let dragging = progress.eof_gate.borrow().is_dragging();
+    if is_stalled && !eof && !paused && !dragging {
         if let Ok(duration) = player.get::<f64>("duration") {
             let triggered = progress
                 .stall_guard
@@ -2936,10 +2949,6 @@ fn dispatch_vod_eof_true(session: &Rc<RefCell<VodSession>>, progress: &ProgressH
     if !progress.loaded.get() || !session.borrow().is_loaded() {
         return;
     }
-    if !progress.eof_gate.borrow_mut().on_eof(true) {
-        tracing::debug!("vod end held until the seek bar is released");
-        return;
-    }
     let cached_pos = session.borrow().last_pos;
     let beat = progress
         .reporter
@@ -2948,6 +2957,10 @@ fn dispatch_vod_eof_true(session: &Rc<RefCell<VodSession>>, progress: &ProgressH
         .and_then(|r| r.on_eof(cached_pos));
     if let Some(beat) = beat {
         watch_progress::send(session.borrow().client(), beat, false);
+    }
+    if !progress.eof_gate.borrow_mut().on_eof(true) {
+        tracing::debug!("vod end held until the seek bar is released");
+        return;
     }
     run_eof_hook(true, progress);
 }

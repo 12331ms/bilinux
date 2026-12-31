@@ -726,6 +726,28 @@ impl Client {
         op: &'static str,
         url: &str,
     ) -> Result<serde_json::Value> {
+        let resp = self.optional_metadata_response(op, url).await?;
+        self.json_value(op, resp).await
+    }
+
+    pub(crate) async fn optional_metadata_bytes(
+        &self,
+        op: &'static str,
+        url: &str,
+    ) -> Result<Vec<u8>> {
+        let resp = self.optional_metadata_response(op, url).await?;
+        Ok(self
+            .response_bytes(op, resp)
+            .await?
+            .unwrap_or_default()
+            .to_vec())
+    }
+
+    async fn optional_metadata_response(
+        &self,
+        op: &'static str,
+        url: &str,
+    ) -> Result<reqwest::Response> {
         let resp = self
             .http()?
             .request(Method::GET, url)
@@ -738,7 +760,7 @@ impl Client {
         if status == 412 {
             return Err(Error::Blocked { op });
         }
-        self.json_value(op, resp).await
+        Ok(resp)
     }
 
     async fn json_value_payload(

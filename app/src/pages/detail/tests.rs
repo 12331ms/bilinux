@@ -2971,13 +2971,13 @@ fn autoplay_switch_edge_cases_widget_checks() {
     );
     assert!(!page.player_page.is_user_paused());
 
-    // --- R3a: Preview reaches EOF during drag, then release before EOF -> resumes & later triggers EOF ---
+    // --- R3a: Natural EOF during drag, then release before EOF -> resumes & later triggers EOF ---
     page.player_page.seek_to(29.2);
     pump(|| player.get::<f64>("time-pos").unwrap_or(0.0) >= 28.5);
     assert!(!player.get::<bool>("pause").expect("playing before drag"));
     page.player_page.test_set_dragging(true);
     page.player_page.test_drag_to(30.0);
-    // The preview seeks to EOF while paused; EofGate holds end handling.
+    // Main playback continues and naturally reaches EOF while the drag is held.
     pump(|| {
         player.get::<bool>("eof-reached").unwrap_or(false)
             && player.get::<bool>("pause").unwrap_or(false)

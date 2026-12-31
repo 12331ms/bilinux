@@ -46,6 +46,7 @@ mod space;
 mod space_articles;
 mod space_seasons;
 mod store;
+mod storyboard;
 mod subtitle;
 mod sys_msg;
 mod tag;
@@ -152,6 +153,7 @@ pub use space_seasons::{
     SEASON_ARCHIVES_PS, SPACE_SEASONS_PS, SpaceCollection, SpaceCollectionsPage,
 };
 pub use store::{SessionStore, StoredAccount};
+pub use storyboard::{StoryboardFrame, VideoStoryboard};
 pub use subtitle::{SubtitleLine, SubtitleTrack, lang_key, to_srt};
 pub use sys_msg::{SYS_MSG_PAGE_SIZE, SysMsgItem, SysMsgPage, parse_sys_msg_content};
 pub use tag::VideoTag;

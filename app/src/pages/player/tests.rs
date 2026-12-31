@@ -1361,6 +1361,7 @@ fn heatmap_normal_player_entry_and_part_switch() {
             assert!(condition(), "bounded player metadata/event delivery");
         };
         wait(&|| page.controls.heatmap.test_data().is_some());
+        assert_eq!(page.controls.seek_preview.test_target(), Some((4001, 5001)));
         assert_eq!(
             page.controls.heatmap.test_data().unwrap().values(),
             [0.0, 2.0, 1.0]
@@ -1401,29 +1402,11 @@ fn heatmap_normal_player_entry_and_part_switch() {
         wait(&|| (player.get::<f64>("time-pos").unwrap_or(0.0) - 12.0).abs() < 0.5);
         page.controls.test_set_dragging(true);
         page.controls.test_drag_to(8.0);
-        wait(&|| (player.get::<f64>("time-pos").unwrap_or(0.0) - 8.0).abs() < 0.5);
-        sample_vod_tick(&player, &session, &page.progress, false);
         assert_eq!(
             session.borrow().last_pos,
             12.0,
             "uncommitted drag preview cannot change the saved playback position"
         );
-        let mut reporter = watch_progress::Reporter::new(4001, info.bvid.clone(), 5001, 0);
-        reporter.mark_loaded();
-        *page.progress.reporter.borrow_mut() = Some(reporter);
-        on_vod_eof(true, &session, &page.progress);
-        assert!(
-            page.progress
-                .reporter
-                .borrow_mut()
-                .as_mut()
-                .unwrap()
-                .on_eof(8.0)
-                .is_some(),
-            "preview EOF must not have marked the watch reporter as ended"
-        );
-        page.progress.reporter.borrow_mut().take();
-        on_vod_eof(false, &session, &page.progress);
         page.controls.test_set_dragging(false);
         wait(&|| (player.get::<f64>("time-pos").unwrap_or(0.0) - 8.0).abs() < 0.5);
         assert_eq!(session.borrow().last_pos, 8.0);
@@ -1455,6 +1438,7 @@ fn heatmap_normal_player_entry_and_part_switch() {
             [1.0, 5.0, 2.0]
         );
         assert_eq!(session.borrow().heatmap_target(), Some((4001, 5002)));
+        assert_eq!(page.controls.seek_preview.test_target(), Some((4001, 5002)));
         load_local();
         let mut reopened = prepare(5001);
         crate::vod::page_tests::invalid_load_title(&mut reopened);
