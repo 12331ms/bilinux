@@ -2025,6 +2025,7 @@ impl PlayerPage {
                 DragEvent {
                     dragging,
                     seeked_away: false,
+                    cancelled: false,
                 },
                 &self.player,
                 session,
@@ -2754,6 +2755,9 @@ fn bind_playback(
                         }
                     }
                     PlayerEvent::Seeking => {
+                        if let Some(controls) = controls.upgrade() {
+                            controls.on_seeking();
+                        }
                         on_vod_seeking(&progress);
                         if let Some(dm) = &danmaku {
                             dm.on_seeking();
@@ -2765,8 +2769,9 @@ fn bind_playback(
                         }
                         progress.stall_guard.borrow_mut().on_cache_recovered();
                         stats.count_restart();
+                        let dragging = controls.upgrade().is_some_and(|c| c.is_seek_dragging());
                         if let Some(dm) = &danmaku {
-                            dm.on_playback_restart();
+                            dm.on_playback_restart(!dragging);
                         }
                         if let Some(controls) = controls.upgrade() {
                             controls.on_playback_restart();
@@ -2869,6 +2874,9 @@ fn sample_vod_tick(
     progress: &ProgressHooks,
     is_stalled: bool,
 ) {
+    if progress.eof_gate.borrow().is_dragging() {
+        return;
+    }
     let Ok(pos) = player.get::<f64>("time-pos") else {
         return;
     };
@@ -2901,8 +2909,7 @@ fn sample_vod_tick(
             watch_progress::send(session.borrow().client(), beat, false);
         }
     }
-    let dragging = progress.eof_gate.borrow().is_dragging();
-    if is_stalled && !eof && !paused && !dragging {
+    if is_stalled && !eof && !paused {
         if let Ok(duration) = player.get::<f64>("duration") {
             let triggered = progress
                 .stall_guard
@@ -2923,11 +2930,14 @@ fn sample_vod_tick(
 }
 
 /// Shared EOF-true close-out for both real `EofReached(true)` and the near-EOF
-/// cache-stall fallback: sends the watch-progress end beat first (so a loop or
-/// switch right after never loses 「已看完」), then runs through `EofGate` and
-/// the page hook.
+/// cache-stall fallback: holds preview EOF, then sends the watch-progress end
+/// beat before the page hook so a loop or switch never loses 「已看完」.
 fn dispatch_vod_eof_true(session: &Rc<RefCell<VodSession>>, progress: &ProgressHooks) {
     if !progress.loaded.get() || !session.borrow().is_loaded() {
+        return;
+    }
+    if !progress.eof_gate.borrow_mut().on_eof(true) {
+        tracing::debug!("vod end held until the seek bar is released");
         return;
     }
     let cached_pos = session.borrow().last_pos;
@@ -2938,10 +2948,6 @@ fn dispatch_vod_eof_true(session: &Rc<RefCell<VodSession>>, progress: &ProgressH
         .and_then(|r| r.on_eof(cached_pos));
     if let Some(beat) = beat {
         watch_progress::send(session.borrow().client(), beat, false);
-    }
-    if !progress.eof_gate.borrow_mut().on_eof(true) {
-        tracing::debug!("vod end held until the seek bar is released");
-        return;
     }
     run_eof_hook(true, progress);
 }
@@ -2981,7 +2987,7 @@ fn on_vod_eof(on: bool, session: &Rc<RefCell<VodSession>>, progress: &ProgressHo
 }
 
 /// Seek-bar drag state: an end held during the drag runs once on release
-/// if the current file is still at its end (the end beat already went out),
+/// if the current file is still at its end,
 /// unless the release just flushed a final seek away from the end.
 fn on_vod_drag(
     event: DragEvent,
@@ -2990,9 +2996,13 @@ fn on_vod_drag(
     progress: &ProgressHooks,
 ) {
     let run_held = if event.dragging {
+        progress.stall_guard.borrow_mut().on_cache_recovered();
         progress.eof_gate.borrow_mut().set_dragging(true)
     } else {
-        progress.eof_gate.borrow_mut().release(event.seeked_away)
+        progress
+            .eof_gate
+            .borrow_mut()
+            .release(event.seeked_away || event.cancelled)
     };
     if !run_held || !progress.loaded.get() || !session.borrow().is_loaded() {
         return;

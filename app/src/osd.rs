@@ -214,12 +214,15 @@ impl PendingSeek {
     }
 }
 
-/// Holds a UI-only drag target for one exact seek on release. Resetting during
-/// a stream change ignores the rest of that gesture until a new press.
+/// Keeps one preview seek in flight and only the latest pending drag target.
+/// Resetting during a stream change ignores the rest of that gesture.
 #[derive(Debug, Default)]
 pub struct DragSeekPreview {
     active: bool,
     latest_target: Option<f64>,
+    last_preview: Option<f64>,
+    in_flight: bool,
+    seek_started: bool,
 }
 
 impl DragSeekPreview {
@@ -240,6 +243,39 @@ impl DragSeekPreview {
         self.latest_target
     }
 
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub fn next_preview(&mut self) -> Option<f64> {
+        if !self.active || self.in_flight || self.latest_target == self.last_preview {
+            return None;
+        }
+        let target = self.latest_target?;
+        self.last_preview = Some(target);
+        self.in_flight = true;
+        self.seek_started = false;
+        Some(target)
+    }
+
+    pub fn on_seeking(&mut self) {
+        if self.in_flight {
+            self.seek_started = true;
+        }
+    }
+
+    pub fn preview_ready(&mut self) {
+        if self.seek_started {
+            self.in_flight = false;
+            self.seek_started = false;
+        }
+    }
+
+    pub fn preview_failed(&mut self) {
+        self.in_flight = false;
+        self.seek_started = false;
+    }
+
     /// Ends the drag and returns the last target seen during the drag (if any)
     /// so the caller can issue a single exact seek.
     pub fn release(&mut self) -> Option<f64> {
@@ -251,6 +287,9 @@ impl DragSeekPreview {
     pub fn reset(&mut self) {
         self.active = false;
         self.latest_target = None;
+        self.last_preview = None;
+        self.in_flight = false;
+        self.seek_started = false;
     }
 }
 
@@ -467,6 +506,67 @@ mod tests {
         assert_eq!(preview.release(), Some(29.5));
         assert_eq!(preview.target(), None);
         assert_eq!(preview.release(), None);
+    }
+
+    #[test]
+    fn drag_preview_waits_for_completion_and_keeps_only_latest_move() {
+        let mut preview = DragSeekPreview::default();
+        preview.begin();
+        preview.update(8.0);
+        assert_eq!(preview.next_preview(), Some(8.0));
+        for target in [15.0, 5.0, 22.0] {
+            preview.update(target);
+            assert_eq!(preview.next_preview(), None);
+        }
+        preview.preview_ready();
+        assert_eq!(
+            preview.next_preview(),
+            None,
+            "ignore a restart before seeking"
+        );
+        preview.on_seeking();
+        preview.preview_ready();
+        assert_eq!(preview.next_preview(), Some(22.0));
+        preview.on_seeking();
+        preview.preview_ready();
+        assert_eq!(
+            preview.next_preview(),
+            None,
+            "stationary pointer does no work"
+        );
+        preview.update(22.0);
+        assert_eq!(preview.next_preview(), None, "same target is already shown");
+        preview.update(11.0);
+        assert_eq!(preview.release(), Some(11.0));
+        preview.on_seeking();
+        preview.preview_ready();
+        assert_eq!(
+            preview.next_preview(),
+            None,
+            "release drops queued previews"
+        );
+    }
+
+    #[test]
+    fn failed_and_cancelled_preview_cannot_restart_itself() {
+        let mut preview = DragSeekPreview::default();
+        preview.begin();
+        preview.update(8.0);
+        assert_eq!(preview.next_preview(), Some(8.0));
+        preview.preview_failed();
+        assert_eq!(preview.next_preview(), None, "no retry loop on failure");
+        preview.update(12.0);
+        assert_eq!(preview.next_preview(), Some(12.0));
+        preview.update(19.0);
+        preview.reset();
+        preview.on_seeking();
+        preview.preview_ready();
+        assert_eq!(
+            preview.next_preview(),
+            None,
+            "cancel discards the queued target"
+        );
+        assert!(!preview.update(25.0));
     }
 
     #[test]

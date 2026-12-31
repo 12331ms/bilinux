@@ -1084,6 +1084,7 @@ fn near_eof_stall_tick_triggers_reporter_and_eof_hook_once_and_dedups_late_real_
         DragEvent {
             dragging: true,
             seeked_away: false,
+            cancelled: false,
         },
         &player,
         &session,
@@ -1097,6 +1098,7 @@ fn near_eof_stall_tick_triggers_reporter_and_eof_hook_once_and_dedups_late_real_
         DragEvent {
             dragging: false,
             seeked_away: false,
+            cancelled: false,
         },
         &player,
         &session,
@@ -1148,6 +1150,7 @@ fn near_eof_stall_tick_triggers_reporter_and_eof_hook_once_and_dedups_late_real_
         DragEvent {
             dragging: true,
             seeked_away: false,
+            cancelled: false,
         },
         &player,
         &session,
@@ -1163,6 +1166,7 @@ fn near_eof_stall_tick_triggers_reporter_and_eof_hook_once_and_dedups_late_real_
         DragEvent {
             dragging: false,
             seeked_away: true,
+            cancelled: false,
         },
         &player,
         &session,
@@ -1173,6 +1177,30 @@ fn near_eof_stall_tick_triggers_reporter_and_eof_hook_once_and_dedups_late_real_
         vec![true, false],
         "seeked_away release drops stale held EOF"
     );
+
+    // A cancelled preview at EOF drops the held end without an exact seek.
+    on_vod_drag(
+        DragEvent {
+            dragging: true,
+            seeked_away: false,
+            cancelled: false,
+        },
+        &player,
+        &session,
+        &progress,
+    );
+    assert!(!progress.eof_gate.borrow_mut().on_eof(true));
+    on_vod_drag(
+        DragEvent {
+            dragging: false,
+            seeked_away: false,
+            cancelled: true,
+        },
+        &player,
+        &session,
+        &progress,
+    );
+    assert_eq!(*eof_events.borrow(), vec![true, false]);
 
     // 6. Failed session never triggers synthetic EOF.
     session
@@ -1373,11 +1401,29 @@ fn heatmap_normal_player_entry_and_part_switch() {
         wait(&|| (player.get::<f64>("time-pos").unwrap_or(0.0) - 12.0).abs() < 0.5);
         page.controls.test_set_dragging(true);
         page.controls.test_drag_to(8.0);
+        wait(&|| (player.get::<f64>("time-pos").unwrap_or(0.0) - 8.0).abs() < 0.5);
+        sample_vod_tick(&player, &session, &page.progress, false);
         assert_eq!(
             session.borrow().last_pos,
             12.0,
             "uncommitted drag preview cannot change the saved playback position"
         );
+        let mut reporter = watch_progress::Reporter::new(4001, info.bvid.clone(), 5001, 0);
+        reporter.mark_loaded();
+        *page.progress.reporter.borrow_mut() = Some(reporter);
+        on_vod_eof(true, &session, &page.progress);
+        assert!(
+            page.progress
+                .reporter
+                .borrow_mut()
+                .as_mut()
+                .unwrap()
+                .on_eof(8.0)
+                .is_some(),
+            "preview EOF must not have marked the watch reporter as ended"
+        );
+        page.progress.reporter.borrow_mut().take();
+        on_vod_eof(false, &session, &page.progress);
         page.controls.test_set_dragging(false);
         wait(&|| (player.get::<f64>("time-pos").unwrap_or(0.0) - 8.0).abs() < 0.5);
         assert_eq!(session.borrow().last_pos, 8.0);

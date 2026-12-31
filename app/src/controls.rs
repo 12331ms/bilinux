@@ -128,6 +128,7 @@ pub struct Controls {
     hovering_top: Cell<bool>,
     dragging: Cell<bool>,
     drag_started_unpaused: Cell<bool>,
+    drag_paused: Cell<bool>,
     drag_seek: RefCell<osd::DragSeekPreview>,
     pending_seek: Cell<Option<osd::PendingSeek>>,
     paused: Cell<bool>,
@@ -192,6 +193,8 @@ pub struct DragEvent {
     /// seek away from EOF so mpv's `eof-reached` may still read `true` until
     /// that seek completes.
     pub seeked_away: bool,
+    /// The gesture was cancelled; drop held EOF instead of committing it.
+    pub cancelled: bool,
 }
 
 /// Seek-bar drag state hook.
@@ -410,6 +413,7 @@ impl Controls {
             hovering_top: Cell::new(false),
             dragging: Cell::new(false),
             drag_started_unpaused: Cell::new(false),
+            drag_paused: Cell::new(false),
             drag_seek: RefCell::new(osd::DragSeekPreview::default()),
             pending_seek: Cell::new(None),
             paused: Cell::new(false),
@@ -1541,14 +1545,18 @@ impl Controls {
         if self.live {
             return;
         }
-        match self.player.set_pause(false) {
+        let previewing = self.drag_paused.get();
+        match self.player.set_pause(previewing) {
             Ok(()) => {
                 self.paused.set(false);
+                if self.dragging.get() {
+                    self.drag_started_unpaused.set(true);
+                }
                 if self.auto_hide.borrow().is_visible() {
                     self.apply_state_label();
                 }
                 if let Some(dm) = self.danmaku.borrow().as_ref() {
-                    dm.set_playing(true);
+                    dm.set_playing(!previewing);
                 }
             }
             Err(e) => tracing::warn!(error = %e, why, "cannot unpause"),
@@ -1573,6 +1581,9 @@ impl Controls {
         match self.player.set_pause(true) {
             Ok(()) => {
                 self.paused.set(true);
+                if self.dragging.get() {
+                    self.drag_started_unpaused.set(false);
+                }
                 if self.auto_hide.borrow().is_visible() {
                     self.apply_state_label();
                 }
@@ -1627,7 +1638,7 @@ impl Controls {
         // intent instead of mpv's keep-open pause so pressing Space during a
         // countdown or in-flight switch reliably records `paused = true`.
         let at_vod_eof = !self.live && self.player.get::<bool>("eof-reached").unwrap_or(false);
-        let paused = if at_vod_eof {
+        let paused = if at_vod_eof || self.drag_paused.get() {
             !self.paused.get()
         } else {
             match self.player.get::<bool>("pause") {
@@ -1638,15 +1649,18 @@ impl Controls {
                 }
             }
         };
-        match self.player.set_pause(paused) {
+        match self.player.set_pause(paused || self.drag_paused.get()) {
             Ok(()) => {
                 self.paused.set(paused);
+                if self.dragging.get() {
+                    self.drag_started_unpaused.set(!paused);
+                }
                 if self.auto_hide.borrow().is_visible() {
                     self.apply_state_label();
                 }
                 tracing::info!(paused, "pause toggled");
                 if let Some(dm) = self.danmaku.borrow().as_ref() {
-                    dm.set_playing(!paused);
+                    dm.set_playing(!paused && !self.drag_paused.get());
                 }
                 self.notify_user_pause(paused);
             }
@@ -2749,6 +2763,7 @@ impl Controls {
         if self.dragging.replace(dragging) == dragging {
             return;
         }
+        let cancelled = !dragging && !self.drag_seek.borrow().is_active();
         let seeked_away = if dragging {
             self.cancel_hold_speed();
             self.scale.add_css_class("bilinux-osd-dragging");
@@ -2783,6 +2798,7 @@ impl Controls {
             f(DragEvent {
                 dragging,
                 seeked_away,
+                cancelled,
             });
         }
     }
@@ -2809,10 +2825,68 @@ impl Controls {
         if !self.drag_seek.borrow_mut().update(target) {
             return;
         }
-        // Preview only: repeated keyframe seeks make the playing picture jump
-        // and can trigger unnecessary decoding and danmaku segment requests.
         self.notify_activity();
         self.apply_timeline_display(target, duration);
+        self.try_drag_preview();
+    }
+
+    fn try_drag_preview(&self) {
+        if !self.alive.get()
+            || !self.dragging.get()
+            || self.live
+            || self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.borrow().is_failed())
+            || self.player.get::<bool>("seeking").unwrap_or(true)
+        {
+            return;
+        }
+        let Some(target) = self.drag_seek.borrow_mut().next_preview() else {
+            return;
+        };
+        if !self.drag_paused.get() {
+            if let Err(e) = self.player.set_pause(true) {
+                self.drag_seek.borrow_mut().preview_failed();
+                tracing::warn!(error = %e, "cannot pause for drag preview");
+                return;
+            }
+            self.drag_paused.set(true);
+            if let Some(dm) = self.danmaku.borrow().as_ref() {
+                dm.set_playing(false);
+            }
+        }
+        // PlaybackRestart drives the next preview, after a frame is ready.
+        // Pointer motion replaces the pending target instead of interrupting
+        // decoding or restarting audio for every move.
+        if let Err(e) = self.player.seek(target, SeekMode::AbsoluteKeyframes) {
+            self.drag_seek.borrow_mut().preview_failed();
+            tracing::warn!(error = %e, "cannot seek (drag preview)");
+        }
+    }
+
+    fn restore_drag_pause(&self, allow_resume: bool) {
+        let resume = self.drag_started_unpaused.replace(false);
+        self.drag_paused.set(false);
+        if allow_resume
+            && resume
+            && !self.paused.get()
+            && self.alive.get()
+            && !self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.borrow().is_failed())
+            && matches!(self.player.get::<bool>("pause"), Ok(true))
+        {
+            match self.player.set_pause(false) {
+                Ok(()) => {
+                    if let Some(dm) = self.danmaku.borrow().as_ref() {
+                        dm.set_playing(true);
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, "cannot resume after drag preview"),
+            }
+        }
     }
 
     /// Discards an uncommitted drag and ignores its remaining moves after a
@@ -2820,7 +2894,7 @@ impl Controls {
     pub(crate) fn cancel_drag_seek(&self) {
         self.pending_seek.set(None);
         self.drag_seek.borrow_mut().reset();
-        self.drag_started_unpaused.set(false);
+        self.restore_drag_pause(!self.player.get::<bool>("eof-reached").unwrap_or(false));
     }
 
     /// Ends a seek-bar drag with one exact seek (unless already resting at EOF
@@ -2828,13 +2902,13 @@ impl Controls {
     /// ghost pause if the drag started unpaused and returned away from EOF.
     fn finish_drag(self: &Rc<Self>) -> bool {
         let final_target = self.drag_seek.borrow_mut().release();
-        let started_unpaused = self.drag_started_unpaused.replace(false);
         if self.live
             || self
                 .session
                 .as_ref()
                 .is_some_and(|s| s.borrow().is_failed())
         {
+            self.restore_drag_pause(false);
             return false;
         }
         let duration = self.player.get::<f64>("duration").ok();
@@ -2860,15 +2934,11 @@ impl Controls {
                         tracing::warn!(error = %e, "cannot seek (drag release)");
                     }
                 }
+            } else if let Some(session) = &self.session {
+                session.borrow_mut().last_pos = target;
             }
         }
-        if started_unpaused
-            && !self.paused.get()
-            && (seeked_away || !eof_reached)
-            && matches!(self.player.get::<bool>("pause"), Ok(true))
-        {
-            self.unpause("drag-leave-eof");
-        }
+        self.restore_drag_pause(seeked_away || !eof_reached);
         seeked_away
     }
 
@@ -3133,9 +3203,16 @@ impl Controls {
     }
 
     /// Reconcile the timeline immediately when mpv reports `PlaybackRestart`.
-    /// Does zero property reads or GTK writes while the OSD is hidden.
+    /// Outside an active drag, hidden OSD does no property reads or GTK writes.
     pub(crate) fn on_playback_restart(&self) {
         if !self.alive.get() || self.live {
+            return;
+        }
+        if self.dragging.get() {
+            if !self.player.get::<bool>("seeking").unwrap_or(true) {
+                self.drag_seek.borrow_mut().preview_ready();
+                self.try_drag_preview();
+            }
             return;
         }
         if !self.auto_hide.borrow().is_visible() {
@@ -3148,6 +3225,14 @@ impl Controls {
         if !self.dragging.get() {
             self.refresh_timeline();
         }
+    }
+
+    pub(crate) fn on_seeking(&self) {
+        self.drag_seek.borrow_mut().on_seeking();
+    }
+
+    pub(crate) fn is_seek_dragging(&self) -> bool {
+        self.dragging.get()
     }
 
     fn seek_by(self: &Rc<Self>, delta: f64) {
@@ -4133,8 +4218,8 @@ mod tests {
         });
     }
     #[test]
-    #[ignore = "Xvfb with isolated config; local PCM and null media outputs only"]
-    fn osd_seek_drag_previews_until_single_release_widget_checks() {
+    #[ignore = "Xvfb with isolated config; generated silent video and null outputs only"]
+    fn osd_seek_drag_video_preview_coalesces_and_restores_playback() {
         gtk4::test_synced(|| {
             use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -4144,29 +4229,62 @@ mod tests {
             let seeks = Arc::new(AtomicUsize::new(0));
             let seen_load = loaded.clone();
             let seen_seek = seeks.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
             controls
                 .player
-                .subscribe_events(move |event| match event {
-                    player::PlayerEvent::FileLoaded { .. } => {
-                        seen_load.store(true, Ordering::Release);
+                .subscribe_events(move |event| {
+                    match event {
+                        player::PlayerEvent::FileLoaded { .. } => {
+                            seen_load.store(true, Ordering::Release);
+                        }
+                        player::PlayerEvent::Seeking => {
+                            seen_seek.fetch_add(1, Ordering::AcqRel);
+                        }
+                        _ => {}
                     }
-                    player::PlayerEvent::Seeking => {
-                        seen_seek.fetch_add(1, Ordering::AcqRel);
-                    }
-                    _ => {}
+                    let _ = tx.send(event);
                 })
                 .unwrap();
+            let pump_events = || {
+                while let Ok(event) = rx.try_recv() {
+                    match event {
+                        player::PlayerEvent::Seeking => controls.on_seeking(),
+                        player::PlayerEvent::PlaybackRestart => controls.on_playback_restart(),
+                        _ => {}
+                    }
+                }
+            };
             let settle = crate::pages::settings::tests::settle;
             let wait = |condition: &dyn Fn() -> bool| {
                 let deadline = Instant::now() + Duration::from_secs(3);
-                while !condition() && Instant::now() < deadline {
+                loop {
+                    pump_events();
+                    if condition() || Instant::now() >= deadline {
+                        break;
+                    }
                     settle(5);
                 }
-                assert!(condition(), "bounded native player event delivery");
+                assert!(condition(), "bounded native video preview delivery");
             };
+            let settle_events = |ms| {
+                let deadline = Instant::now() + Duration::from_millis(ms);
+                while Instant::now() < deadline {
+                    pump_events();
+                    settle(5);
+                }
+                pump_events();
+            };
+            // Distinct luminance frames prove this is a decoded video timeline,
+            // without a network source, external encoder or audio playback.
             let path = std::env::temp_dir()
-                .join(format!("bilinux-drag-preview-{}.wav", std::process::id()));
-            crate::vod::page_tests::silent_wav(&path);
+                .join(format!("bilinux-drag-preview-{}.y4m", std::process::id()));
+            let mut frames = b"YUV4MPEG2 W64 H48 F10:1 Ip A1:1 C420jpeg\n".to_vec();
+            for index in 0..300 {
+                frames.extend_from_slice(b"FRAME\n");
+                frames.resize(frames.len() + 64 * 48, 16 + (index % 220) as u8);
+                frames.resize(frames.len() + 64 * 48 / 2, 128);
+            }
+            std::fs::write(&path, frames).unwrap();
             controls.player.set_pause(true).unwrap();
             controls.paused.set(true);
             controls
@@ -4175,7 +4293,7 @@ mod tests {
                     video_url: path.to_string_lossy().into_owned(),
                     audio_url: None,
                     start: None,
-                    title: "local fixture".into(),
+                    title: "local video fixture".into(),
                     user_agent: String::new(),
                     referrer: String::new(),
                     extra_opts: None,
@@ -4184,84 +4302,150 @@ mod tests {
             wait(&|| loaded.load(Ordering::Acquire));
             controls.seek_absolute(2.0);
             wait(&|| {
-                (controls.player.get::<f64>("time-pos").unwrap_or(0.0) - 2.0).abs() < 0.1
+                (controls.player.get::<f64>("time-pos").unwrap_or(0.0) - 2.0).abs() < 0.11
                     && !controls.player.get::<bool>("seeking").unwrap_or(true)
             });
-            settle(50);
+            settle_events(50);
+            assert_eq!(controls.player.get::<i64>("width").unwrap(), 64);
             seeks.store(0, Ordering::Release);
+            let drag_events = Rc::new(RefCell::new(Vec::new()));
+            let seen_drags = drag_events.clone();
+            controls.set_on_drag(Some(Rc::new(move |event| {
+                seen_drags.borrow_mut().push(event)
+            })));
+            let user_pauses = Rc::new(Cell::new(0));
+            let seen = user_pauses.clone();
+            controls.set_on_user_pause(Some(Rc::new(move |_| seen.set(seen.get() + 1))));
             let change = |target: f64| {
                 controls
                     .scale
                     .emit_by_name::<bool>("change-value", &[&gtk4::ScrollType::Jump, &target]);
             };
+            let at = |target: f64| {
+                (controls.player.get::<f64>("time-pos").unwrap_or(-1.0) - target).abs() < 0.11
+                    && !controls.player.get::<bool>("seeking").unwrap_or(true)
+            };
+
             controls.set_dragging(true);
+            // Do not dispatch restart events between moves: only the first and
+            // last target may reach mpv, even after the first decode finishes.
             for target in [8.0, 15.0, 5.0, 22.0] {
                 change(target);
-                settle(140);
-                assert_eq!(seeks.load(Ordering::Acquire), 0, "drag must not seek mpv");
-                assert!(
-                    (controls.player.get::<f64>("time-pos").unwrap() - 2.0).abs() < 0.1,
-                    "paused picture must stay at its original position during drag"
-                );
-                controls.refresh_now();
-                assert_eq!(controls.shown_pos.get(), Some(target as i64));
-                assert_eq!(controls.pos_label.label(), osd::format_time(target));
-                assert_eq!(controls.scale.value(), target);
             }
-            controls.set_dragging(false);
-            wait(&|| {
-                seeks.load(Ordering::Acquire) == 1
-                    && (controls.player.get::<f64>("time-pos").unwrap_or(0.0) - 22.0).abs() < 0.1
-            });
-            settle(150);
+            wait(&|| seeks.load(Ordering::Acquire) == 2 && at(22.0));
+            assert!(controls.player.get::<bool>("pause").unwrap());
+            controls.refresh_now();
+            assert_eq!(controls.shown_pos.get(), Some(22));
+            assert_eq!(controls.pos_label.label(), "0:22");
+            assert_eq!(controls.scale.value(), 22.0);
+            change(22.0);
+            settle_events(180);
             assert_eq!(
                 seeks.load(Ordering::Acquire),
-                1,
-                "release seeks exactly once"
+                2,
+                "idle/same-target preview does no work"
             );
+            controls.set_dragging(false);
+            wait(&|| seeks.load(Ordering::Acquire) == 3 && at(22.0));
             assert!(controls.player.get::<bool>("pause").unwrap());
+            assert_eq!(user_pauses.get(), 0, "temporary pause is not a user action");
 
-            // Repeated release and a press with no movement cannot repeat a seek.
             controls.set_dragging(false);
             controls.set_dragging(true);
             controls.set_dragging(false);
-            settle(150);
-            assert_eq!(seeks.load(Ordering::Acquire), 1);
-            let settled_pos = controls.player.get::<f64>("time-pos").unwrap();
+            settle_events(100);
+            assert_eq!(
+                seeks.load(Ordering::Acquire),
+                3,
+                "no movement or repeated release does not seek"
+            );
 
-            // Stream/quality changes discard the old gesture, including later moves.
+            // Cancel before the first restart is dispatched. Queued moves and
+            // late completions cannot issue a seek for the replaced gesture.
             controls.set_dragging(true);
             change(7.0);
-            controls.cancel_drag_seek();
             change(11.0);
+            controls.cancel_drag_seek();
+            change(13.0);
             controls.set_dragging(false);
-            settle(150);
-            controls.refresh_now();
-            assert_eq!(seeks.load(Ordering::Acquire), 1);
-            assert_eq!(controls.shown_pos.get(), Some(settled_pos as i64));
-            assert!((controls.scale.value() - settled_pos).abs() < 0.001);
-            assert!(
-                (controls.player.get::<f64>("time-pos").unwrap() - settled_pos).abs() < 0.001,
-                "cancelled preview cannot move the paused file"
-            );
+            wait(&|| seeks.load(Ordering::Acquire) == 4 && at(7.0));
+            settle_events(100);
+            assert_eq!(seeks.load(Ordering::Acquire), 4);
+            assert!(drag_events.borrow().last().unwrap().cancelled);
+            assert!(controls.player.get::<bool>("pause").unwrap());
 
-            // A playing file keeps playing while previewing and after release.
-            controls.unpause("test-drag-preview");
+            controls.unpause("test-playing-preview");
             controls.set_dragging(true);
             change(8.0);
-            settle(140);
-            assert_eq!(seeks.load(Ordering::Acquire), 1);
-            assert!(controls.player.get::<f64>("time-pos").unwrap() > 22.0);
+            wait(&|| seeks.load(Ordering::Acquire) == 5 && at(8.0));
+            assert!(
+                controls.player.get::<bool>("pause").unwrap(),
+                "audio/video transport pauses while scrubbing"
+            );
+            assert!(!controls.is_paused(), "user intent stays playing");
+            let preview_pos = controls.player.get::<f64>("time-pos").unwrap();
+            settle_events(180);
+            assert_eq!(controls.player.get::<f64>("time-pos").unwrap(), preview_pos);
+            assert_eq!(user_pauses.get(), 0);
+            controls.toggle_pause();
+            assert!(controls.is_paused());
+            controls.toggle_pause();
+            assert!(!controls.is_paused());
+            assert!(controls.player.get::<bool>("pause").unwrap());
             controls.set_dragging(false);
-            wait(&|| seeks.load(Ordering::Acquire) == 2);
+            wait(&|| seeks.load(Ordering::Acquire) == 6);
+            assert!(
+                !controls.player.get::<bool>("pause").unwrap(),
+                "release restores playing intent"
+            );
+
+            // Explicit pause during a drag must survive the release.
+            controls.set_dragging(true);
+            change(17.0);
+            wait(&|| seeks.load(Ordering::Acquire) == 7 && at(17.0));
+            controls.toggle_pause();
+            controls.set_dragging(false);
+            wait(&|| seeks.load(Ordering::Acquire) == 8 && at(17.0));
+            assert!(controls.player.get::<bool>("pause").unwrap());
+            assert!(controls.is_paused());
+
+            // Programmatic resume also records intent without restarting audio
+            // until the seek bar is released.
+            controls.set_dragging(true);
+            change(6.0);
+            wait(&|| seeks.load(Ordering::Acquire) == 9 && at(6.0));
+            controls.unpause("test-resume-during-preview");
+            assert!(controls.player.get::<bool>("pause").unwrap());
+            controls.set_dragging(false);
+            wait(&|| seeks.load(Ordering::Acquire) == 10);
             assert!(!controls.player.get::<bool>("pause").unwrap());
 
             controls.set_dragging(true);
+            change(12.0);
+            wait(&|| seeks.load(Ordering::Acquire) == 11 && at(12.0));
+            controls.cancel_drag_seek();
+            assert!(
+                !controls.player.get::<bool>("pause").unwrap(),
+                "cancel restores the playing transport"
+            );
+            change(19.0);
+            controls.set_dragging(false);
+            settle_events(100);
+            assert_eq!(seeks.load(Ordering::Acquire), 11);
+            assert_eq!(user_pauses.get(), 3);
+
+            controls.set_dragging(true);
             change(17.0);
+            change(23.0);
             controls.teardown();
             controls.set_dragging(false);
-            settle(150);
-            assert_eq!(seeks.load(Ordering::Acquire), 2);
+            wait(&|| seeks.load(Ordering::Acquire) == 12);
+            settle_events(100);
+            assert_eq!(
+                seeks.load(Ordering::Acquire),
+                12,
+                "teardown drops the queued preview and release seek"
+            );
             controls.player.command("stop", &[]).unwrap();
             layer.teardown();
             window.destroy();
