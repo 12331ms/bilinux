@@ -12,40 +12,28 @@ use std::sync::Arc;
 const SHEET_BYTES: usize = 16 * 1024 * 1024;
 const CACHE_BYTES: usize = 24 * 1024 * 1024;
 
-type PendingSheet = (usize, u64, tokio::task::AbortHandle);
-
-struct PreviewTrace {
-    file: RefCell<std::fs::File>,
-    last: RefCell<String>,
-    remaining: Cell<u16>,
-}
-
-impl PreviewTrace {
-    fn open() -> Option<Self> {
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT_TRACE: AtomicU64 = AtomicU64::new(1);
-        if std::env::var("BILINUX_SEEK_PREVIEW_TRACE").as_deref() != Ok("1") {
-            return None;
-        }
-        let path = std::env::temp_dir().join(format!(
-            "bilinux-seek-preview-{}-{}.log",
-            std::process::id(),
-            NEXT_TRACE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-            .ok()?;
-        Some(Self {
-            file: RefCell::new(file),
-            last: RefCell::new(String::new()),
-            remaining: Cell::new(128),
-        })
+fn sheet_divisor((w, h): (u32, u32)) -> u32 {
+    if u64::from(w) * u64::from(h) * 4 > SHEET_BYTES as u64 {
+        2
+    } else {
+        1
     }
 }
+
+fn texture_frame(data: &VideoStoryboard, time: f64) -> Option<StoryboardFrame> {
+    let mut frame = data.frame_at(time)?;
+    let divisor = sheet_divisor(data.sheet_size());
+    if !frame.width.is_multiple_of(divisor) || !frame.height.is_multiple_of(divisor) {
+        return None;
+    }
+    frame.x /= divisor;
+    frame.y /= divisor;
+    frame.width /= divisor;
+    frame.height /= divisor;
+    Some(frame)
+}
+
+type PendingSheet = (usize, u64, tokio::task::AbortHandle);
 
 pub(crate) struct SeekPreview {
     pub(crate) root: gtk4::Fixed,
@@ -75,7 +63,6 @@ pub(crate) struct SeekPreview {
     dragging: Cell<bool>,
     drag_target: Cell<Option<f64>>,
     position: Cell<Option<(i32, i32)>>,
-    trace: Option<PreviewTrace>,
 }
 
 fn hover_seconds(x: f64, width: i32, duration: f64, radius: f64) -> Option<f64> {
@@ -165,7 +152,6 @@ impl SeekPreview {
             dragging: Cell::new(false),
             drag_target: Cell::new(None),
             position: Cell::new(None),
-            trace: PreviewTrace::open(),
         });
         let motion = gtk4::EventControllerMotion::new();
         let weak = Rc::downgrade(&this);
@@ -267,13 +253,11 @@ impl SeekPreview {
         self.ready.set(false);
         self.duration.set(0.0);
         self.dismiss();
-        self.trace_state("file-pending");
     }
 
     pub(crate) fn file_loaded(self: &Rc<Self>, duration: Option<f64>) {
         self.ready.set(true);
         self.sync_duration(duration);
-        self.trace_state("file-loaded");
     }
 
     pub(crate) fn sync_duration(self: &Rc<Self>, duration: Option<f64>) {
@@ -297,13 +281,11 @@ impl SeekPreview {
             self.hover.set(None);
             self.dismiss();
         }
-        self.trace_state("osd");
     }
 
     pub(crate) fn begin_drag(&self) {
         self.dragging.set(true);
         self.drag_target.set(None);
-        self.trace_state("drag-begin");
     }
 
     pub(crate) fn show_drag(self: &Rc<Self>, target: f64) {
@@ -327,9 +309,7 @@ impl SeekPreview {
     }
 
     fn hover_at(self: &Rc<Self>, x: f64) {
-        if self.hover.replace(Some(x)).is_none() {
-            self.trace_state("pointer");
-        }
+        self.hover.set(Some(x));
         self.refresh();
     }
     fn leave(self: &Rc<Self>) {
@@ -344,47 +324,6 @@ impl SeekPreview {
             self.card.set_visible(false);
         }
         self.abort_sheet();
-        self.trace_state("dismiss");
-    }
-
-    fn trace_state(&self, stage: &'static str) {
-        use std::io::Write;
-        let Some(trace) = self.trace.as_ref().filter(|t| t.remaining.get() > 0) else {
-            return;
-        };
-        // This explicit field list must never include API errors, identities,
-        // request payloads, or image/media URLs. Diagnostics are opt-in only.
-        let state = format!(
-            "{stage} backend={} alive={} scale-mapped={} osd={} ready={} duration-ready={} target={} hover={} dragging={} metadata-requested={} metadata-pending={} metadata-ready={} sheet-pending={} picture={} card={} card-mapped={} scale={}x{} root={}x{} card-size={}x{}",
-            self.scale.display().type_().name(),
-            self.alive.get(),
-            self.scale.is_mapped(),
-            self.osd_visible.get(),
-            self.ready.get(),
-            self.duration.get() > 0.0,
-            self.target.get().is_some(),
-            self.hover.get().is_some(),
-            self.dragging.get(),
-            self.requested.get(),
-            self.metadata_pending.borrow().is_some(),
-            self.data.borrow().is_some(),
-            self.sheet_pending.borrow().is_some(),
-            self.picture.get_visible(),
-            self.card.get_visible(),
-            self.card.is_mapped(),
-            self.scale.width(),
-            self.scale.height(),
-            self.root.width(),
-            self.root.height(),
-            self.card.width(),
-            self.card.height(),
-        );
-        if *trace.last.borrow() == state {
-            return;
-        }
-        let _ = writeln!(trace.file.borrow_mut(), "{state}");
-        *trace.last.borrow_mut() = state;
-        trace.remaining.set(trace.remaining.get() - 1);
     }
 
     fn clear_picture(&self) {
@@ -434,9 +373,8 @@ impl SeekPreview {
             self.label.set_label(&text);
         }
         let data = self.data.borrow().clone();
-        if let Some(data) = &data
-            && let Some(frame) = data.frame_at(time)
-        {
+        let frame = data.as_ref().and_then(|d| texture_frame(d, time));
+        if let (Some(data), Some(frame)) = (&data, frame) {
             let texture = self.cache.borrow_mut().get(&frame.sheet).cloned();
             if let Some(texture) = texture {
                 if frame.x + frame.width <= texture.width() as u32
@@ -497,7 +435,6 @@ impl SeekPreview {
             self.dismiss();
             return;
         }
-        let frame = data.and_then(|data| data.frame_at(time));
         let image_h = frame.map_or(0, |f| {
             (image_w as f64 * f.height as f64 / f.width as f64).round() as i32
         });
@@ -545,7 +482,6 @@ impl SeekPreview {
         if !self.card.get_visible() {
             self.card.set_visible(true);
         }
-        self.trace_state("shown");
     }
 
     fn request_sheet(self: &Rc<Self>, data: Arc<VideoStoryboard>, sheet: usize) {
@@ -560,17 +496,17 @@ impl SeekPreview {
         self.sheet_serial.set(serial);
         let request_client = client.clone();
         let size = data.sheet_size();
+        let divisor = sheet_divisor(size);
         let handle = crate::runtime::spawn(async move {
             let bytes = request_client
                 .video_storyboard_image(&data, sheet)
                 .await
                 .ok()?;
             crate::runtime::spawn_blocking(move || {
-                crate::gif_decode::decode_bounded_static_texture(bytes, SHEET_BYTES)
+                crate::gif_decode::decode_storyboard_texture(bytes, size, divisor, SHEET_BYTES)
             })
             .await
             .ok()?
-            .ok()
         });
         *self.sheet_pending.borrow_mut() = Some((sheet, serial, handle.abort_handle()));
         let weak = Rc::downgrade(self);
@@ -586,8 +522,8 @@ impl SeekPreview {
             match result.filter(|t| {
                 t.width() > 0
                     && t.height() > 0
-                    && t.width() as u32 == size.0
-                    && t.height() as u32 <= size.1
+                    && t.width() as u32 == size.0 / divisor
+                    && t.height() as u32 <= size.1 / divisor
             }) {
                 Some(texture) => {
                     let bytes = texture.width() as usize * texture.height() as usize * 4;
@@ -897,8 +833,15 @@ mod tests {
                         for fullscreen in [false, true] {
                             preview.set_fullscreen(fullscreen);
                             for time in [0.0, 15.0, 30.0] {
+                                // A fixed delay can sample the previous allocation on
+                                // Xvfb. Check the first painted frame after the move.
+                                let clock = window.frame_clock().unwrap();
+                                let painted = Rc::new(Cell::new(false));
+                                let seen = painted.clone();
+                                let id = clock.connect_after_paint(move |_| seen.set(true));
                                 hover(time);
-                                settle(15);
+                                wait(&|| painted.get());
+                                clock.disconnect(id);
                                 let bounds = preview.card.compute_bounds(&overlay).unwrap();
                                 let scale = preview.scale.compute_bounds(&overlay).unwrap();
                                 assert!(preview.card.is_visible());
@@ -906,7 +849,9 @@ mod tests {
                                     bounds.x() >= -1.0
                                         && bounds.x() + bounds.width()
                                             <= overlay.width() as f32 + 1.0,
-                                    "thumbnail stays inside viewport"
+                                    "thumbnail stays inside viewport: card={bounds:?} viewport={} target={:?} width={width} fullscreen={fullscreen} time={time}",
+                                    overlay.width(),
+                                    preview.position.get()
                                 );
                                 assert!(
                                     bounds.y() + bounds.height() <= scale.y() + 1.0,
@@ -1234,33 +1179,42 @@ mod tests {
                 .build();
             window.present();
             crate::pages::settings::tests::settle(50);
-            preview.set_target(
-                Client::new(Default::default()).unwrap(),
-                Some((170001, 279786)),
-            );
-            preview.file_loaded(Some(200.0));
             preview.set_osd_visible(true);
-            preview.hover_at(40.0);
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while !preview.picture.is_visible() && std::time::Instant::now() < until {
-                crate::pages::settings::tests::settle(10);
+            let client = Client::new(Default::default()).unwrap();
+            for (target, duration, expected_tile, sheets) in [
+                ((170001, 279786), 200.0, (160, 90), 2),
+                ((117840531294399, 44732583271), 663.0, (240, 135), 2),
+            ] {
+                preview.leave();
+                preview.set_target(client.clone(), Some(target));
+                preview.file_loaded(Some(duration));
+                for (x, sheet) in [(0.0, 0), (scale.width() as f64, sheets - 1)] {
+                    preview.hover_at(x);
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    while !preview.picture.is_visible() && std::time::Instant::now() < until {
+                        crate::pages::settings::tests::settle(10);
+                    }
+                    assert!(
+                        preview.picture.is_visible(),
+                        "real sprite must reach the UI"
+                    );
+                    let painted = preview.painted.borrow();
+                    let (frame, texture) = painted.as_ref().unwrap();
+                    assert_eq!(frame.sheet, sheet);
+                    assert_eq!((frame.width, frame.height), expected_tile);
+                    assert_eq!(texture.width() as u32, expected_tile.0 * 10);
+                    assert_eq!(texture.height() as u32, expected_tile.1 * 10);
+                    assert!(preview.cache.borrow().total_bytes() <= CACHE_BYTES);
+                    if expected_tile == (240, 135) && sheet == 1 {
+                        assert_eq!((frame.x, frame.y), (240, 405));
+                    }
+                    println!(
+                        "Live thumbnail: tile={expected_tile:?} page={sheet} texture={}x{}",
+                        texture.width(),
+                        texture.height()
+                    );
+                }
             }
-            assert!(
-                preview.picture.is_visible(),
-                "real metadata and sprite must reach the UI"
-            );
-            let painted = preview.painted.borrow();
-            let (frame, texture) = painted.as_ref().unwrap();
-            assert_eq!((frame.width, frame.height), (160, 90));
-            assert_eq!((texture.width(), texture.height()), (1600, 900));
-            println!(
-                "Live thumbnail decoded: tile={}x{} sheet={}x{}",
-                frame.width,
-                frame.height,
-                texture.width(),
-                texture.height()
-            );
-            drop(painted);
             preview.teardown();
             window.destroy();
         });

@@ -194,16 +194,61 @@ pub fn decode_gif_or_static(bytes: Vec<u8>, max_bytes: usize) -> Result<DecodedI
     decode_static(bytes, max_bytes)
 }
 
-/// Decode one static sprite within a caller-owned RGBA budget. Headers are
-/// checked before GDK allocates the decoded image; no animation is scheduled.
-pub(crate) fn decode_bounded_static_texture(
+/// Decode a storyboard, checking the actual header against the advertised grid
+/// before allocation. The last sheet may contain fewer rows than the others.
+pub(crate) fn decode_storyboard_texture(
     bytes: Vec<u8>,
+    grid: (u32, u32),
+    divisor: u32,
     max_bytes: usize,
-) -> Result<gdk::Texture, String> {
-    match decode_static(bytes, max_bytes)? {
-        DecodedImage::Static(texture) => Ok(texture),
-        DecodedImage::Animated(_) => Err("expected a static image".to_owned()),
+) -> Option<gdk::Texture> {
+    use gtk4::gdk_pixbuf::{self, prelude::*};
+    if bytes.len() > MAX_STATIC_INPUT_BYTES {
+        return None;
     }
+    let (w, h) = preflight_dimensions(&bytes)?;
+    if w == 0 || w != grid.0 || h == 0 || h > grid.1 || w > 8192 || h > 8192 {
+        return None;
+    }
+    if divisor == 1 {
+        return match decode_static(bytes, max_bytes).ok()? {
+            DecodedImage::Static(texture) => Some(texture),
+            DecodedImage::Animated(_) => None,
+        };
+    }
+    // Request half resolution from the JPEG loader before decoding. A full
+    // 4800x2700 RGBA texture would exceed both the per-sheet and LRU budgets.
+    if divisor != 2
+        || !bytes.starts_with(&[0xff, 0xd8])
+        || !w.is_multiple_of(2)
+        || !h.is_multiple_of(2)
+    {
+        return None;
+    }
+    let (dw, dh) = ((w / 2) as i32, (h / 2) as i32);
+    if dw as usize * dh as usize * 4 > max_bytes {
+        return None;
+    }
+    let loader = gdk_pixbuf::PixbufLoader::with_mime_type("image/jpeg").ok()?;
+    loader.connect_size_prepared(move |loader, _, _| loader.set_size(dw, dh));
+    let written = loader.write(&bytes);
+    let closed = loader.close();
+    written.ok()?;
+    closed.ok()?;
+    let pixels = loader.pixbuf()?;
+    if (pixels.width(), pixels.height()) != (dw, dh) || pixels.n_channels() != 3 {
+        return None;
+    }
+    Some(
+        gdk::MemoryTexture::new(
+            dw,
+            dh,
+            gdk::MemoryFormat::R8g8b8,
+            &pixels.read_pixel_bytes(),
+            pixels.rowstride() as usize,
+        )
+        .upcast(),
+    )
 }
 
 fn decode_static(bytes: Vec<u8>, max_bytes: usize) -> Result<DecodedImage, String> {
@@ -1185,6 +1230,23 @@ mod tests {
         let decoded = decode_gif_or_static(bytes, THUMB_GIF_MAX_BYTES).expect("fallback static");
         assert!(!decoded.is_animated());
         assert_eq!(decoded.frame_count(), 1);
+    }
+
+    #[test]
+    fn storyboard_jpeg_checks_source_and_scaled_texture_budgets() {
+        use gtk4::gdk_pixbuf::{Colorspace, Pixbuf};
+        let image = Pixbuf::new(Colorspace::Rgb, false, 8, 480, 270).unwrap();
+        image.fill(0x3366_99ff);
+        let jpeg = image.save_to_bufferv("jpeg", &[]).unwrap();
+        let budget = 240 * 135 * 4;
+        let decode =
+            |grid, scale, limit| decode_storyboard_texture(jpeg.clone(), grid, scale, limit);
+        assert!(decode((480, 270), 1, budget).is_none());
+        assert!(decode((480, 270), 2, budget - 1).is_none());
+        assert!(decode((240, 270), 2, budget).is_none());
+        assert!(decode((480, 134), 2, budget).is_none());
+        let texture = decode((480, 540), 2, budget).unwrap();
+        assert_eq!((texture.width(), texture.height()), (240, 135));
     }
 
     #[test]

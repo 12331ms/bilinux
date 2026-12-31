@@ -6,7 +6,9 @@ use std::fmt;
 
 const MAX_FRAMES: usize = 32_768;
 const MAX_SHEETS: usize = 256;
-const MAX_SHEET_PIXELS: u64 = 4 * 1024 * 1024;
+// Current 10x10 JPEG grids use 480x270 tiles. This bounds source pixels,
+// independently of the smaller texture budget enforced during decoding.
+const MAX_SHEET_PIXELS: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct VideoStoryboard {
@@ -145,8 +147,9 @@ fn parse_storyboard(body: &Value, local: bool) -> Option<VideoStoryboard> {
         number("img_x_size")?,
         number("img_y_size")?,
     );
-    if u64::from(columns) * u64::from(rows) * u64::from(width) * u64::from(height)
-        > MAX_SHEET_PIXELS
+    if columns * width > 8192
+        || rows * height > 8192
+        || u64::from(columns * width) * u64::from(rows * height) > MAX_SHEET_PIXELS
     {
         return None;
     }
@@ -232,6 +235,25 @@ mod tests {
         }
         assert!(data.frame_at(f64::NAN).is_none());
         assert!(data.frame_at(-1.0).is_none());
+    }
+
+    #[tokio::test]
+    async fn large_grid_preserves_source_coordinates_and_rejects_excessive_sheets() {
+        let server = MockServer::start().await;
+        let mut input = body(&server);
+        let data = &mut input["data"];
+        data["img_x_len"] = json!(10);
+        data["img_y_len"] = json!(10);
+        data["img_x_size"] = json!(480);
+        data["img_y_size"] = json!(270);
+        data["index"] = json!(std::iter::once(0).chain(0..101).collect::<Vec<_>>());
+        let grid = parse_storyboard(&input, true).unwrap();
+        assert_eq!(grid.sheet_size(), (4800, 2700));
+        let last = grid.frame_at(99.0).unwrap();
+        assert_eq!((last.sheet, last.x, last.y), (0, 4320, 2430));
+        assert_eq!(grid.frame_at(100.0).unwrap().sheet, 1);
+        input["data"]["img_y_size"] = json!(480);
+        assert!(parse_storyboard(&input, true).is_none());
     }
 
     #[tokio::test]
