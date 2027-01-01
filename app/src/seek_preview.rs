@@ -453,18 +453,21 @@ impl SeekPreview {
         if self.card.width_request() != content_w {
             self.card.set_size_request(content_w, -1);
         }
-        // Measure GTK's actual outer box, including theme padding and font
-        // metrics, before positioning it. Visibility and position settle in
-        // this callback, before the next snapshot.
+        // GtkFixed allocates the minimum requisition. A large sprite's
+        // natural dimensions can exceed the actual, shrinkable picture.
         if !self.card.get_visible() {
             self.card.set_visible(true);
         }
-        let outer_w = self.card.measure(gtk4::Orientation::Horizontal, -1).1;
-        let card_h = self.card.measure(gtk4::Orientation::Vertical, outer_w).1;
+        let outer_w = self.card.measure(gtk4::Orientation::Horizontal, -1).0;
+        let card_h = self.card.measure(gtk4::Orientation::Vertical, outer_w).0;
         let anchor = bounds.x() as f64
-            + radius
-            + (time / self.duration.get()).clamp(0.0, 1.0)
-                * (self.scale.width() as f64 - 2.0 * radius).max(0.0);
+            + if self.dragging.get() {
+                radius
+                    + (time / self.duration.get()).clamp(0.0, 1.0)
+                        * (self.scale.width() as f64 - 2.0 * radius).max(0.0)
+            } else {
+                self.hover.get().unwrap_or_default()
+            };
         let Some(position) = card_position(
             anchor,
             bounds.y() as f64,
@@ -479,9 +482,6 @@ impl SeekPreview {
         if self.position.replace(Some(position)) != Some(position) {
             self.root
                 .move_(&self.card, position.0 as f64, position.1 as f64);
-        }
-        if !self.card.get_visible() {
-            self.card.set_visible(true);
         }
     }
 
@@ -1105,6 +1105,9 @@ mod tests {
             // Check the rendered pixels, including the image itself. A radius
             // on the background alone would leave the sprite corners square.
             let card = preview.card.compute_bounds(&overlay).unwrap();
+            let pointer = preview.hover.get().unwrap()
+                + preview.scale.compute_bounds(&overlay).unwrap().x() as f64;
+            assert!((f64::from(card.x() + card.width() / 2.0) - pointer).abs() <= 1.0);
             let at = |x: usize, y: usize| &pixels[y * stride + x * 4..][..4];
             for right in [false, true] {
                 for bottom in [false, true] {
@@ -1160,6 +1163,17 @@ mod tests {
                 preview.card.is_visible(),
                 "native dragging keeps the preview visible"
             );
+            let knob = crate::pages::settings::tests::descendants(preview.scale.upcast_ref())
+                .into_iter()
+                .find(|widget| widget.css_name() == "slider")
+                .expect("native scale slider")
+                .compute_bounds(&overlay)
+                .unwrap();
+            let dragged = preview.card.compute_bounds(&overlay).unwrap();
+            assert!(
+                (dragged.x() + dragged.width() / 2.0 - knob.x() - knob.width() / 2.0).abs() <= 1.0,
+                "dragged card must follow the actual slider"
+            );
             controls.cancel_drag_seek();
             assert!(
                 std::process::Command::new("xdotool")
@@ -1210,9 +1224,12 @@ mod tests {
     fn live_thumbnail_reaches_the_production_preview_widget() {
         gtk4::test_synced(|| {
             libadwaita::init().unwrap();
+            install_preview_theme();
             let scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 200.0, 1.0);
             scale.set_valign(gtk4::Align::End);
             let overlay = gtk4::Overlay::new();
+            scale.add_css_class("bilinux-osd-seek");
+            overlay.add_css_class("bilinux-osd");
             overlay.set_child(Some(&scale));
             let preview = SeekPreview::new(&scale, &overlay);
             let window = gtk4::Window::builder()
@@ -1231,7 +1248,13 @@ mod tests {
                 preview.leave();
                 preview.set_target(client.clone(), Some(target));
                 preview.file_loaded(Some(duration));
-                for (x, sheet) in [(0.0, 0), (scale.width() as f64, sheets - 1)] {
+                for (x, sheet, fullscreen) in [
+                    (0.0, 0, false),
+                    (scale.width() as f64 * 0.31, 0, false),
+                    (scale.width() as f64 * 0.5, 0, true),
+                    (scale.width() as f64, sheets - 1, true),
+                ] {
+                    preview.set_fullscreen(fullscreen);
                     preview.hover_at(x);
                     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
                     while !preview.picture.is_visible() && std::time::Instant::now() < until {
@@ -1240,6 +1263,21 @@ mod tests {
                     assert!(
                         preview.picture.is_visible(),
                         "real sprite must reach the UI"
+                    );
+                    crate::pages::settings::tests::settle(60);
+                    let card = preview.card.compute_bounds(&overlay).unwrap();
+                    let track = scale.compute_bounds(&overlay).unwrap();
+                    let expected = (track.x() + x as f32).clamp(
+                        8.0 + card.width() / 2.0,
+                        overlay.width() as f32 - 8.0 - card.width() / 2.0,
+                    );
+                    assert!(
+                        (card.x() + card.width() / 2.0 - expected).abs() <= 1.0,
+                        "center preview on pointer unless constrained: {card:?} expected={expected}"
+                    );
+                    assert!(
+                        (track.y() - card.y() - card.height() - 8.0).abs() <= 1.0,
+                        "maintain the gap above the track: {card:?} track={track:?}"
                     );
                     let painted = preview.painted.borrow();
                     let (frame, texture) = painted.as_ref().unwrap();
