@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gtk4::{gdk, glib, prelude::*};
 use libadwaita::{self as adw, prelude::*};
@@ -13,16 +14,24 @@ const SCROLL_EPSILON: f64 = 0.5;
 const ANCHOR_ROUNDING_PX: f64 = 2.0;
 const CONTROLLER_NAME: &str = "bilinux-smooth-scroll";
 
-fn wheel_target(value: f64, pending: Option<f64>, delta: f64, adj: &gtk4::Adjustment) -> f64 {
+// Carry at most one detent across a prompt page append. A late network
+// response must never restart scrolling after the gesture has settled.
+const CONTINUATION_WINDOW: Duration = Duration::from_millis(200);
+
+#[derive(Clone, Copy)]
+struct Continuation {
+    at: Instant,
+    page: f64,
+    edge: f64,
+    target: f64,
+}
+
+fn wheel_target(value: f64, pending: Option<f64>, delta: f64, step: f64) -> f64 {
     // Reversing must respond immediately rather than finishing old momentum.
     let base = pending
         .filter(|target| (target - value) * delta > 0.0)
         .unwrap_or(value);
-    let step = adj.page_size().powf(2.0 / 3.0);
-    (base + delta * step).clamp(
-        adj.lower(),
-        (adj.upper() - adj.page_size()).max(adj.lower()),
-    )
+    base + delta * step
 }
 
 struct WheelScroll {
@@ -31,17 +40,19 @@ struct WheelScroll {
     pending: Cell<Option<f64>>,
     writing: Cell<bool>,
     last_written: Cell<f64>,
+    continuation: Cell<Option<Continuation>>,
 }
 
 impl WheelScroll {
     fn cancel(&self) {
+        self.continuation.set(None);
         self.pending.set(None);
         if let Some(animation) = self.animation.get() {
             animation.pause();
         }
     }
 
-    fn scroll(&self, delta: f64) -> glib::Propagation {
+    fn scroll(&self, delta: f64, on_bottom: Option<&dyn Fn() -> bool>) -> glib::Propagation {
         let Some(scroll) = self.scroll.upgrade() else {
             return glib::Propagation::Proceed;
         };
@@ -52,16 +63,41 @@ impl WheelScroll {
                 gtk4::PolicyType::Never | gtk4::PolicyType::External
             )
             || adj.page_size() <= 0.0
-            || adj.upper() - adj.lower() <= adj.page_size()
             || !delta.is_finite()
             || delta == 0.0
         {
             return glib::Propagation::Proceed;
         }
+        if adj.upper() - adj.lower() <= adj.page_size() {
+            // A short first page may have failed to autofill.
+            if delta > 0.0 && on_bottom.is_some_and(|load| load()) {
+                return glib::Propagation::Stop;
+            }
+            return glib::Propagation::Proceed;
+        }
         let from = adj.value();
-        let to = wheel_target(from, self.pending.get(), delta, &adj);
+        let step = adj.page_size().powf(2.0 / 3.0);
+        let target = wheel_target(from, self.pending.get(), delta, step);
+        let edge = adj.upper() - adj.page_size();
+        let to = target.clamp(adj.lower(), edge);
+        // A clamped wheel event produces no value-changed signal. Only
+        // genuine downward input may bypass the list's scroll hysteresis.
+        let paging = delta > 0.0 && target >= edge && on_bottom.is_some_and(|load| load());
+        self.animate(from, to);
+        if paging && target > edge {
+            self.continuation.set(Some(Continuation {
+                at: Instant::now(),
+                page: adj.page_size(),
+                edge,
+                target: target.min(edge + step),
+            }));
+        }
+        glib::Propagation::Stop
+    }
+
+    fn animate(&self, from: f64, to: f64) {
         let animation = self.animation.get().expect("installed animation");
-        let velocity = if self.pending.get().is_some() && animation.velocity() * delta > 0.0 {
+        let velocity = if self.pending.get().is_some() && animation.velocity() * (to - from) > 0.0 {
             animation.velocity()
         } else {
             0.0
@@ -74,12 +110,37 @@ impl WheelScroll {
             self.pending.set(Some(to));
             animation.play();
         }
-        glib::Propagation::Stop
+    }
+
+    fn range_changed(&self, adj: &gtk4::Adjustment) {
+        let edge = (adj.upper() - adj.page_size()).max(adj.lower());
+        if let Some(target) = self.pending.get()
+            && (adj.page_size() <= 0.0 || target < adj.lower() || target > edge)
+        {
+            self.cancel();
+        }
+        if let Some(next) = self.continuation.take()
+            && next.page == adj.page_size()
+            && edge > next.edge
+            && next.at.elapsed() <= CONTINUATION_WINDOW
+            && adj.value() <= next.edge
+        {
+            self.animate(adj.value(), next.target.min(edge));
+        }
     }
 }
 
 /// Install once on a vertical page or panel, without changing its child tree.
 pub fn install(scroll: &gtk4::ScrolledWindow) {
+    install_inner(scroll, None);
+}
+
+/// The callback returns true while more items are being fetched.
+pub fn install_paginated(scroll: &gtk4::ScrolledWindow, on_bottom: impl Fn() -> bool + 'static) {
+    install_inner(scroll, Some(Box::new(on_bottom)));
+}
+
+fn install_inner(scroll: &gtk4::ScrolledWindow, on_bottom: Option<Box<dyn Fn() -> bool>>) {
     let controllers = scroll.observe_controllers();
     if (0..controllers.n_items()).any(|i| {
         controllers
@@ -95,6 +156,7 @@ pub fn install(scroll: &gtk4::ScrolledWindow) {
         pending: Cell::new(None),
         writing: Cell::new(false),
         last_written: Cell::new(scroll.vadjustment().value()),
+        continuation: Cell::new(None),
     });
     let weak = Rc::downgrade(&state);
     let target = adw::CallbackAnimationTarget::new(move |value| {
@@ -141,7 +203,7 @@ pub fn install(scroll: &gtk4::ScrolledWindow) {
             wheel.cancel();
             return glib::Propagation::Proceed;
         }
-        wheel.scroll(dy)
+        wheel.scroll(dy, on_bottom.as_deref())
     });
     scroll.add_controller(controller);
 
@@ -157,13 +219,8 @@ pub fn install(scroll: &gtk4::ScrolledWindow) {
     });
     let weak = Rc::downgrade(&state);
     scroll.vadjustment().connect_changed(move |adj| {
-        if let Some(state) = weak.upgrade()
-            && let Some(target) = state.pending.get()
-            && (adj.page_size() <= 0.0
-                || target < adj.lower()
-                || target > (adj.upper() - adj.page_size()).max(adj.lower()))
-        {
-            state.cancel();
+        if let Some(state) = weak.upgrade() {
+            state.range_changed(adj);
         }
     });
     let click = gtk4::GestureClick::new();
@@ -213,7 +270,10 @@ mod tests {
             ));
         });
         let model = gtk4::StringList::new(&["item"; 200]);
-        let content = gtk4::GridView::new(Some(gtk4::NoSelection::new(Some(model))), Some(factory));
+        let content = gtk4::GridView::new(
+            Some(gtk4::NoSelection::new(Some(model.clone()))),
+            Some(factory),
+        );
         content.set_min_columns(2);
         content.set_max_columns(2);
         let scroll = gtk4::ScrolledWindow::builder()
@@ -221,7 +281,16 @@ mod tests {
             .overlay_scrolling(false)
             .child(&content)
             .build();
-        install(&scroll);
+        let requests = Rc::new(Cell::new(0));
+        let demand = requests.clone();
+        let pending = Rc::new(Cell::new(false));
+        let loading = pending.clone();
+        install_paginated(&scroll, move || {
+            if !loading.replace(true) {
+                demand.set(demand.get() + 1);
+            }
+            true
+        });
         install(&scroll);
         let controllers = scroll.observe_controllers();
         assert_eq!(
@@ -357,8 +426,54 @@ mod tests {
             adj.upper() - adj.page_size(),
             "clamp at the end"
         );
-        wheel("4");
+        // The last page could have failed or yielded only duplicates.
+        // No position change is possible at the clamp, even on a real wheel.
+        assert!(pending.take(), "wheel reached the first edge");
+        let before = requests.get();
+        wheel("5");
+        wheel("5");
+        settle(30);
+        assert_eq!(
+            requests.get(),
+            before + 1,
+            "downward wheel at the clamp must request another page"
+        );
+        let edge = adj.value();
+        assert!(pending.take());
+        model.splice(model.n_items(), 0, &["item"; 12]);
+        settle(300);
+        assert!(adj.upper() - adj.page_size() > edge);
+        assert!(
+            (adj.value() - edge - step).abs() <= 2.0,
+            "resume one detent after paging: {} vs {}",
+            adj.value(),
+            edge + step
+        );
+        let resumed = adj.value();
+        wheel("5");
         settle(240);
+        assert!(adj.value() > resumed, "no upward detour needed");
+
+        // An old request must not move the viewport after the user stops.
+        let edge = adj.upper() - adj.page_size();
+        adj.set_value(edge);
+        wheel("5");
+        settle(350);
+        assert!(pending.take());
+        model.splice(model.n_items(), 0, &["item"; 12]);
+        settle(250);
+        assert!((adj.value() - edge).abs() <= 2.0, "late append scrolled");
+
+        // Reversing direction also cancels unconsumed motion immediately.
+        let edge = adj.upper() - adj.page_size();
+        adj.set_value(edge);
+        wheel("5");
+        wheel("4");
+        settle(35);
+        assert!(pending.take());
+        model.splice(model.n_items(), 0, &["item"; 12]);
+        settle(300);
+        assert!((adj.value() - (edge - step)).abs() <= 2.0, "reversal lost");
 
         // Include GTK's own hover/scrollbar transitions in the one-second
         // settling budget before checking that the whole window stays idle.

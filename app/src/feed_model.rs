@@ -271,6 +271,14 @@ impl FeedModel {
         self.phase != FeedPhase::Loading && !self.end()
     }
 
+    /// No new rows means no adjustment signal. Only bridge empty pages
+    /// close to the end, and respect the normal empty streak limit.
+    pub fn should_skip_empty_page(&self, upper: f64, value: f64, page: f64) -> bool {
+        self.empty_batches > 0
+            && self.can_autofill()
+            && (self.seen.is_empty() || (page > 0.0 && near_bottom(upper, value, page)))
+    }
+
     /// Whether the feed is exhausted ([`MAX_EMPTY_BATCHES`] consecutive
     /// empty batches, or [`Self::finish`]): callers re-entering the mode must show the empty
     /// end state, not a loading page `begin_load` would never replace.
@@ -1258,6 +1266,41 @@ mod tests {
         assert!(!m.can_autofill());
         m.reset();
         assert!(m.can_autofill(), "reset clears the empty streak");
+    }
+
+    #[test]
+    fn duplicate_pages_at_the_clamp_advance_without_an_adjustment_event() {
+        let mut model = FeedModel::new();
+        let first = model.begin_load().unwrap();
+        model.loaded(first, [item("a")]).unwrap();
+        assert!(!model.should_skip_empty_page(3000.0, 2000.0, 1000.0));
+        assert!(model.scroll_should_load(3000.0, 2000.0, 1000.0));
+        for i in 1..=MAX_EMPTY_BATCHES {
+            let ticket = model.begin_load().unwrap();
+            assert_eq!(ticket.fresh_idx, i + 1);
+            assert!(!model.should_skip_empty_page(3000.0, 2000.0, 1000.0));
+            assert!(model.loaded(ticket, [item("a")]).unwrap().is_empty());
+            assert!(!model.should_skip_empty_page(3000.0, 500.0, 1000.0));
+            assert_eq!(
+                model.should_skip_empty_page(3000.0, 2000.0, 1000.0),
+                i < MAX_EMPTY_BATCHES
+            );
+        }
+        let retry = model.begin_load().expect("explicit wheel retry");
+        assert!(model.begin_load().is_none());
+        assert_eq!(model.loaded(retry, [item("b")]).unwrap().len(), 1);
+        assert!(model.can_autofill());
+        assert!(!model.should_skip_empty_page(3000.0, 2000.0, 1000.0));
+    }
+
+    #[test]
+    fn filtered_first_page_does_not_need_a_mapped_grid() {
+        let mut model = FeedModel::new();
+        let ticket = model.begin_load().unwrap();
+        model.loaded(ticket, []).unwrap();
+        assert!(model.should_skip_empty_page(0.0, 0.0, 0.0));
+        model.reset();
+        assert!(!model.should_skip_empty_page(0.0, 0.0, 0.0));
     }
 
     #[test]
