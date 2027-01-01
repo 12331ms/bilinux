@@ -18,6 +18,7 @@ mod error;
 mod fav_collected;
 mod feed;
 mod feedback;
+mod heatmap;
 mod interact;
 mod live;
 mod live_discover;
@@ -45,6 +46,7 @@ mod space;
 mod space_articles;
 mod space_seasons;
 mod store;
+mod storyboard;
 mod subtitle;
 mod sys_msg;
 mod tag;
@@ -81,6 +83,7 @@ pub use error::{Error, Result};
 pub use fav_collected::{COLLECTED_PS, CollectedItem, CollectedKind, CollectedPage};
 pub use feed::{DislikeTarget, FeedItem, cover_url, image_url_width, is_gif_url, is_webp_url};
 pub use feedback::{DISLIKE_REASON_CONTENT, DISLIKE_REASON_UP};
+pub use heatmap::VideoHeatmap;
 pub use interact::{ArchiveRelation, CoinResult, FavFolderState, TripleResult};
 pub use live::{
     LiveCodec, LiveFormat, LivePlay, LiveProtocol, LiveRoom, LiveRoomRef, LiveStatus, LiveStream,
@@ -150,6 +153,7 @@ pub use space_seasons::{
     SEASON_ARCHIVES_PS, SPACE_SEASONS_PS, SpaceCollection, SpaceCollectionsPage,
 };
 pub use store::{SessionStore, StoredAccount};
+pub use storyboard::{StoryboardFrame, VideoStoryboard};
 pub use subtitle::{SubtitleLine, SubtitleTrack, lang_key, to_srt};
 pub use sys_msg::{SYS_MSG_PAGE_SIZE, SysMsgItem, SysMsgPage, parse_sys_msg_content};
 pub use tag::VideoTag;

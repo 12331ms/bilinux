@@ -2971,13 +2971,13 @@ fn autoplay_switch_edge_cases_widget_checks() {
     );
     assert!(!page.player_page.is_user_paused());
 
-    // --- R3a: Drag past EOF (keep-open ghost pause) then back before EOF -> unfreezes & naturally triggers EOF ---
+    // --- R3a: Natural EOF during drag, then release before EOF -> resumes & later triggers EOF ---
     page.player_page.seek_to(29.2);
     pump(|| player.get::<f64>("time-pos").unwrap_or(0.0) >= 28.5);
     assert!(!player.get::<bool>("pause").expect("playing before drag"));
     page.player_page.test_set_dragging(true);
     page.player_page.test_drag_to(30.0);
-    // Wait until mpv hits real EOF mid-drag (keep-open sets mpv pause=true, EofGate holds it).
+    // Main playback continues and naturally reaches EOF while the drag is held.
     pump(|| {
         player.get::<bool>("eof-reached").unwrap_or(false)
             && player.get::<bool>("pause").unwrap_or(false)
@@ -2991,7 +2991,7 @@ fn autoplay_switch_edge_cases_widget_checks() {
         page.autoplay.borrow().is_none(),
         "EOF mid-drag must stay held by EofGate"
     );
-    // Rapid back-drag moves (coalesced) ending 0.6s before EOF, then release.
+    // Rapid preview moves ending 0.6s before EOF, then one seek on release.
     page.player_page.test_drag_to(29.8);
     page.player_page.test_drag_to(29.6);
     page.player_page.test_drag_to(29.4);

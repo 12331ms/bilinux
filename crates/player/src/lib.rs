@@ -40,7 +40,7 @@ pub enum SeekMode {
     /// Position from the start of the file. The caller clamps the target.
     Absolute,
     /// Position from the start of the file, landing on the nearest keyframe
-    /// (`absolute+keyframes`). Used for throttled seek-bar dragging.
+    /// (`absolute+keyframes`).
     AbsoluteKeyframes,
 }
 

@@ -277,6 +277,7 @@ impl LocalMock {
     pub(crate) fn client(&self) -> Client {
         Client::new(ClientConfig {
             api_base: self.origin.clone(),
+            pbp_base: self.origin.clone(),
             vc_api_base: self.origin.clone(),
             message_base: self.origin.clone(),
             passport_base: self.origin.clone(),
@@ -322,6 +323,27 @@ impl LocalMock {
             .iter()
             .filter(|line| request_path(line) == endpoint)
             .count()
+    }
+
+    /// The player now permits one optional, independently routed metadata read.
+    /// Keep the playurl-origin guard strict, and validate the new read's tuple.
+    pub(crate) fn assert_pgc_with_heatmap(&self, count: usize, aid: u64, cid: u64) {
+        assert_eq!(self.count(PGC_PATH), count);
+        assert_eq!(self.count(ARCHIVE_PATH), 0);
+        assert!(self.count("/pbp/data") <= 1);
+        for line in self.requests() {
+            if request_path(&line) == "/pbp/data" {
+                assert_eq!(query(&line, "aid"), Some(aid.to_string().as_str()));
+                assert_eq!(query(&line, "cid"), Some(cid.to_string().as_str()));
+                assert_eq!(query(&line, "r"), Some("loader"));
+            } else {
+                assert!(matches!(
+                    request_path(&line),
+                    SEASON_PATH | PGC_PATH | NAV_PATH
+                ));
+            }
+            assert!(line.starts_with("GET "));
+        }
     }
 
     pub(crate) fn assert_pgc_only(&self, count: usize) {
@@ -426,6 +448,7 @@ fn archive_shared_fetch_preserves_request_selection_and_all_source_fields() {
         let core = PlaybackSession::new(client, selected, pref);
         let mut facade = crate::vod::VodSession {
             core,
+            archive_aid: Some(170001),
             last_pos: 0.0,
             title: "archive title".into(),
             logged_in: false,

@@ -63,6 +63,8 @@ pub struct ClientConfig {
     pub message_base: String,
     /// VC API origin (`api.vc.bilibili.com`, e.g. IM / whisper endpoints).
     pub vc_api_base: String,
+    /// Playback heatmap metadata origin (BVC loader protocol).
+    pub pbp_base: String,
     /// Persist a refreshed session to Secret Service *before* `confirm/refresh`.
     /// Tests set this false so wiremock flows do not need a keyring.
     pub persist_session: bool,
@@ -85,6 +87,7 @@ impl Default for ClientConfig {
             search_base: "https://s.search.bilibili.com".into(),
             message_base: "https://message.bilibili.com".into(),
             vc_api_base: "https://api.vc.bilibili.com".into(),
+            pbp_base: "https://bvc.bilivideo.com".into(),
             persist_session: true,
             short_link_base: None,
         }
@@ -214,6 +217,11 @@ impl Client {
 
     pub fn config(&self) -> &ClientConfig {
         &self.inner.cfg
+    }
+
+    /// Opaque session epoch for rejecting results after account changes.
+    pub fn identity_generation(&self) -> u64 {
+        self.read_state().generation
     }
 
     /// Fingerprint cookies + ticket + WBI keys.
@@ -708,6 +716,51 @@ impl Client {
         resp: reqwest::Response,
     ) -> Result<serde_json::Value> {
         self.json_value_payload(op, resp, Payload::Data).await
+    }
+
+    /// Optional metadata on a separate CDN origin must not publish an API-wide
+    /// risk cooldown. Use the shared bounded transport/decoder, without retries
+    /// or the API block gate, so its failure cannot prevent a part switch.
+    pub(crate) async fn optional_metadata_json(
+        &self,
+        op: &'static str,
+        url: &str,
+    ) -> Result<serde_json::Value> {
+        let resp = self.optional_metadata_response(op, url).await?;
+        self.json_value(op, resp).await
+    }
+
+    pub(crate) async fn optional_metadata_bytes(
+        &self,
+        op: &'static str,
+        url: &str,
+    ) -> Result<Vec<u8>> {
+        let resp = self.optional_metadata_response(op, url).await?;
+        Ok(self
+            .response_bytes(op, resp)
+            .await?
+            .unwrap_or_default()
+            .to_vec())
+    }
+
+    async fn optional_metadata_response(
+        &self,
+        op: &'static str,
+        url: &str,
+    ) -> Result<reqwest::Response> {
+        let resp = self
+            .http()?
+            .request(Method::GET, url)
+            .header(REFERER, self.referer_for(url))
+            .send()
+            .await
+            .map_err(|e| Error::network(op, e))?;
+        let status = resp.status().as_u16();
+        tracing::debug!(target: "bili_api", op, status, "response");
+        if status == 412 {
+            return Err(Error::Blocked { op });
+        }
+        Ok(resp)
     }
 
     async fn json_value_payload(
@@ -1385,6 +1438,7 @@ pub(crate) mod tests {
             search_base: server.uri(),
             message_base: server.uri(),
             vc_api_base: server.uri(),
+            pbp_base: server.uri(),
             block_cooldown: Duration::from_secs(60),
             persist_session: false,
             ..ClientConfig::default()
@@ -1876,6 +1930,7 @@ pub(crate) mod tests {
             api_base: server.uri(),
             message_base: server.uri(),
             vc_api_base: server.uri(),
+            pbp_base: server.uri(),
             block_cooldown: Duration::from_secs(60),
             persist_session: false,
             ..ClientConfig::default()
