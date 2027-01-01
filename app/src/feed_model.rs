@@ -271,6 +271,13 @@ impl FeedModel {
         self.phase != FeedPhase::Loading && !self.end()
     }
 
+    /// Removing placeholders after a failure can clamp the viewport to
+    /// the new end. Ignore that clamp, but keep normal scroll retries
+    /// available once the user moves away from it.
+    pub fn can_auto_page_recommendations(&self, remaining: f64) -> bool {
+        self.can_autofill() && (self.phase != FeedPhase::Failed || remaining > SCROLL_CLAMP_EPSILON)
+    }
+
     /// No new rows means no adjustment signal. Only bridge empty pages
     /// close to the end, and respect the normal empty streak limit.
     pub fn should_skip_empty_page(&self, upper: f64, value: f64, page: f64) -> bool {
@@ -1137,6 +1144,11 @@ mod tests {
         let mut m = FeedModel::new();
         let t = m.begin_load().expect("idle");
         assert!(m.failed(t));
+        assert!(
+            !m.can_auto_page_recommendations(0.0),
+            "removing placeholders must not retry"
+        );
+        assert!(m.can_auto_page_recommendations(100.0));
         // Failed clears the in-flight state: loading may start again.
         let t = m.begin_load().expect("idle after failure");
         assert!(m.loaded(t, std::iter::empty()).is_some());

@@ -3,7 +3,6 @@
 
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 use gtk4::{gdk, glib, prelude::*};
 use libadwaita::{self as adw, prelude::*};
@@ -13,18 +12,6 @@ const SCROLL_EPSILON: f64 = 0.5;
 // A virtual list can round both its anchor and its offset during allocation.
 const ANCHOR_ROUNDING_PX: f64 = 2.0;
 const CONTROLLER_NAME: &str = "bilinux-smooth-scroll";
-
-// Carry at most one detent across a prompt page append. A late network
-// response must never restart scrolling after the gesture has settled.
-const CONTINUATION_WINDOW: Duration = Duration::from_millis(200);
-
-#[derive(Clone, Copy)]
-struct Continuation {
-    at: Instant,
-    page: f64,
-    edge: f64,
-    target: f64,
-}
 
 fn wheel_target(value: f64, pending: Option<f64>, delta: f64, step: f64) -> f64 {
     // Reversing must respond immediately rather than finishing old momentum.
@@ -40,12 +27,10 @@ struct WheelScroll {
     pending: Cell<Option<f64>>,
     writing: Cell<bool>,
     last_written: Cell<f64>,
-    continuation: Cell<Option<Continuation>>,
 }
 
 impl WheelScroll {
     fn cancel(&self) {
-        self.continuation.set(None);
         self.pending.set(None);
         if let Some(animation) = self.animation.get() {
             animation.pause();
@@ -82,16 +67,15 @@ impl WheelScroll {
         let to = target.clamp(adj.lower(), edge);
         // A clamped wheel event produces no value-changed signal. Only
         // genuine downward input may bypass the list's scroll hysteresis.
-        let paging = delta > 0.0 && target >= edge && on_bottom.is_some_and(|load| load());
-        self.animate(from, to);
-        if paging && target > edge {
-            self.continuation.set(Some(Continuation {
-                at: Instant::now(),
-                page: adj.page_size(),
-                edge,
-                target: target.min(edge + step),
-            }));
+        if delta > 0.0
+            && target >= edge
+            && let Some(load) = on_bottom
+        {
+            load();
         }
+        // Discard excess free-spinning wheel travel at the current edge.
+        // Filling a loading row must never move the viewport by itself.
+        self.animate(from, to);
         glib::Propagation::Stop
     }
 
@@ -118,14 +102,6 @@ impl WheelScroll {
             && (adj.page_size() <= 0.0 || target < adj.lower() || target > edge)
         {
             self.cancel();
-        }
-        if let Some(next) = self.continuation.take()
-            && next.page == adj.page_size()
-            && edge > next.edge
-            && next.at.elapsed() <= CONTINUATION_WINDOW
-            && adj.value() <= next.edge
-        {
-            self.animate(adj.value(), next.target.min(edge));
         }
     }
 }
@@ -156,7 +132,6 @@ fn install_inner(scroll: &gtk4::ScrolledWindow, on_bottom: Option<Box<dyn Fn() -
         pending: Cell::new(None),
         writing: Cell::new(false),
         last_written: Cell::new(scroll.vadjustment().value()),
-        continuation: Cell::new(None),
     });
     let weak = Rc::downgrade(&state);
     let target = adw::CallbackAnimationTarget::new(move |value| {
@@ -444,10 +419,8 @@ mod tests {
         settle(300);
         assert!(adj.upper() - adj.page_size() > edge);
         assert!(
-            (adj.value() - edge - step).abs() <= 2.0,
-            "resume one detent after paging: {} vs {}",
-            adj.value(),
-            edge + step
+            (adj.value() - edge).abs() <= 2.0,
+            "new content consumed old wheel input"
         );
         let resumed = adj.value();
         wheel("5");
@@ -464,7 +437,7 @@ mod tests {
         settle(250);
         assert!((adj.value() - edge).abs() <= 2.0, "late append scrolled");
 
-        // Reversing direction also cancels unconsumed motion immediately.
+        // A page append must not interfere with a reversal.
         let edge = adj.upper() - adj.page_size();
         adj.set_value(edge);
         wheel("5");
