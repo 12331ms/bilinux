@@ -55,6 +55,10 @@ impl ImageFade {
                 anim.set_easing(adw::Easing::EaseInOutQuad);
                 anim
             });
+            // play() leaves a finished animation at 1 until its first tick.
+            // Reset before sampling this snapshot, or recycled images flash
+            // at full opacity for one frame before fading in from zero.
+            anim.reset();
             anim.play();
         }
         let opacity = self.opacity();

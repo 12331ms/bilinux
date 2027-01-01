@@ -80,6 +80,9 @@ mod imp {
         pub dislike_busy: Cell<bool>,
         /// First cover display belongs to the item, not a recycled widget.
         pub cover_displayed: Cell<bool>,
+        /// Reuse a live texture during a handoff without pinning an evicted image.
+        pub last_cover: glib::WeakRef<gtk4::gdk::Texture>,
+        pub last_cover_size: Cell<(u32, u32)>,
     }
 
     #[glib::object_subclass]
@@ -94,6 +97,8 @@ mod imp {
                 dislike_state: Cell::new(0),
                 dislike_busy: Cell::new(false),
                 cover_displayed: Cell::new(false),
+                last_cover: glib::WeakRef::new(),
+                last_cover_size: Cell::default(),
             }
         }
     }
@@ -140,6 +145,21 @@ impl FeedObject {
 
     pub(crate) fn mark_cover_displayed(&self) {
         self.imp().cover_displayed.set(true);
+    }
+
+    pub(crate) fn remember_cover(&self, texture: &gtk4::gdk::Texture, size: (u32, u32)) {
+        self.imp().last_cover.set(Some(texture));
+        self.imp().last_cover_size.set(size);
+    }
+
+    pub(crate) fn displayed_cover(&self) -> Option<(gtk4::gdk::Texture, (u32, u32))> {
+        if !self.cover_displayed() {
+            return None;
+        }
+        Some((
+            self.imp().last_cover.upgrade()?,
+            self.imp().last_cover_size.get(),
+        ))
     }
 
     /// 0 while normal; the submitted `reason_id` once "not interested"

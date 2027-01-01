@@ -23,7 +23,7 @@
 //! list item so it survives recycling) is dimmed under a mask with 撤销;
 //! the mask swallows clicks and the menu does not open for it.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 use bili_api::FeedItem;
@@ -117,9 +117,9 @@ mod imp {
         /// Leaderboard position badge; hidden unless the item has a rank.
         pub(super) rank: gtk4::Label,
         /// "Not interested" mask over `content`; hidden while normal.
-        pub(super) mask: gtk4::Box,
+        pub(super) mask: OnceCell<gtk4::Box>,
         /// 撤销 on the mask.
-        pub(super) undo: gtk4::Button,
+        pub(super) undo: OnceCell<gtk4::Button>,
         /// `notify` handler on the bound `FeedObject` (dislike state / busy);
         /// disconnected on unbind.
         pub(super) item_handler: RefCell<Option<glib::SignalHandlerId>>,
@@ -134,11 +134,10 @@ mod imp {
         /// Owner mid of the bound item; 0 while unbound or when the source
         /// payload carries no owner id (the owner click is a no-op then).
         pub(super) owner_mid: Cell<i64>,
-        /// Cover URL without a size suffix for the bound item.
-        pub(super) base_url: RefCell<Option<String>>,
         /// Full URL (with size suffix) requested for this bind cycle; guards
         /// against late arrivals for a different item.
         pub(super) request_url: RefCell<Option<String>>,
+        pub(super) request_size: Cell<(u32, u32)>,
         pub(super) cache: RefCell<Option<Rc<CoverCache>>>,
         /// Hover lift / press scale state and animations.
         pub(super) motion: Rc<CardMotion>,
@@ -190,19 +189,14 @@ mod imp {
                 .css_classes(["bilinux-duration", "bilinux-rank"])
                 .visible(false)
                 .build();
-            let undo = gtk4::Button::builder()
-                .label("撤销")
-                .css_classes([crate::theme::NEUTRAL_PILL])
-                .halign(gtk4::Align::Center)
-                .build();
             Self {
                 surface: gtk4::Box::new(gtk4::Orientation::Vertical, 0),
                 content: gtk4::Box::new(gtk4::Orientation::Vertical, 0),
                 cover,
                 duration,
                 rank,
-                mask: gtk4::Box::new(gtk4::Orientation::Vertical, 4),
-                undo,
+                mask: OnceCell::new(),
+                undo: OnceCell::new(),
                 item_handler: RefCell::new(None),
                 title,
                 owner,
@@ -210,8 +204,8 @@ mod imp {
                 bound: RefCell::new(None),
                 stats_handler: RefCell::new(None),
                 owner_mid: Cell::new(0),
-                base_url: RefCell::new(None),
                 request_url: RefCell::new(None),
+                request_size: Cell::default(),
                 cache: RefCell::new(None),
                 motion: CardMotion::new(),
                 menu: RefCell::new(None),
@@ -299,10 +293,8 @@ mod imp {
             self.surface.set_margin_end(FEED_CARD_MARGIN);
             self.content.append(&overlay);
             self.content.append(&body);
-            self.build_mask();
             let masked = gtk4::Overlay::new();
             masked.set_child(Some(&self.content));
-            masked.add_overlay(&self.mask);
             self.surface.append(&masked);
             self.surface.set_parent(&*obj);
 
@@ -417,6 +409,12 @@ mod imp {
         /// owner line underneath. A press on 撤销 is left alone (see
         /// [`super::mask_claims_press`]).
         fn build_mask(&self) {
+            let undo = gtk4::Button::builder()
+                .label("撤销")
+                .css_classes([crate::theme::NEUTRAL_PILL])
+                .halign(gtk4::Align::Center)
+                .build();
+            let mask = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
             let notice = gtk4::Label::builder()
                 .label("已不感兴趣")
                 .wrap(true)
@@ -440,30 +438,30 @@ mod imp {
                 .build();
             column.append(&notice);
             column.append(&hint);
-            self.undo.set_margin_top(4);
-            column.append(&self.undo);
-            self.mask.append(&column);
-            self.mask.set_halign(gtk4::Align::Fill);
-            self.mask.set_valign(gtk4::Align::Fill);
-            self.mask.set_visible(false);
+            undo.set_margin_top(4);
+            column.append(&undo);
+            mask.append(&column);
+            mask.set_halign(gtk4::Align::Fill);
+            mask.set_valign(gtk4::Align::Fill);
+            mask.set_visible(false);
 
             let swallow = gtk4::GestureClick::new();
-            let undo = self.undo.downgrade();
+            let weak_undo = undo.downgrade();
             swallow.connect_pressed(move |gesture, _, x, y| {
                 let Some(mask) = gesture.widget() else {
                     return;
                 };
-                let claim = undo
+                let claim = weak_undo
                     .upgrade()
                     .is_none_or(|undo| super::mask_claims_press(&mask, &undo, x, y));
                 if claim {
                     gesture.set_state(gtk4::EventSequenceState::Claimed);
                 }
             });
-            self.mask.add_controller(swallow);
+            mask.add_controller(swallow);
 
             let weak = self.obj().downgrade();
-            self.undo.connect_clicked(move |_| {
+            undo.connect_clicked(move |_| {
                 let Some(card) = weak.upgrade() else {
                     return;
                 };
@@ -479,6 +477,14 @@ mod imp {
                     (dislike.on_undo)(&bound);
                 }
             });
+            let overlay = self
+                .content
+                .parent()
+                .and_downcast::<gtk4::Overlay>()
+                .expect("content overlay");
+            overlay.add_overlay(&mask);
+            self.mask.set(mask).expect("one dislike mask");
+            self.undo.set(undo).expect("one undo button");
         }
 
         /// Show the bound item's dislike state: mask + dimmed content while
@@ -488,7 +494,13 @@ mod imp {
             let (disliked, busy) = bound
                 .as_ref()
                 .map_or((false, false), |o| (o.is_disliked(), o.dislike_busy()));
-            if bound.is_some() && !disliked && self.mask.is_visible() && self.undo.has_focus() {
+            if disliked && self.mask.get().is_none() {
+                self.build_mask();
+            }
+            let (Some(mask), Some(undo)) = (self.mask.get(), self.undo.get()) else {
+                return;
+            };
+            if bound.is_some() && !disliked && mask.is_visible() && undo.has_focus() {
                 // The focused 撤销 is about to hide after an undo: keep focus
                 // on this grid item instead of dropping it (see the
                 // focus-chain spec). Not on unbind: the item is going away
@@ -498,7 +510,7 @@ mod imp {
                     item.grab_focus();
                 }
             }
-            self.mask.set_visible(disliked);
+            mask.set_visible(disliked);
             if disliked {
                 self.content.add_css_class("bilinux-feed-dimmed");
                 if let Some(popover) = self.popover.borrow().as_ref() {
@@ -507,7 +519,7 @@ mod imp {
             } else {
                 self.content.remove_css_class("bilinux-feed-dimmed");
             }
-            self.undo.set_sensitive(!busy);
+            undo.set_sensitive(!busy);
         }
 
         /// Rebuild the menu model when the tab-open or dislike sections should
@@ -584,18 +596,21 @@ mod imp {
         /// same URL.
         fn request_at(&self, logical: i32) {
             let obj = self.obj();
-            let Some(base) = self.base_url.borrow().clone() else {
-                return;
-            };
             let Some(cache) = self.cache.borrow().clone() else {
                 return;
             };
             let scale = crate::cover_cache::widget_scale(&*obj);
             let (w, h) = cover_size(logical, scale);
-            let url = bili_api::cover_url(&base, w, h);
-            if self.request_url.borrow().as_deref() == Some(url.as_str()) {
+            if self.request_size.replace((w, h)) == (w, h) {
                 return;
             }
+            let url = {
+                let bound = self.bound.borrow();
+                let Some(item) = bound.as_ref() else {
+                    return;
+                };
+                bili_api::cover_url(&item.item().cover, w, h)
+            };
             *self.request_url.borrow_mut() = Some(url.clone());
             let card: &super::FeedCard = &obj;
             cache.request(&url, card);
@@ -647,6 +662,56 @@ impl FeedCard {
         }
         *imp.menu.borrow_mut() = Some(menu);
 
+        if let Some(hooks) = imp.menu.borrow().as_ref().and_then(|m| m.tab_open.clone()) {
+            let weak_guard = self.downgrade();
+            let weak_fire = self.downgrade();
+            crate::tab_open::install_middle_click(
+                self,
+                move || {
+                    weak_guard.upgrade().is_some_and(|card| {
+                        card.imp().bound.borrow().as_ref().is_some_and(|bound| {
+                            !bound.is_disliked()
+                                && crate::tab_open::spec_from_feed_item(bound.item()).is_some()
+                        })
+                    })
+                },
+                move || {
+                    let Some(card) = weak_fire.upgrade() else {
+                        return;
+                    };
+                    let Some(bound) = card.imp().bound.borrow().clone() else {
+                        return;
+                    };
+                    if bound.is_disliked() {
+                        return;
+                    }
+                    if let Some(spec) = crate::tab_open::spec_from_feed_item(bound.item()) {
+                        hooks.open_background(spec);
+                    }
+                },
+            );
+        }
+        let click = gtk4::GestureClick::new();
+        click.set_button(gdk::BUTTON_SECONDARY);
+        click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        {
+            let weak = self.downgrade();
+            click.connect_pressed(move |gesture, _, x, y| {
+                gesture.set_state(gtk4::EventSequenceState::Claimed);
+                if let Some(card) = weak.upgrade() {
+                    card.popup_menu(Some((x, y)));
+                }
+            });
+        }
+        self.add_controller(click);
+    }
+
+    // Only a card whose menu actually opens needs a GAction group.
+    fn ensure_menu_actions(&self) {
+        let imp = self.imp();
+        if imp.watch_later.borrow().is_some() {
+            return;
+        }
         let group = gio::SimpleActionGroup::new();
         let action = gio::SimpleAction::new("watch-later", None);
         {
@@ -740,49 +805,8 @@ impl FeedCard {
                 });
                 group.add_action(&action);
             }
-            let weak_guard = self.downgrade();
-            let weak_fire = self.downgrade();
-            crate::tab_open::install_middle_click(
-                self,
-                move || {
-                    weak_guard.upgrade().is_some_and(|card| {
-                        card.imp().bound.borrow().as_ref().is_some_and(|bound| {
-                            !bound.is_disliked()
-                                && crate::tab_open::spec_from_feed_item(bound.item()).is_some()
-                        })
-                    })
-                },
-                move || {
-                    let Some(card) = weak_fire.upgrade() else {
-                        return;
-                    };
-                    let Some(bound) = card.imp().bound.borrow().clone() else {
-                        return;
-                    };
-                    if bound.is_disliked() {
-                        return;
-                    }
-                    if let Some(spec) = crate::tab_open::spec_from_feed_item(bound.item()) {
-                        hooks.open_background(spec);
-                    }
-                },
-            );
         }
         self.insert_action_group("card", Some(&group));
-
-        let click = gtk4::GestureClick::new();
-        click.set_button(gdk::BUTTON_SECONDARY);
-        click.set_propagation_phase(gtk4::PropagationPhase::Capture);
-        {
-            let weak = self.downgrade();
-            click.connect_pressed(move |gesture, _, x, y| {
-                gesture.set_state(gtk4::EventSequenceState::Claimed);
-                if let Some(card) = weak.upgrade() {
-                    card.popup_menu(Some((x, y)));
-                }
-            });
-        }
-        self.add_controller(click);
     }
 
     /// Open the context menu at `at` (card coordinates) or the card's
@@ -799,6 +823,7 @@ impl FeedCard {
         if bound.is_disliked() {
             return;
         }
+        self.ensure_menu_actions();
         let enabled = (menu.enabled)();
         if let Some(action) = imp.watch_later.borrow().as_ref() {
             action.set_enabled(enabled);
@@ -869,12 +894,19 @@ impl FeedCard {
             None => imp.rank.set_visible(false),
         }
         imp.duration.set_label(&format_duration(data.duration));
-        imp.cover.set_texture(None);
-        if item.cover_displayed() {
-            imp.cover.finish_fade();
+        imp.request_size.set((0, 0));
+        if let Some((texture, size)) = item.displayed_cover() {
+            // A replacement can be bound before it has a usable allocation.
+            // Keep the old image visible through any resolution upgrade.
+            imp.cover.set_texture_immediate(&texture);
+            imp.request_size.set(size);
+        } else {
+            imp.cover.set_texture(None);
+            if item.cover_displayed() {
+                imp.cover.finish_fade();
+            }
         }
         imp.cover.forget_reported_width();
-        *imp.base_url.borrow_mut() = Some(data.cover.clone());
         *imp.request_url.borrow_mut() = None;
         *imp.cache.borrow_mut() = Some(Rc::clone(cache));
         if self.is_mapped() {
@@ -888,7 +920,6 @@ impl FeedCard {
             popover.popdown();
         }
         imp.stop_motion();
-        *imp.base_url.borrow_mut() = None;
         *imp.request_url.borrow_mut() = None;
         *imp.cache.borrow_mut() = None;
         imp.owner_mid.set(0);
@@ -914,14 +945,17 @@ impl FeedCard {
         }
     }
 
-    /// The URL this card last requested a cover for (staleness check for
-    /// late cache results).
-    pub fn request_url(&self) -> Option<String> {
-        self.imp().request_url.borrow().clone()
+    /// Reject late results from previous bindings without copying the URL.
+    pub fn wants_cover(&self, url: &str) -> bool {
+        self.imp().request_url.borrow().as_deref() == Some(url)
     }
 
     pub fn set_cover(&self, texture: &gdk::Texture) {
-        self.imp().cover.set_texture(Some(texture));
+        let imp = self.imp();
+        if let Some(item) = imp.bound.borrow().as_ref() {
+            item.remember_cover(texture, imp.request_size.get());
+        }
+        imp.cover.set_texture(Some(texture));
     }
 }
 
@@ -945,6 +979,7 @@ mod tests {
     #[ignore = "needs a display; run under Xvfb + GDK_BACKEND=x11 --test-threads=1"]
     fn feed_card_widget_checks() {
         adw::init().expect("display");
+        stopped_grid_preserves_covers();
         recycled_cover_keeps_its_first_display();
         all_stats_fit_the_minimum_card_width();
         unbind_resets_motion();
@@ -968,7 +1003,7 @@ mod tests {
         let window = gtk4::Window::new();
         window.set_default_size(FEED_CELL_WIDTH, -1);
         let card = FeedCard::new();
-        assert!(card.imp().undo.has_css_class(crate::theme::NEUTRAL_PILL));
+
         card.set_valign(gtk4::Align::Start);
         let item = FeedObject::new(test_item("BVm", None, true));
         card.bind(&item, &cache);
@@ -976,30 +1011,30 @@ mod tests {
         window.set_child(Some(&card));
         window.present();
         let imp = card.imp();
+        let mask = imp.mask.get().unwrap();
+        let undo = imp.undo.get().unwrap();
+        assert!(undo.has_css_class(crate::theme::NEUTRAL_PILL));
         let ctx = glib::MainContext::default();
         for _ in 0..400 {
             while ctx.iteration(false) {}
-            if imp.mask.height() > 0 && imp.undo.width() > 0 {
+            if mask.height() > 0 && undo.width() > 0 {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(
-            imp.mask.is_visible() && imp.mask.height() > 0,
-            "mask laid out"
-        );
-        let bounds = imp.undo.compute_bounds(&imp.mask).expect("undo bounds");
+        assert!(mask.is_visible() && mask.height() > 0, "mask laid out");
+        let bounds = undo.compute_bounds(mask).expect("undo bounds");
         let (cx, cy) = (
             f64::from(bounds.x() + bounds.width() / 2.0),
             f64::from(bounds.y() + bounds.height() / 2.0),
         );
         assert!(
-            !mask_claims_press(&imp.mask, &imp.undo, cx, cy),
+            !mask_claims_press(mask, undo, cx, cy),
             "press on 撤销 claimed by the mask"
         );
         // Top-left corner of the mask: far from the centred column.
         assert!(
-            mask_claims_press(&imp.mask, &imp.undo, 4.0, 4.0),
+            mask_claims_press(mask, undo, 4.0, 4.0),
             "press elsewhere on the mask not claimed"
         );
         card.unbind();
@@ -1035,6 +1070,135 @@ mod tests {
     fn test_cache() -> Rc<CoverCache> {
         let client = bili_api::Client::new(bili_api::ClientConfig::default()).expect("client");
         CoverCache::new(client)
+    }
+
+    fn stopped_grid_preserves_covers() {
+        use crate::pages::home::{GridOptions, build_grid};
+        use crate::pages::settings::tests::settle;
+        crate::theme::install();
+        crate::pages::home::install_css();
+        let cache = test_cache();
+        let texture: gdk::Texture = gdk::MemoryTexture::new(
+            1,
+            1,
+            gdk::MemoryFormat::R8g8b8a8,
+            &glib::Bytes::from_static(&[255; 4]),
+            4,
+        )
+        .upcast();
+        let items = gio::ListStore::new::<FeedObject>();
+        let settings = gtk4::Settings::default().unwrap();
+        let animations = settings.is_gtk_enable_animations();
+        settings.set_gtk_enable_animations(true);
+        let objects: Vec<_> = (0..210)
+            .map(|i| {
+                let mut data = test_item(&format!("BV{i}"), None, false);
+                data.cover = format!("test-{i}");
+                data.title = format!("Test {i}");
+                for width in [320, 480, 672, 960, 1280] {
+                    cache.insert_test_texture(
+                        &bili_api::cover_url(&data.cover, width, width * 9 / 16),
+                        texture.clone(),
+                    );
+                }
+                FeedObject::new(data)
+            })
+            .collect();
+        items.splice(0, 0, &objects[..180]);
+        let grid = build_grid(
+            &items,
+            &cache,
+            GridOptions {
+                on_owner: None,
+                hide_owner: false,
+                card_menu: None,
+            },
+        );
+        grid.set_max_columns(5);
+        let scroll = gtk4::ScrolledWindow::builder()
+            .child(&grid)
+            .overlay_scrolling(false)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .build();
+        let window = gtk4::Window::builder()
+            .default_width(1800)
+            .default_height(950)
+            .child(&scroll)
+            .build();
+        window.present();
+        settle(350);
+        let adj = scroll.vadjustment();
+        adj.set_value(adj.upper() - adj.page_size() - 100.0);
+        settle(600);
+        items.splice(180, 0, &objects[180..195]);
+        settle(100);
+        let clock = window.frame_clock().unwrap();
+        let samples = Rc::new(RefCell::new(Vec::new()));
+        let frames = samples.clone();
+        let observed = grid.clone();
+        let handler = clock.connect_after_paint(move |_| {
+            let mut child = observed.first_child();
+            let mut cards = Vec::new();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                if let Some(card) = c.first_child().and_downcast::<FeedCard>()
+                    && card.is_mapped()
+                    && let Some(item) = card.imp().bound.borrow().clone()
+                    && let Some(bounds) = card.compute_bounds(&observed)
+                {
+                    let cover = &card.imp().cover;
+                    cards.push((item, bounds.y(), cover.has_texture(), cover.test_opacity()));
+                }
+            }
+            frames.borrow_mut().push(cards);
+        });
+        // Scroll into newly appended cards. Another response lands after
+        // they have appeared. Sample every paint, including the fade tail.
+        adj.set_value(adj.upper() - adj.page_size() - 100.0);
+        settle(500);
+        let stopped = adj.value();
+        assert!(stopped > 0.0);
+        let landing = samples.borrow().len();
+        items.splice(195, 0, &objects[195..]);
+        settle(850);
+        clock.disconnect(handler);
+        let samples = samples.borrow();
+        assert!(
+            landing > 1 && samples.len() > landing,
+            "expected paints across pagination"
+        );
+        let mut last = std::collections::HashMap::new();
+        let baseline = &samples[landing - 1];
+        assert!(baseline.len() >= 10);
+        for (i, cards) in samples.iter().enumerate() {
+            if i >= landing {
+                assert_eq!(cards.len(), baseline.len());
+            }
+            for (item, y, textured, opacity) in cards {
+                assert!(textured, "cover lost on frame {i}");
+                let previous = last
+                    .insert(item.item().bvid.clone(), *opacity)
+                    .unwrap_or(0.0);
+                assert!(
+                    *opacity >= previous,
+                    "opacity dropped on frame {i} from {previous} to {opacity}"
+                );
+                if i >= landing {
+                    let before = baseline
+                        .iter()
+                        .find(|(o, ..)| o == item)
+                        .expect("visible video changed");
+                    assert!((before.1 - y).abs() <= 2.0, "card jumped on frame {i}");
+                    assert_eq!(*opacity, 1.0, "settled cover flashed");
+                }
+            }
+        }
+        assert!((adj.value() - stopped).abs() <= 2.0);
+        let frame = clock.frame_counter();
+        settle(300);
+        assert_eq!(clock.frame_counter(), frame, "stopped grid must stay idle");
+        settings.set_gtk_enable_animations(animations);
+        window.destroy();
     }
 
     fn recycled_cover_keeps_its_first_display() {
@@ -1096,6 +1260,30 @@ mod tests {
             1.0,
             "a different recycled widget must also preserve the item's displayed cover"
         );
+        // A fresh empty cache simulates eviction during a widget handoff.
+        // Even before allocation, the live displayed texture can be reused.
+        let handoff = FeedCard::new();
+        let empty = test_cache();
+        handoff.bind(&item, &empty);
+        assert!(
+            handoff.imp().cover.has_texture(),
+            "live cover lost on handoff"
+        );
+        window.set_child(Some(&handoff));
+        settle(50);
+        assert!(
+            handoff.imp().request_url.borrow().is_none(),
+            "same-size handoff fetched again"
+        );
+        assert_eq!(handoff.imp().cover.test_opacity(), 1.0);
+        window.set_child(None::<&gtk4::Widget>);
+        handoff.unbind();
+        handoff.bind(&FeedObject::new(test_item("BVother", None, false)), &cache);
+        assert!(
+            !handoff.imp().cover.has_texture(),
+            "unrelated item inherited the cover"
+        );
+        handoff.unbind();
         replacement.unbind();
         window.destroy();
         settings.set_gtk_enable_animations(animations);
@@ -1137,30 +1325,32 @@ mod tests {
         let a = FeedObject::new(test_item("BVa", None, true));
         let b = FeedObject::new(test_item("BVb", None, true));
         card.bind(&a, &cache);
-        assert!(!imp.mask.is_visible());
+        assert!(imp.mask.get().is_none(), "normal cards need no mask");
         a.set_dislike_state(bili_api::DISLIKE_REASON_CONTENT);
-        assert!(imp.mask.is_visible(), "notify shows the mask");
+        let mask = imp.mask.get().unwrap();
+        let undo = imp.undo.get().unwrap();
+        assert!(mask.is_visible(), "notify shows the mask");
         assert!(imp.content.has_css_class("bilinux-feed-dimmed"));
         a.set_dislike_busy(true);
-        assert!(!imp.undo.is_sensitive(), "busy: 撤销 insensitive");
+        assert!(!undo.is_sensitive(), "busy: 撤销 insensitive");
         a.set_dislike_busy(false);
-        assert!(imp.undo.is_sensitive());
+        assert!(undo.is_sensitive());
 
         card.unbind();
-        assert!(!imp.mask.is_visible(), "unbound card is clean");
+        assert!(!mask.is_visible(), "unbound card is clean");
         card.bind(&b, &cache);
-        assert!(!imp.mask.is_visible(), "recycled onto a normal item");
+        assert!(!mask.is_visible(), "recycled onto a normal item");
         assert!(!imp.content.has_css_class("bilinux-feed-dimmed"));
         // The old item's changes no longer reach this card.
         a.set_dislike_state(0);
         a.set_dislike_state(bili_api::DISLIKE_REASON_UP);
-        assert!(!imp.mask.is_visible());
+        assert!(!mask.is_visible());
         card.unbind();
 
         card.bind(&a, &cache);
-        assert!(imp.mask.is_visible(), "state kept on the item");
+        assert!(mask.is_visible(), "state kept on the item");
         a.set_dislike_state(0);
-        assert!(!imp.mask.is_visible(), "undo restores the card");
+        assert!(!mask.is_visible(), "undo restores the card");
         card.unbind();
     }
 
@@ -1293,6 +1483,7 @@ mod tests {
         // Unbound: no popover is built.
         card.popup_menu(None);
         assert!(imp.popover.borrow().is_none());
+        assert!(imp.watch_later.borrow().is_none());
 
         *imp.bound.borrow_mut() = Some(FeedObject::new(test_item("BV1GJ411x7h7", None, false)));
         let window = gtk4::Window::new();
