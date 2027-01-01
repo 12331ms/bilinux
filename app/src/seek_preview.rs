@@ -33,6 +33,27 @@ fn texture_frame(data: &VideoStoryboard, time: f64) -> Option<StoryboardFrame> {
     Some(frame)
 }
 
+// The permit belongs to the blocking closure, whose lifetime can outlast its
+// cancelled async caller. Acquire before download to bound the whole pipeline.
+async fn load_sheet<B, T>(
+    gate: Arc<tokio::sync::Semaphore>,
+    download: impl std::future::Future<Output = Option<B>>,
+    decode: impl FnOnce(B) -> Option<T> + Send + 'static,
+) -> Option<T>
+where
+    B: Send + 'static,
+    T: Send + 'static,
+{
+    let permit = gate.acquire_owned().await.ok()?;
+    let bytes = download.await?;
+    crate::runtime::spawn_blocking(move || {
+        let _permit = permit;
+        decode(bytes)
+    })
+    .await
+    .ok()?
+}
+
 type PendingSheet = (usize, u64, tokio::task::AbortHandle);
 
 pub(crate) struct SeekPreview {
@@ -51,6 +72,7 @@ pub(crate) struct SeekPreview {
     metadata_pending: RefCell<Option<tokio::task::AbortHandle>>,
     sheet_pending: RefCell<Option<PendingSheet>>,
     sheet_serial: Cell<u64>,
+    sheet_gate: Arc<tokio::sync::Semaphore>,
     data: RefCell<Option<Arc<VideoStoryboard>>>,
     cache: RefCell<LruCache<usize, gdk::Texture>>,
     failed: RefCell<HashSet<usize>>,
@@ -141,6 +163,7 @@ impl SeekPreview {
             metadata_pending: RefCell::new(None),
             sheet_pending: RefCell::new(None),
             sheet_serial: Cell::new(0),
+            sheet_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             data: RefCell::new(None),
             cache: RefCell::new(LruCache::new(3, CACHE_BYTES)),
             failed: RefCell::new(HashSet::new()),
@@ -498,16 +521,21 @@ impl SeekPreview {
         let request_client = client.clone();
         let size = data.sheet_size();
         let divisor = sheet_divisor(size);
+        let gate = self.sheet_gate.clone();
         let handle = crate::runtime::spawn(async move {
-            let bytes = request_client
-                .video_storyboard_image(&data, sheet)
-                .await
-                .ok()?;
-            crate::runtime::spawn_blocking(move || {
-                crate::gif_decode::decode_storyboard_texture(bytes, size, divisor, SHEET_BYTES)
-            })
+            load_sheet(
+                gate,
+                async move {
+                    request_client
+                        .video_storyboard_image(&data, sheet)
+                        .await
+                        .ok()
+                },
+                move |bytes| {
+                    crate::gif_decode::decode_storyboard_texture(bytes, size, divisor, SHEET_BYTES)
+                },
+            )
             .await
-            .ok()?
         });
         *self.sheet_pending.borrow_mut() = Some((sheet, serial, handle.abort_handle()));
         let weak = Rc::downgrade(self);
@@ -617,6 +645,81 @@ mod tests {
         );
         assert!(card_position(0.0, 20.0, 100, 40, 204, 140).is_none());
     }
+    #[test]
+    fn cancelled_sheet_decode_holds_pipeline_permit_until_completion() {
+        crate::runtime::handle().block_on(async {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use std::time::Duration;
+            let gate = Arc::new(tokio::sync::Semaphore::new(1));
+            let active = Arc::new(AtomicUsize::new(0));
+            let peak = Arc::new(AtomicUsize::new(0));
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let count = active.clone();
+            let maximum = peak.clone();
+            let first =
+                crate::runtime::spawn(load_sheet(gate.clone(), async { Some(1) }, move |value| {
+                    maximum.fetch_max(count.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    started_tx.send(()).unwrap();
+                    release_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                    count.fetch_sub(1, Ordering::SeqCst);
+                    Some(value)
+                }));
+            tokio::time::timeout(Duration::from_secs(3), started_rx)
+                .await
+                .unwrap()
+                .unwrap();
+            first.abort();
+            assert!(
+                first.await.is_err(),
+                "old decoded image cannot be delivered"
+            );
+            let downloads = Arc::new(AtomicUsize::new(0));
+            let downloaded = downloads.clone();
+            let count = active.clone();
+            let maximum = peak.clone();
+            let second = crate::runtime::spawn(load_sheet(
+                gate.clone(),
+                async move {
+                    downloaded.fetch_add(1, Ordering::SeqCst);
+                    Some(2)
+                },
+                move |value| {
+                    maximum.fetch_max(count.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    count.fetch_sub(1, Ordering::SeqCst);
+                    Some(value)
+                },
+            ));
+            let cancelled_download = downloads.clone();
+            let waiting = crate::runtime::spawn(load_sheet(
+                gate,
+                async move {
+                    cancelled_download.fetch_add(100, Ordering::SeqCst);
+                    Some(3)
+                },
+                Some,
+            ));
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assert_eq!(
+                downloads.load(Ordering::SeqCst),
+                0,
+                "new download waits for old decoder"
+            );
+            waiting.abort();
+            assert!(waiting.await.is_err());
+            release_tx.send(()).unwrap();
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(3), second)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                Some(2)
+            );
+            assert_eq!(downloads.load(Ordering::SeqCst), 1);
+            assert_eq!(peak.load(Ordering::SeqCst), 1);
+        });
+    }
+
     fn install_preview_theme() {
         crate::theme::install();
         let provider = gtk4::CssProvider::new();

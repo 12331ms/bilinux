@@ -2798,6 +2798,7 @@ impl Controls {
             // Also restore the native scale after a cancelled drag, even if
             // its last preview happened within the same displayed second.
             self.shown_pos.set(None);
+            self.shown_duration.set(None);
             self.refresh_now();
         }
         // Bound first: the hook may restart or switch videos.
@@ -4295,6 +4296,90 @@ mod tests {
             controls.player.command("stop", &[]).unwrap();
             layer.teardown();
             window.destroy();
+            std::fs::remove_file(path).unwrap();
+        });
+    }
+
+    #[test]
+    #[ignore = "Xvfb with isolated config; local PCM and null outputs only"]
+    fn cancelled_drag_part_switch_applies_new_duration_range() {
+        gtk4::test_synced(|| {
+            libadwaita::init().unwrap();
+            let (controls, window, layer) = osd_test_controls(false);
+            let settle = crate::pages::settings::tests::settle;
+            let path =
+                std::env::temp_dir().join(format!("bilinux-drag-range-{}.wav", std::process::id()));
+            crate::vod::page_tests::silent_wav(&path);
+            controls.player.set_pause(true).unwrap();
+            let load = || {
+                controls
+                    .player
+                    .load_stream(&player::StreamSource {
+                        video_url: path.to_string_lossy().into_owned(),
+                        audio_url: None,
+                        start: None,
+                        title: "range fixture".into(),
+                        user_agent: String::new(),
+                        referrer: String::new(),
+                        extra_opts: None,
+                    })
+                    .unwrap()
+            };
+            let wait = |condition: &dyn Fn() -> bool| {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while !condition() && Instant::now() < deadline {
+                    settle(5);
+                }
+                assert!(condition(), "bounded null player range update");
+            };
+            load();
+            wait(&|| {
+                controls
+                    .player
+                    .get::<f64>("duration")
+                    .is_ok_and(|d| (d - 30.0).abs() < 0.01)
+            });
+            controls.notify_activity();
+            controls.apply_timeline_display(0.0, Some(30.0));
+            assert_eq!(controls.scale.adjustment().upper(), 30.0);
+            controls.set_dragging(true);
+            controls.on_scale_change_value(20.0);
+            controls.cancel_drag_seek(); // Same cancellation used by PlayerPage::restream.
+            let original = std::fs::read(&path).unwrap();
+            let mut longer = original[..44].to_vec();
+            for _ in 0..10 {
+                longer.extend_from_slice(&original[44..]);
+            }
+            let data_len = (longer.len() - 44) as u32;
+            longer[4..8].copy_from_slice(&(data_len + 36).to_le_bytes());
+            longer[40..44].copy_from_slice(&data_len.to_le_bytes());
+            std::fs::write(&path, longer).unwrap();
+            load();
+            wait(&|| {
+                controls
+                    .player
+                    .get::<f64>("duration")
+                    .is_ok_and(|d| (d - 300.0).abs() < 0.01)
+            });
+            // Reproduce the cached label update while the native gesture is held.
+            controls.apply_timeline_display(0.0, Some(300.0));
+            assert_eq!(controls.shown_duration.get(), Some(300));
+            assert_eq!(controls.scale.adjustment().upper(), 30.0);
+            controls.on_scale_change_value(25.0); // Cancelled gesture stays inert.
+            controls.set_dragging(false);
+            assert!(
+                controls.pending_seek.get().is_none(),
+                "release cannot seek the previous part"
+            );
+            assert_eq!(controls.scale.adjustment().upper(), 300.0);
+            assert!(controls.player.get::<f64>("time-pos").unwrap_or(0.0) < 1.0);
+            controls.on_scale_change_value(120.0);
+            wait(&|| (controls.player.get::<f64>("time-pos").unwrap_or(0.0) - 120.0).abs() < 0.1);
+            assert_eq!(controls.scale.value(), 120.0);
+            controls.teardown();
+            layer.teardown();
+            window.destroy();
+            controls.player.command("stop", &[]).unwrap();
             std::fs::remove_file(path).unwrap();
         });
     }
