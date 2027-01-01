@@ -388,6 +388,7 @@ impl PgcList {
         grid.set_margin_start(GRID_MARGIN);
         grid.set_margin_end(GRID_MARGIN);
         let scrolled = gtk4::ScrolledWindow::new();
+        crate::widgets::smooth_scroll::install(&scrolled);
         scrolled.set_child(Some(&grid));
         scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         let vadj = scrolled.vadjustment().clone();

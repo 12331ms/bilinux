@@ -105,6 +105,7 @@ pub fn build_page(ctx: SettingsCtx) -> adw::NavigationPage {
         .vexpand(true)
         .child(&clamp)
         .build();
+    crate::widgets::smooth_scroll::install(&scroll);
 
     let chip_bar = build_group_chips(&scroll, &clamp, &groups);
     let header = crate::widgets::page_chrome::header_bar();

@@ -165,6 +165,7 @@ impl BlockPage {
             .focusable(false)
             .css_classes(["bilinux-dm-dimmed"])
             .build();
+        crate::widgets::smooth_scroll::install(&list_scroll);
         root.append(&list_scroll);
         let sync_status = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         let sync_status_icon = gtk4::Image::from_icon_name(crate::icons::WARNING);

@@ -217,6 +217,7 @@ pub fn build_page(ctx: EditorCtx) -> adw::NavigationPage {
         .hexpand(false)
         .vexpand(true)
         .build();
+    crate::widgets::smooth_scroll::install(&inspector_scroll);
 
     let body = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
     body.set_margin_start(12);
@@ -1610,6 +1611,7 @@ fn mock_home(feed_columns: u8) -> gtk4::Widget {
         .hexpand(true)
         .child(&flow)
         .build();
+    crate::widgets::smooth_scroll::install(&scroll);
     let mock_header = mock_header_bar("首页");
     crate::widgets::page_chrome::page_toolbar(&mock_header, &[], scroll.upcast_ref()).upcast()
 }

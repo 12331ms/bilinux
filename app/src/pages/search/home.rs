@@ -152,6 +152,7 @@ impl SearchHome {
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .child(&clamp)
             .build();
+        crate::widgets::smooth_scroll::install(&scrolled);
         let root = adw::BreakpointBin::builder()
             .width_request(240)
             .height_request(200)

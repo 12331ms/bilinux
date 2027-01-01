@@ -282,6 +282,7 @@ impl ArticlePage {
             .min_content_height(160)
             .child(&clamp)
             .build();
+        crate::widgets::smooth_scroll::install(&left);
         let lazy = LazyLoads::new(&left, &clamp);
         let comments_widget = comments.widget();
         comments_widget.set_size_request(360, 200);

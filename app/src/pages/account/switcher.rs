@@ -22,6 +22,7 @@ impl Switcher {
             .max_content_height(256)
             .child(&rows)
             .build();
+        crate::widgets::smooth_scroll::install(&list);
         let content = crate::widgets::popup_menu::body();
         content.set_width_request(240);
         content.append(&list);

@@ -473,6 +473,7 @@ impl VerticalTabBar {
             .hexpand(true)
             .child(&list)
             .build();
+        crate::widgets::smooth_scroll::install(&scroll);
         scroll.hadjustment().connect_value_changed(|adj| {
             if adj.value() != 0.0 {
                 adj.set_value(0.0);

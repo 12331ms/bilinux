@@ -452,6 +452,7 @@ impl HistoryPage {
         let handlers = Rc::new(RefCell::new(Handlers::default()));
         let grid = build_history_list(&items, &cache, &handlers, tab_open);
         let scrolled = gtk4::ScrolledWindow::new();
+        crate::widgets::smooth_scroll::install(&scrolled);
         let clamp = adw::ClampScrollable::builder()
             .maximum_size(880)
             .tightening_threshold(880)

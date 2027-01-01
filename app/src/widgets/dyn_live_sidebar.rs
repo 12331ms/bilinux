@@ -175,6 +175,7 @@ mod imp {
                 .vexpand(false)
                 .child(&list)
                 .build();
+            crate::widgets::smooth_scroll::install(&scrolled);
 
             let card = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Vertical)

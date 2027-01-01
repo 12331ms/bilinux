@@ -1190,6 +1190,7 @@ impl ListPane {
     /// horizontal width unconstrained during the overview → sidebar morph.
     fn new(list_view: gtk4::ListView, items: gio::ListStore) -> Self {
         let scrolled = gtk4::ScrolledWindow::new();
+        crate::widgets::smooth_scroll::install(&scrolled);
         scrolled.set_child(Some(&list_view));
         scrolled.set_policy(gtk4::PolicyType::External, gtk4::PolicyType::Automatic);
         scrolled.set_vexpand(true);

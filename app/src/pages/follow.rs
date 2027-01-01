@@ -450,6 +450,7 @@ impl FollowPage {
             .child(&list_view)
             .build();
         let scrolled = gtk4::ScrolledWindow::new();
+        crate::widgets::smooth_scroll::install(&scrolled);
         scrolled.set_child(Some(&list_clamp));
         scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         let vadj = scrolled.vadjustment().clone();

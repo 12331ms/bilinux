@@ -299,6 +299,7 @@ impl PartsPanel {
             .hexpand(true)
             .child(&list)
             .build();
+        crate::widgets::smooth_scroll::install(&scroll);
         let header = panel_header("分 P", None, None::<&gtk4::Widget>);
         hide_header_in_tabs(&header);
         let root = gtk4::Box::builder()

@@ -178,6 +178,7 @@ impl WhisperView {
             .vexpand(true)
             .child(&session_list_view)
             .build();
+        crate::widgets::smooth_scroll::install(&session_scroll);
         let session_vadj = session_scroll.vadjustment();
         let session_list_end = GridEndOverlay::for_widget(&session_scroll, &session_list_view);
 
@@ -321,6 +322,7 @@ impl WhisperView {
             .hexpand(true)
             .child(&msg_list_view)
             .build();
+        crate::widgets::smooth_scroll::install(&msg_scroll);
         let msg_vadj = msg_scroll.vadjustment();
 
         let chat_list_container = gtk4::Box::builder()

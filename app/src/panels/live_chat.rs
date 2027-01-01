@@ -846,6 +846,7 @@ impl LiveChatPanel {
             .css_classes([theme::LIVE_CHAT_SCROLL])
             .child(&list)
             .build();
+        crate::widgets::smooth_scroll::install(&widget);
         let jump_content = adw::ButtonContent::builder()
             .icon_name(crate::icons::ARROW_DOWN)
             .label("回到最新")
