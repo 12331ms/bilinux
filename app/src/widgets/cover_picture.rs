@@ -9,20 +9,17 @@
 //! cards give it `.bilinux-cover`, a placeholder tint).
 //!
 //! Feed-card motion: [`CoverPicture::set_zoom`] scales the texture about the
-//! centre inside the rounded clip, and [`CoverPicture::fade_in`] runs a
-//! one-shot `adw::TimedAnimation` on the texture opacity. Both only
-//! `queue_draw`; neither changes the size request.
+//! centre inside the rounded clip. Only the texture fades on first draw.
 
 use std::cell::{Cell, RefCell};
 
+use super::image_fade::ImageFade;
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::glib::subclass::types::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use gtk4::{graphene, gsk};
-use libadwaita as adw;
-use libadwaita::prelude::*;
 
 /// Cover aspect ratio (width / height) used by the height-for-width request.
 const COVER_RATIO: f64 = 16.0 / 9.0;
@@ -34,9 +31,6 @@ const RADIUS: f32 = 8.0;
 /// Texture scale gained at full zoom (`1 + ZOOM_GAIN · zoom`).
 const ZOOM_GAIN: f64 = 0.03;
 
-/// Cover fade-in: 200 ms `EaseOutQuad` (visual-system spec).
-const FADE_MS: u32 = 200;
-
 /// Width observer of a non-`FeedCard` owner.
 type WidthCallback = Box<dyn Fn(i32)>;
 
@@ -44,6 +38,7 @@ mod imp {
     use super::*;
 
     pub struct CoverPicture {
+        pub(super) fade: ImageFade,
         pub(super) texture: RefCell<Option<gdk::Texture>>,
         /// Card notified when the allocated width changes (see
         /// [`CoverPicture::set_requester`]).
@@ -57,10 +52,6 @@ mod imp {
         pub(super) radius: Cell<f32>,
         /// Hover zoom in `[0, 1]`; 0 draws the texture unscaled.
         pub(super) zoom: Cell<f64>,
-        /// Texture opacity in `[0, 1]`; 1 outside a fade-in.
-        pub(super) fade: Cell<f64>,
-        /// Created on the first fade-in, then reused.
-        pub(super) fade_anim: RefCell<Option<adw::TimedAnimation>>,
         /// Fixed `(width, height)` (see [`CoverPicture::set_fixed_size`]);
         /// `None` keeps the 16:9 height-for-width request unless
         /// `fixed_height` is set.
@@ -82,14 +73,13 @@ mod imp {
 
         fn new() -> Self {
             Self {
+                fade: ImageFade::default(),
                 texture: RefCell::new(None),
                 requester: RefCell::new(None),
                 reported_width: Cell::new(0),
                 on_width: RefCell::new(None),
                 radius: Cell::new(RADIUS),
                 zoom: Cell::new(0.0),
-                fade: Cell::new(1.0),
-                fade_anim: RefCell::new(None),
                 fixed: Cell::new(None),
                 fixed_height: Cell::new(None),
                 aspect_ratio: Cell::new(COVER_RATIO),
@@ -185,15 +175,8 @@ mod imp {
             let dh = th * scale;
             let x = (w - dw) / 2.0;
             let y = (h - dh) / 2.0;
-            let fade = self.fade.get().clamp(0.0, 1.0);
-            if fade <= 0.0 {
-                return;
-            }
             let bounds = graphene::Rect::new(0.0, 0.0, w, h);
             snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(bounds, self.radius.get()));
-            if fade < 1.0 {
-                snapshot.push_opacity(fade);
-            }
             let zoom = (1.0 + ZOOM_GAIN * self.zoom.get()) as f32;
             let zoomed = zoom != 1.0;
             if zoomed {
@@ -205,12 +188,14 @@ mod imp {
             // Keep the source texture until the renderer applies the surface
             // scale. A TextureScaleNode can resample at logical size first,
             // even with Linear, losing detail on fractional-scale displays.
-            snapshot.append_texture(&texture, &graphene::Rect::new(x, y, dw, dh));
+            self.fade.append_texture(
+                self.obj().upcast_ref(),
+                snapshot,
+                &texture,
+                &graphene::Rect::new(x, y, dw, dh),
+            );
             if zoomed {
                 snapshot.restore();
-            }
-            if fade < 1.0 {
-                snapshot.pop();
             }
             snapshot.pop();
         }
@@ -330,59 +315,29 @@ impl CoverPicture {
         self.imp().zoom.get()
     }
 
-    /// Texture opacity (1 except during [`Self::fade_in`]).
-    pub fn fade(&self) -> f64 {
-        self.imp().fade.get()
-    }
-
+    #[cfg(test)]
     pub fn has_texture(&self) -> bool {
         self.imp().texture.borrow().is_some()
     }
 
-    /// Fade the texture in from 0 (200 ms `EaseOutQuad`). One-shot: the
-    /// animation stops when done; skipped to the end when unmapped or with
-    /// animations disabled.
-    pub fn fade_in(&self) {
-        let imp = self.imp();
-        let anim = imp
-            .fade_anim
-            .borrow_mut()
-            .get_or_insert_with(|| {
-                let weak = self.downgrade();
-                let target = adw::CallbackAnimationTarget::new(move |value| {
-                    if let Some(cover) = weak.upgrade() {
-                        cover.imp().fade.set(value);
-                        cover.queue_draw();
-                    }
-                });
-                let anim = adw::TimedAnimation::new(self, 0.0, 1.0, FADE_MS, target);
-                anim.set_easing(adw::Easing::EaseOutQuad);
-                anim
-            })
-            .clone();
-        imp.fade.set(0.0);
-        anim.play();
-    }
-
-    /// Stop any fade and return to rest: opaque, unzoomed. For recycling.
     pub fn reset_motion(&self) {
-        let imp = self.imp();
-        if let Some(anim) = imp.fade_anim.borrow().as_ref() {
-            anim.pause();
+        if self.imp().texture.borrow().is_some() {
+            self.imp().fade.finish();
         }
-        imp.fade.set(1.0);
-        imp.zoom.set(0.0);
-        self.queue_draw();
+        self.set_zoom(0.0);
     }
 
-    #[cfg(test)]
-    pub(crate) fn fade_state(&self) -> Option<adw::AnimationState> {
-        self.imp().fade_anim.borrow().as_ref().map(|a| a.state())
+    pub(crate) fn set_texture_immediate(&self, texture: &gdk::Texture) {
+        self.imp().fade.finish();
+        self.set_texture(Some(texture));
     }
 
     pub fn set_texture(&self, texture: Option<&gdk::Texture>) {
         if self.imp().texture.borrow().as_ref() == texture {
             return;
+        }
+        if texture.is_none() {
+            self.imp().fade.reset();
         }
         *self.imp().texture.borrow_mut() = texture.cloned();
         self.queue_draw();
@@ -398,6 +353,78 @@ impl Default for CoverPicture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use libadwaita as adw;
+
+    #[test]
+    #[ignore = "requires a display under Xvfb"]
+    fn first_draw_fades_once_and_settles() {
+        use std::time::{Duration, Instant};
+
+        fn pump(ms: u64) {
+            let ctx = glib::MainContext::default();
+            let end = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < end {
+                while ctx.iteration(false) {}
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        }
+
+        adw::init().expect("display");
+        crate::theme::install();
+        let settings = gtk4::Settings::default().unwrap();
+        settings.set_gtk_enable_animations(true);
+        let window = gtk4::Window::new();
+        let cover = CoverPicture::new();
+        cover.set_fixed_size(128, 72);
+        window.set_child(Some(&cover));
+        let texture = || {
+            gdk::MemoryTexture::new(
+                1,
+                1,
+                gdk::MemoryFormat::R8g8b8a8,
+                &glib::Bytes::from_static(&[255; 4]),
+                4,
+            )
+            .upcast()
+        };
+        // A cache hit before map must still be visible as a transition.
+        cover.set_texture(Some(&texture()));
+        window.present();
+        let fade = &cover.imp().fade;
+        let clock = window.frame_clock().unwrap();
+        let mut saw_partial = false;
+        for _ in 0..100 {
+            pump(5);
+            if fade.opacity() > 0.0 && fade.opacity() < 1.0 {
+                saw_partial = true;
+                break;
+            }
+        }
+        assert!(saw_partial);
+        pump(350);
+        assert_eq!(fade.opacity(), 1.0);
+        let frame = clock.frame_counter();
+        pump(120);
+        assert_eq!(frame, clock.frame_counter(), "idle cover kept painting");
+        cover.set_texture(Some(&texture()));
+        pump(70);
+        assert_eq!(fade.opacity(), 1.0, "resolution upgrade");
+        cover.set_texture(None);
+        cover.set_texture(Some(&texture()));
+        pump(80);
+        assert!(fade.opacity() < 1.0, "recycled cover");
+        cover.set_texture(None);
+        assert_eq!(fade.opacity(), 1.0);
+        cover.set_texture_immediate(&texture());
+        pump(80);
+        assert_eq!(fade.opacity(), 1.0, "OSD");
+        settings.set_gtk_enable_animations(false);
+        cover.set_texture(None);
+        cover.set_texture(Some(&texture()));
+        pump(80);
+        assert_eq!(fade.opacity(), 1.0, "reduced motion");
+        window.destroy();
+    }
 
     #[test]
     #[ignore = "requires a GSK renderer under Xvfb"]

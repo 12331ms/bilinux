@@ -16,6 +16,7 @@ use gtk4::{graphene, gsk};
 
 use crate::gif_decode::DecodedImage;
 use crate::widgets::gif_player::GifPlayer;
+use crate::widgets::image_fade::ImageFade;
 
 /// Height / width above which a picture is treated as a long picture
 /// (fitted to view width and scrolled vertically at 1×).
@@ -321,6 +322,7 @@ mod imp {
     use super::*;
 
     pub struct ImageCanvas {
+        pub(super) fade: ImageFade,
         pub(super) texture: RefCell<Option<gdk::Texture>>,
         pub(super) player: GifPlayer,
         pub(super) state: RefCell<ZoomState>,
@@ -340,6 +342,7 @@ mod imp {
 
         fn new() -> Self {
             Self {
+                fade: ImageFade::default(),
                 texture: RefCell::new(None),
                 player: GifPlayer::new(false),
                 state: RefCell::new(ZoomState::default()),
@@ -418,7 +421,9 @@ mod imp {
 
             let bounds = graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
             snapshot.push_clip(&bounds);
-            snapshot.append_texture(
+            self.fade.append_texture(
+                self.obj().upcast_ref(),
+                snapshot,
                 &texture,
                 &graphene::Rect::new(x as f32, y as f32, dw as f32, dh as f32),
             );
@@ -452,6 +457,7 @@ impl ImageCanvas {
 
     pub fn set_decoded_image(&self, image: DecodedImage, aspect_w: u32, aspect_h: u32, long: bool) {
         let imp = self.imp();
+        imp.fade.reset();
         match image {
             DecodedImage::Static(texture) => {
                 imp.player.clear();
@@ -495,6 +501,7 @@ impl ImageCanvas {
 
     pub fn clear(&self) {
         let imp = self.imp();
+        imp.fade.reset();
         imp.player.clear();
         *imp.texture.borrow_mut() = None;
         imp.drag_active.set(false);

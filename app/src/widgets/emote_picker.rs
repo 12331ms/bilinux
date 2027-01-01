@@ -18,6 +18,7 @@ use crate::cover_cache::CoverCache;
 use crate::gif_decode::DecodedImage;
 use crate::theme;
 use crate::widgets::gif_player::GifPlayer;
+use crate::widgets::image_fade::ImageFade;
 use crate::widgets::reply_text::{aspect_fit_snapped_rect, emote_fetch_px, emote_url};
 
 /// Popover content size (px).
@@ -57,6 +58,7 @@ mod pic_imp {
         pub(super) cfg: RefCell<Option<EmotePictureCfg>>,
         pub(super) logical_size: Cell<i32>,
         pub(super) requested: RefCell<Option<String>>,
+        pub(super) fade: ImageFade,
         pub(super) texture: RefCell<Option<gdk::Texture>>,
         pub(super) gif: GifPlayer,
     }
@@ -72,6 +74,7 @@ mod pic_imp {
                 cfg: RefCell::new(None),
                 logical_size: Cell::new(24),
                 requested: RefCell::new(None),
+                fade: ImageFade::default(),
                 texture: RefCell::new(None),
                 gif: GifPlayer::new(true),
             }
@@ -141,7 +144,8 @@ mod pic_imp {
                 obj.height() as f32,
                 scale,
             );
-            snapshot.append_texture(&tex, &rect);
+            self.fade
+                .append_texture(self.obj().upcast_ref(), snapshot, &tex, &rect);
         }
     }
 

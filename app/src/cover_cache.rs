@@ -474,7 +474,7 @@ impl CoverCache {
         }
     }
 
-    /// Serve a card's cover request: LRU hit (synchronously, without fade-in),
+    /// Serve a card's cover request: LRU hit (synchronously),
     /// merge with an in-flight download, or enqueue in the LIFO scheduler.
     pub fn request(self: &Rc<Self>, url: &str, card: &FeedCard) {
         {
@@ -590,10 +590,9 @@ impl CoverCache {
         self.request_cover_url(cover, slot, bili_api::image_url_width(base, 0));
     }
 
-    /// Request `base` (no size suffix) for `cover` without invoking
-    /// `CoverPicture::fade_in()`. Used inside OSD popovers where animations
-    /// are prohibited (`ui/osd.md`). Calls `on_fail` once if fetching/decoding
-    /// fails while `slot` still matches the requested URL.
+    /// Request `base` (no size suffix) for `cover` without a fade-in.
+    /// Used inside OSD popovers where animations are prohibited. Calls
+    /// `on_fail` once if loading fails while `slot` still matches the URL.
     pub fn request_picture_no_fade(
         self: &Rc<Self>,
         cover: &CoverPicture,
@@ -645,8 +644,6 @@ impl CoverCache {
         let weak = cover.downgrade();
         let slot_weak = Rc::downgrade(slot);
         let expect = url.clone();
-        let pending = Rc::new(std::cell::Cell::new(true));
-        let in_call = Rc::clone(&pending);
         let fail_cb = RefCell::new(on_fail);
         self.request_while(&url, is_alive, move |texture| {
             let (Some(cover), Some(slot)) = (weak.upgrade(), slot_weak.upgrade()) else {
@@ -656,16 +653,15 @@ impl CoverCache {
                 return;
             }
             if let Some(texture) = texture {
-                let fade = allow_fade && !in_call.get() && !cover.has_texture();
-                cover.set_texture(Some(texture));
-                if fade {
-                    cover.fade_in();
+                if allow_fade {
+                    cover.set_texture(Some(texture));
+                } else {
+                    cover.set_texture_immediate(texture);
                 }
             } else if let Some(cb) = fail_cb.borrow_mut().take() {
                 cb();
             }
         });
-        pending.set(false);
     }
 
     /// Reap dead in-flight fetches and fill open concurrency slots in LIFO
