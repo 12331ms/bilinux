@@ -26,7 +26,7 @@ use crate::cover_cache::CoverCache;
 use crate::dyn_interact::{DynActions, DynStateStore};
 use crate::feed_model::{
     DynAction, FeedModel, GRID_MARGIN, LoadTicket, batch_size, content_shorter_than_viewport,
-    dyn_action, dyn_clamp_max,
+    dyn_action, dyn_clamp_max, max_columns_for_grid_width,
 };
 use crate::layout_config::{HomeLayout, LayoutStore};
 use crate::link_open::{LinkFn, RichLink};
@@ -281,6 +281,56 @@ impl HomeTab {
     }
 }
 
+/// Only recommendations have a loading tail. Plain GObjects reserve slots
+/// without inventing video IDs, cache keys, or playable feed items.
+pub(crate) struct RecommendationItems {
+    pub(crate) store: gio::ListStore,
+    videos: Cell<u32>,
+}
+
+impl RecommendationItems {
+    pub(crate) fn new() -> Self {
+        Self {
+            store: gio::ListStore::new::<glib::Object>(),
+            videos: Cell::new(0),
+        }
+    }
+
+    fn clear(&self) {
+        self.videos.set(0);
+        self.store.remove_all();
+    }
+
+    pub(crate) fn show_loading(&self, grid: &gtk4::GridView) {
+        let n = self.videos.get();
+        if n == 0 || grid.width() <= 0 {
+            return;
+        }
+        let columns = max_columns_for_grid_width(grid.width()).min(grid.max_columns());
+        // Complete a partially filled row, then reserve one full row.
+        let end = (n.div_ceil(columns) + 1) * columns;
+        let current = self.store.n_items();
+        if end > current {
+            let slots: Vec<glib::Object> = (current..end).map(|_| glib::Object::new()).collect();
+            self.store.splice(current, 0, &slots);
+        } else if end < current {
+            self.store
+                .splice(end, current - end, &[] as &[glib::Object]);
+        }
+    }
+
+    /// A single model notification avoids collapsing and re-expanding the
+    /// scroll range while the user is sitting on the last row.
+    pub(crate) fn replace_loading(&self, fresh: &[FeedObject]) {
+        let start = self.videos.get();
+        let slots = self.store.n_items() - start;
+        if slots != 0 || !fresh.is_empty() {
+            self.videos.set(start + fresh.len() as u32);
+            self.store.splice(start, slots, fresh);
+        }
+    }
+}
+
 pub struct Home {
     recommend_page: adw::NavigationPage,
     dynamics_page: adw::NavigationPage,
@@ -296,7 +346,8 @@ pub struct Home {
     rec_status: adw::StatusPage,
     rec_status_spinner: gtk4::Spinner,
     rec_retry: gtk4::Button,
-    items: gio::ListStore,
+    items: RecommendationItems,
+    loading_update_queued: Cell<bool>,
     grid: gtk4::GridView,
     vadj: gtk4::Adjustment,
     dyn_refresh: gtk4::Button,
@@ -348,9 +399,9 @@ impl Home {
         install_css();
 
         let handlers = Rc::new(RefCell::new(Handlers::default()));
-        let items = gio::ListStore::new::<FeedObject>();
+        let items = RecommendationItems::new();
         let grid = build_grid(
-            &items,
+            &items.store,
             &cache,
             GridOptions {
                 on_owner: Some({
@@ -545,6 +596,7 @@ impl Home {
             rec_status_spinner: rec.status_spinner,
             rec_retry: rec.retry.clone(),
             items,
+            loading_update_queued: Cell::new(false),
             grid,
             vadj,
             dyn_refresh: dyn_ui.refresh,
@@ -772,7 +824,7 @@ impl Home {
             }
             HomeTab::Recommend => {}
         }
-        if self.items.n_items() > 0 {
+        if self.items.videos.get() > 0 {
             self.rec_stack.set_visible_child_name("grid");
         } else if self.model.borrow().end() {
             self.show_rec_empty();
@@ -798,7 +850,7 @@ impl Home {
     /// Refresh button / first boot / login: reset and reload recommend.
     pub fn refresh_recommend(self: &Rc<Self>) {
         self.model.borrow_mut().reset();
-        self.items.remove_all();
+        self.items.clear();
         self.vadj.set_value(0.0);
         self.show_rec_loading();
         self.load_batch();
@@ -898,19 +950,35 @@ impl Home {
             let this = Rc::downgrade(self);
             self.vadj.connect_changed(move |_| {
                 if let Some(this) = this.upgrade() {
+                    this.queue_loading_row();
                     this.autofill_if_short();
                 }
             });
         }
+        if let Some(horizontal) = self.grid.hadjustment() {
+            let weak = Rc::downgrade(self);
+            horizontal.connect_changed(move |_| {
+                if let Some(home) = weak.upgrade() {
+                    home.queue_loading_row();
+                }
+            });
+        }
+        let weak = Rc::downgrade(self);
+        self.grid.connect_map(move |_| {
+            if let Some(home) = weak.upgrade() {
+                home.queue_loading_row();
+            }
+        });
         self.rec_status_spinner.start();
     }
 
-    /// Apply column settings without touching the list, scroll, or loaders.
-    fn apply_home_layout(&self, home: &HomeLayout) {
+    /// Reflow the loading tail without disturbing existing videos.
+    fn apply_home_layout(self: &Rc<Self>, home: &HomeLayout) {
         self.grid
             .set_max_columns(u32::from(home.feed_columns.max(1)));
         self.dyn_home.set_columns(home.dynamics_columns);
         self.feed_columns.set(home.feed_columns);
+        self.queue_loading_row();
         // Reflect external changes (settings page, SIGUSR2). Only touch a
         // button that is not already active: its `toggled` then writes the
         // same value back, which `set_dynamics_columns` drops as a no-op.
@@ -952,7 +1020,7 @@ impl Home {
     }
 
     fn on_activate(self: &Rc<Self>, position: u32) {
-        let Some(object) = self.items.item(position).and_downcast::<FeedObject>() else {
+        let Some(object) = self.items.store.item(position).and_downcast::<FeedObject>() else {
             return;
         };
         if object.is_disliked() {
@@ -1085,13 +1153,35 @@ impl Home {
         }
     }
 
+    /// Range signals can fire inside GridView allocation. Defer list edits
+    /// until GTK is done and recheck the current request after a refresh.
+    fn queue_loading_row(self: &Rc<Self>) {
+        if self.items.videos.get() == 0
+            || !self.model.borrow().is_loading()
+            || self.loading_update_queued.replace(true)
+        {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(home) = weak.upgrade() {
+                home.loading_update_queued.set(false);
+                if home.model.borrow().is_loading() && home.grid.is_mapped() {
+                    home.items.show_loading(&home.grid);
+                }
+            }
+        });
+    }
+
     /// Request the next batch (scroll trigger, retry button, auto-fill).
     fn load_batch(self: &Rc<Self>) {
         let Some(ticket) = self.model.borrow_mut().begin_load() else {
             return;
         };
-        if self.items.n_items() == 0 {
+        if self.items.videos.get() == 0 {
             self.show_rec_loading();
+        } else {
+            self.queue_loading_row();
         }
         let client = self.client.clone();
         let ps = batch_size(self.feed_columns.get());
@@ -1127,11 +1217,9 @@ impl Home {
             self.load_batch();
             return;
         }
-        if !fresh.is_empty() {
-            let objects: Vec<_> = fresh.into_iter().map(FeedObject::new).collect();
-            self.items.splice(self.items.n_items(), 0, &objects);
-        }
-        if self.items.n_items() == 0 {
+        let objects: Vec<_> = fresh.into_iter().map(FeedObject::new).collect();
+        self.items.replace_loading(&objects);
+        if self.items.videos.get() == 0 {
             self.show_rec_empty();
             return;
         }
@@ -1160,7 +1248,7 @@ impl Home {
         }
         // Bind the decision first: `load_batch` borrows the model again
         // (see widgets spec and on_scroll).
-        let fill = self.model.borrow().can_autofill()
+        let fill = self.model.borrow().can_auto_page_recommendations(0.0)
             && content_shorter_than_viewport(self.vadj.upper(), self.vadj.page_size());
         if fill {
             self.load_batch();
@@ -1210,7 +1298,8 @@ impl Home {
         if !self.model.borrow_mut().failed(ticket) {
             return;
         }
-        if self.items.n_items() == 0 {
+        self.items.replace_loading(&[]);
+        if self.items.videos.get() == 0 {
             self.show_rec_failed(message);
         } else if self.recommend_visible() {
             self.toast(message);
@@ -1218,16 +1307,20 @@ impl Home {
     }
 
     fn on_scroll(self: &Rc<Self>) {
-        if !self.recommend_visible() || !self.model.borrow().can_autofill() {
-            return; // Don't consume a scroll trigger while a page is in flight.
-        }
         let adj = &self.vadj;
+        let (upper, value, page) = (adj.upper(), adj.value(), adj.page_size());
+        let remaining = upper - page - value;
+        if !self.recommend_visible()
+            || !self.model.borrow().can_auto_page_recommendations(remaining)
+        {
+            return; // In flight, exhausted, or clamped after failure.
+        }
         // Bind the decision first: `load_batch` borrows the model again, and
         // a borrow held across the call would panic (see widgets spec).
-        let should_load =
-            self.model
-                .borrow_mut()
-                .scroll_should_load(adj.upper(), adj.value(), adj.page_size());
+        let should_load = self
+            .model
+            .borrow_mut()
+            .scroll_should_load(upper, value, page);
         if should_load {
             self.load_batch();
         }
@@ -1551,10 +1644,15 @@ pub(crate) fn build_grid(
             let Some(card) = list_item.child().and_downcast::<FeedCard>() else {
                 return;
             };
-            let Some(feed_object) = list_item.item().and_downcast::<FeedObject>() else {
-                return;
-            };
-            card.bind(&feed_object, &cache);
+            let video = list_item.item().and_downcast::<FeedObject>();
+            list_item.set_activatable(video.is_some());
+            list_item.set_selectable(video.is_some());
+            list_item.set_focusable(video.is_some());
+            if let Some(video) = video {
+                card.bind(&video, &cache);
+            } else {
+                card.bind_placeholder();
+            }
         });
     }
     factory.connect_unbind(|_, object| {

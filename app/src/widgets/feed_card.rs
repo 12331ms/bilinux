@@ -113,6 +113,7 @@ mod imp {
         /// Cover + text column under the dislike mask (dimmed with it).
         pub(super) content: gtk4::Box,
         pub(super) cover: CoverPicture,
+        pub(super) placeholder: Cell<bool>,
         pub(super) duration: gtk4::Label,
         /// Leaderboard position badge; hidden unless the item has a rank.
         pub(super) rank: gtk4::Label,
@@ -193,6 +194,7 @@ mod imp {
                 surface: gtk4::Box::new(gtk4::Orientation::Vertical, 0),
                 content: gtk4::Box::new(gtk4::Orientation::Vertical, 0),
                 cover,
+                placeholder: Cell::new(false),
                 duration,
                 rank,
                 mask: OnceCell::new(),
@@ -359,6 +361,8 @@ mod imp {
                 let imp = card.imp();
                 if let Some(bound) = imp.bound.borrow().as_ref() {
                     imp.stats.show_item(stats, bound.item());
+                } else if imp.placeholder.get() {
+                    imp.reserve_stats(stats);
                 }
             });
             *self.stats_handler.borrow_mut() = Some(handler);
@@ -386,6 +390,10 @@ mod imp {
 
     impl WidgetImpl for FeedCard {
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+            if self.placeholder.get() {
+                self.snapshot_placeholder(snapshot);
+                return;
+            }
             snapshot_media_card(
                 &*self.obj(),
                 &self.surface,
@@ -403,6 +411,45 @@ mod imp {
     }
 
     impl FeedCard {
+        // Measure the same stats line as a real item when it is enabled.
+        pub(super) fn reserve_stats(&self, stats: &[crate::appearance::CardStat]) {
+            if let Some(&stat) = stats.first() {
+                self.stats.set_entries(&[(stat, String::new())]);
+            } else {
+                self.stats.clear();
+            }
+        }
+
+        fn snapshot_placeholder(&self, snapshot: &gtk4::Snapshot) {
+            use gtk4::{graphene::Rect, gsk::RoundedRect};
+            let card = self.obj();
+            let Some(cover) = self.cover.compute_bounds(&*card) else {
+                return;
+            };
+            let mut tint = card.color();
+            tint.set_alpha(0.12);
+            let block = |rect: Rect, radius| {
+                snapshot.push_rounded_clip(&RoundedRect::from_rect(rect, radius));
+                snapshot.append_color(&tint, &rect);
+                snapshot.pop();
+            };
+            block(cover, COVER_RADIUS);
+            let (x, width) = (cover.x(), cover.width());
+            let title = cover.y() + cover.height() + 12.0;
+            block(Rect::new(x, title, width * 0.87, 12.0), 4.0);
+            block(Rect::new(x, title + 18.0, width * 0.64, 12.0), 4.0);
+            if let Some(owner) = self.owner.compute_bounds(&*card) {
+                let end = owner.y() + owner.height();
+                if self.stats.is_visible() {
+                    block(Rect::new(x, end - 30.0, 30.0, 30.0), 15.0);
+                    block(Rect::new(x + 38.0, end - 28.0, width * 0.38, 10.0), 4.0);
+                    block(Rect::new(x + 38.0, end - 12.0, width * 0.54, 10.0), 4.0);
+                } else {
+                    block(Rect::new(x, end - 12.0, width * 0.42, 10.0), 4.0);
+                }
+            }
+        }
+
         /// The "not interested" mask: centered notice + 撤销, hidden until
         /// the bound item is disliked. It claims primary presses so a click
         /// on it neither activates the grid item (playback) nor reaches the
@@ -861,6 +908,14 @@ impl FeedCard {
         popover.popup();
     }
 
+    pub(crate) fn bind_placeholder(&self) {
+        self.imp().placeholder.set(true);
+        self.set_can_target(false);
+        self.imp()
+            .reserve_stats(&AppearanceState::get().card_stats());
+        self.queue_draw();
+    }
+
     pub fn bind(&self, item: &FeedObject, cache: &Rc<CoverCache>) {
         let imp = self.imp();
         let data = item.item();
@@ -916,6 +971,10 @@ impl FeedCard {
 
     pub fn unbind(&self) {
         let imp = self.imp();
+        if imp.placeholder.replace(false) {
+            self.set_can_target(true);
+            self.queue_draw();
+        }
         if let Some(popover) = imp.popover.borrow().as_ref() {
             popover.popdown();
         }
@@ -1086,11 +1145,11 @@ mod tests {
             4,
         )
         .upcast();
-        let items = gio::ListStore::new::<FeedObject>();
+        let items = crate::pages::home::RecommendationItems::new();
         let settings = gtk4::Settings::default().unwrap();
         let animations = settings.is_gtk_enable_animations();
         settings.set_gtk_enable_animations(true);
-        let objects: Vec<_> = (0..210)
+        let objects: Vec<_> = (0..228)
             .map(|i| {
                 let mut data = test_item(&format!("BV{i}"), None, false);
                 data.cover = format!("test-{i}");
@@ -1104,9 +1163,9 @@ mod tests {
                 FeedObject::new(data)
             })
             .collect();
-        items.splice(0, 0, &objects[..180]);
+        items.replace_loading(&objects[..180]);
         let grid = build_grid(
-            &items,
+            &items.store,
             &cache,
             GridOptions {
                 on_owner: None,
@@ -1131,7 +1190,7 @@ mod tests {
         adj.set_value(adj.upper() - adj.page_size() - 100.0);
         settle(600);
         let edge = adj.value();
-        items.splice(180, 0, &objects[180..195]);
+        items.replace_loading(&objects[180..195]);
         settle(100);
         assert!(
             (adj.value() - edge).abs() <= 2.0,
@@ -1168,7 +1227,7 @@ mod tests {
         let stopped = adj.value();
         assert!(stopped > 0.0);
         let landing = samples.borrow().len();
-        items.splice(195, 0, &objects[195..]);
+        items.replace_loading(&objects[195..213]);
         settle(850);
         clock.disconnect(handler);
         let samples = samples.borrow();
@@ -1206,6 +1265,89 @@ mod tests {
         let frame = clock.frame_counter();
         settle(300);
         assert_eq!(clock.frame_counter(), frame, "stopped grid must stay idle");
+        // A 5-column grid with three videos in its last row needs two
+        // placeholders there and five more underneath.
+        items.show_loading(&grid);
+        items.show_loading(&grid);
+        assert_eq!(items.store.n_items(), 220);
+        settle(100);
+        adj.set_value(adj.upper() - adj.page_size());
+        settle(600);
+        let edge = adj.value();
+        let positions = || {
+            let mut child = grid.first_child();
+            let mut result = Vec::new();
+            while let Some(cell) = child {
+                child = cell.next_sibling();
+                if let Some(card) = cell.first_child().and_downcast::<FeedCard>()
+                    && card.is_mapped()
+                    && let Some(bounds) = card.compute_bounds(&grid)
+                    && bounds.y() < grid.height() as f32
+                    && bounds.y() + bounds.height() > 0.0
+                {
+                    let imp = card.imp();
+                    if imp.placeholder.get() {
+                        assert!(imp.bound.borrow().is_none());
+                        assert!(imp.cache.borrow().is_none());
+                        assert!(!card.can_target());
+                        assert!(!imp.cover.has_texture());
+                    } else {
+                        assert!(card.can_target());
+                    }
+                    result.push((
+                        bounds.x(),
+                        bounds.y(),
+                        bounds.height(),
+                        imp.bound.borrow().clone(),
+                    ));
+                }
+            }
+            result
+        };
+        let before = positions();
+        assert_eq!(before.iter().filter(|v| v.3.is_none()).count(), 7);
+        let frame = clock.frame_counter();
+        settle(220);
+        assert_eq!(
+            clock.frame_counter(),
+            frame,
+            "loading placeholders painted while idle"
+        );
+        items.replace_loading(&objects[213..]);
+        settle(400);
+        assert_eq!(items.store.n_items(), 228);
+        assert!(
+            (adj.value() - edge).abs() <= 2.0,
+            "replacing loading row moved grid from {edge} to {}",
+            adj.value()
+        );
+        let after = positions();
+        for (x, y, height, video) in before {
+            let (_, _, new_height, replacement) = after
+                .iter()
+                .find(|v| v.0 == x && (v.1 - y).abs() <= 2.0)
+                .expect("slot moved");
+            assert_eq!(*new_height, height);
+            assert!(replacement.is_some());
+            if video.is_some() {
+                assert_eq!(
+                    video.as_ref(),
+                    replacement.as_ref(),
+                    "existing video changed"
+                );
+            }
+        }
+        items.show_loading(&grid);
+        assert_eq!(items.store.n_items(), 235);
+        grid.set_max_columns(4);
+        items.show_loading(&grid);
+        assert_eq!(items.store.n_items(), 232, "one row at four columns");
+        items.replace_loading(&[]);
+        assert_eq!(
+            items.store.n_items(),
+            228,
+            "failure removes only placeholders"
+        );
         settings.set_gtk_enable_animations(animations);
         window.destroy();
     }
