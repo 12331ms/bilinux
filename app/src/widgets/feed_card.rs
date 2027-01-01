@@ -50,13 +50,6 @@ pub(crate) const COVER_RADIUS: f32 = 10.0;
 /// line so it is as tall as any two-line title.
 pub(crate) const TITLE_PROBE: &str = "国A\n国A";
 
-/// Whether a cover that just arrived should fade in: only an asynchronous
-/// arrival onto an empty cover. A synchronous cache hit (inside the card's
-/// own request call) or a replacement of a shown texture appears at once.
-pub fn cover_fades_in(synchronous: bool, had_texture: bool) -> bool {
-    !synchronous && !had_texture
-}
-
 /// Whether the dislike mask's swallow gesture claims a press at (`x`, `y`)
 /// in `mask` coordinates. Not on 撤销 (or inside it): claiming on the
 /// ancestor cancels the button's own click gesture, which emits `clicked`
@@ -147,9 +140,6 @@ mod imp {
         /// against late arrivals for a different item.
         pub(super) request_url: RefCell<Option<String>>,
         pub(super) cache: RefCell<Option<Rc<CoverCache>>>,
-        /// True only while this card is inside `CoverCache::request`: a
-        /// `set_cover` then is a synchronous LRU hit (no fade-in).
-        pub(super) in_request: Cell<bool>,
         /// Hover lift / press scale state and animations.
         pub(super) motion: Rc<CardMotion>,
         /// Context-menu callbacks; set once by the grid factory.
@@ -223,7 +213,6 @@ mod imp {
                 base_url: RefCell::new(None),
                 request_url: RefCell::new(None),
                 cache: RefCell::new(None),
-                in_request: Cell::new(false),
                 motion: CardMotion::new(),
                 menu: RefCell::new(None),
                 watch_later: RefCell::new(None),
@@ -603,10 +592,7 @@ mod imp {
             }
             *self.request_url.borrow_mut() = Some(url.clone());
             let card: &super::FeedCard = &obj;
-            // An LRU hit calls set_cover before request returns.
-            self.in_request.set(true);
             cache.request(&url, card);
-            self.in_request.set(false);
         }
     }
 }
@@ -925,15 +911,8 @@ impl FeedCard {
         self.imp().request_url.borrow().clone()
     }
 
-    /// Show a cover texture: at once for a synchronous cache hit, faded in
-    /// when it arrives later onto an empty cover.
     pub fn set_cover(&self, texture: &gdk::Texture) {
-        let imp = self.imp();
-        let fade = cover_fades_in(imp.in_request.get(), imp.cover.has_texture());
-        imp.cover.set_texture(Some(texture));
-        if fade {
-            imp.cover.fade_in();
-        }
+        self.imp().cover.set_texture(Some(texture));
     }
 }
 
@@ -950,17 +929,6 @@ mod tests {
     use crate::feed_model::{GRID_CELL_EXTRA, max_columns_for_grid_width};
     use libadwaita as adw;
 
-    #[test]
-    fn only_async_arrival_on_empty_cover_fades() {
-        assert!(cover_fades_in(false, false));
-        assert!(!cover_fades_in(true, false), "sync LRU hit shows at once");
-        assert!(
-            !cover_fades_in(false, true),
-            "resize replacement shows at once"
-        );
-        assert!(!cover_fades_in(true, true));
-    }
-
     // GDK_BACKEND=x11 xvfb-run -a cargo test -p bilinux feed_card -- --ignored --test-threads=1
     // One test: GTK may only be initialised on one thread per process, and
     // libtest runs each test on its own thread.
@@ -969,7 +937,6 @@ mod tests {
     fn feed_card_widget_checks() {
         adw::init().expect("display");
         all_stats_fit_the_minimum_card_width();
-        cover_arrival_fades_only_when_async();
         unbind_resets_motion();
         feed_grid_cells_match_column_math();
         one_line_title_keeps_two_line_height();
@@ -1372,24 +1339,6 @@ mod tests {
         gdk::MemoryTexture::new(4, 4, gdk::MemoryFormat::R8g8b8a8, &bytes, 16).upcast()
     }
 
-    fn cover_arrival_fades_only_when_async() {
-        let card = FeedCard::new();
-        let imp = card.imp();
-        // Synchronous hit: set_cover inside the request call.
-        imp.in_request.set(true);
-        card.set_cover(&test_texture());
-        imp.in_request.set(false);
-        assert_eq!(imp.cover.fade(), 1.0);
-        assert_eq!(imp.cover.fade_state(), None, "no fade animation created");
-
-        // Async arrival onto an empty cover plays the fade (skipped to the
-        // end here: the card is unmapped).
-        imp.cover.set_texture(None);
-        card.set_cover(&test_texture());
-        assert!(imp.cover.fade_state().is_some(), "fade animation played");
-        assert_eq!(imp.cover.fade(), 1.0);
-    }
-
     fn unbind_resets_motion() {
         let card = FeedCard::new();
         let imp = card.imp();
@@ -1397,13 +1346,13 @@ mod tests {
         imp.motion.animate_press();
         imp.motion.set_progress(0.6, 0.4);
         imp.cover.set_zoom(0.6);
-        imp.cover.fade_in();
+        card.set_cover(&test_texture());
         card.unbind();
         assert_eq!(imp.motion.hover(), 0.0);
         assert_eq!(imp.motion.press(), 0.0);
         assert!(!imp.motion.pressing());
         assert_eq!(imp.cover.zoom(), 0.0);
-        assert_eq!(imp.cover.fade(), 1.0);
+        assert!(!imp.cover.has_texture());
         assert!(!imp.motion.is_animating());
     }
 

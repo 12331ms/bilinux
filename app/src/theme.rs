@@ -2858,6 +2858,16 @@ overlay.bilinux-reply-overlay:focus {
   border-radius: var(--bilinux-radius-md);
   box-shadow: 0 6px 18px -2px var(--card-shade-color), 0 2px 6px var(--card-shade-color);
 }
+@keyframes bilinux-avatar-fade {
+  from { opacity: 0.2; }
+  to { opacity: 1; }
+}
+avatar.image {
+  animation: bilinux-avatar-fade 240ms ease-in-out;
+}
+.bilinux-sc-card avatar.image {
+  animation: none;
+}
 .bilinux-sc-card avatar {
   background-color: var(--bilinux-sc-avatar-bg);
 }

@@ -26,6 +26,7 @@ use crate::theme;
 use crate::whisper_model::WhisperChatModel;
 use crate::widgets::cover_picture::CoverPicture;
 use crate::widgets::gif_player::GifPlayer;
+use crate::widgets::image_fade::ImageFade;
 use crate::widgets::reply_text::{ReplyText, emote_url};
 
 const PEER_AVATAR_SIZE: i32 = 32;
@@ -188,6 +189,7 @@ mod pic_imp {
 
     pub(super) struct WhisperPic {
         pub(super) size: Cell<(i32, i32)>,
+        pub(super) fade: ImageFade,
         pub(super) texture: RefCell<Option<gdk::Texture>>,
         pub(super) player: GifPlayer,
     }
@@ -201,6 +203,7 @@ mod pic_imp {
         fn new() -> Self {
             Self {
                 size: Cell::new((180, 140)),
+                fade: ImageFade::default(),
                 texture: RefCell::new(None),
                 player: GifPlayer::new(true),
             }
@@ -265,7 +268,9 @@ mod pic_imp {
             if rounded {
                 snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(bounds, IMAGE_RADIUS));
             }
-            snapshot.append_texture(
+            self.fade.append_texture(
+                self.obj().upcast_ref(),
+                snapshot,
                 &texture,
                 &graphene::Rect::new((w - dw) / 2.0, (h - dh) / 2.0, dw, dh),
             );
@@ -314,6 +319,7 @@ impl WhisperPic {
     }
 
     fn clear(&self) {
+        self.imp().fade.reset();
         self.imp().player.clear();
         *self.imp().texture.borrow_mut() = None;
         self.queue_draw();

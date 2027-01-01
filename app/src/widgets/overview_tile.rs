@@ -46,7 +46,6 @@ mod imp {
         pub(super) activatable: Cell<bool>,
         pub(super) on_activate: RefCell<Option<ActivateCb>>,
         pub(super) request_url: RefCell<Option<String>>,
-        pub(super) in_request: Cell<bool>,
         pub(super) motion: Rc<CardMotion>,
         pub(super) tab_open: RefCell<Option<(TabOpenHooks, TabSpec)>>,
         pub(super) menu_model: gio::Menu,
@@ -176,7 +175,6 @@ mod imp {
                 activatable: Cell::new(true),
                 on_activate: RefCell::new(None),
                 request_url: RefCell::new(None),
-                in_request: Cell::new(false),
                 motion: CardMotion::new(),
                 tab_open: RefCell::new(None),
                 menu_model: gio::Menu::new(),
@@ -526,7 +524,6 @@ impl OverviewTile {
         *imp.request_url.borrow_mut() = Some(url.clone());
         let weak = self.downgrade();
         let guard = url.clone();
-        imp.in_request.set(true);
         let alive = weak.clone();
         let expected = guard.clone();
         cache.request_while(
@@ -545,18 +542,10 @@ impl OverviewTile {
                     return;
                 }
                 if let Some(texture) = texture {
-                    let fade = crate::widgets::feed_card::cover_fades_in(
-                        imp.in_request.get(),
-                        imp.cover.has_texture(),
-                    );
                     imp.cover.set_texture(Some(texture));
-                    if fade {
-                        imp.cover.fade_in();
-                    }
                 }
             },
         );
-        imp.in_request.set(false);
     }
 
     fn activate_if_enabled(&self) -> bool {

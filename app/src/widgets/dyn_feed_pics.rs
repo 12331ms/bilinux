@@ -25,6 +25,7 @@ use crate::cover_cache::CoverCache;
 use crate::feed_model::{GridGeometry, feed_grid_geometry};
 use crate::gif_decode::DecodedImage;
 use crate::widgets::gif_player::GifPlayer;
+use crate::widgets::image_fade::ImageFade;
 
 /// Outer corner radius of the grid.
 const RADIUS: f32 = 10.0;
@@ -71,6 +72,7 @@ mod cell_imp {
     use super::*;
 
     pub struct PicCell {
+        pub(super) fade: ImageFade,
         pub(super) texture: RefCell<Option<gdk::Texture>>,
         pub(super) player: GifPlayer,
         /// URL requested for the current picture; guards late results.
@@ -87,6 +89,7 @@ mod cell_imp {
 
         fn new() -> Self {
             Self {
+                fade: ImageFade::default(),
                 texture: RefCell::new(None),
                 player: GifPlayer::new(true),
                 url: RefCell::new(None),
@@ -144,7 +147,12 @@ mod cell_imp {
                 graphene::Rect::new(0.0, 0.0, w, h),
                 CELL_RADIUS,
             ));
-            snapshot.append_texture(&texture, &graphene::Rect::new((w - dw) / 2.0, y, dw, dh));
+            self.fade.append_texture(
+                self.obj().upcast_ref(),
+                snapshot,
+                &texture,
+                &graphene::Rect::new((w - dw) / 2.0, y, dw, dh),
+            );
             snapshot.pop();
         }
     }
@@ -192,6 +200,7 @@ impl PicCell {
 
     fn reset(&self) {
         *self.imp().url.borrow_mut() = None;
+        self.imp().fade.reset();
         self.set_texture(None);
     }
 }

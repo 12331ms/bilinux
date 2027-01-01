@@ -17,6 +17,7 @@ use crate::cover_cache::CoverCache;
 use crate::gif_decode::DecodedImage;
 use crate::panels::on_first_map;
 use crate::widgets::gif_player::GifPlayer;
+use crate::widgets::image_fade::ImageFade;
 
 /// Maximum logical width of the detail page's content column (its
 /// `adw::Clamp`); thumbnails are requested for this width.
@@ -293,6 +294,7 @@ mod imp {
         pub(super) radius: Cell<f32>,
         /// Contain-fit (letterbox) instead of cover-fit (crop).
         pub(super) contain: Cell<bool>,
+        pub(super) fade: ImageFade,
         pub(super) texture: RefCell<Option<gdk::Texture>>,
         pub(super) player: GifPlayer,
     }
@@ -310,6 +312,7 @@ mod imp {
                 max_height: Cell::new(0),
                 radius: Cell::new(RADIUS),
                 contain: Cell::new(false),
+                fade: ImageFade::default(),
                 texture: RefCell::new(None),
                 player: GifPlayer::new(true),
             }
@@ -406,7 +409,9 @@ mod imp {
             if rounded {
                 snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(bounds, radius));
             }
-            snapshot.append_texture(
+            self.fade.append_texture(
+                self.obj().upcast_ref(),
+                snapshot,
                 &texture,
                 &graphene::Rect::new((w - dw) / 2.0, (h - dh) / 2.0, dw, dh),
             );

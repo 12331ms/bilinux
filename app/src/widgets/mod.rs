@@ -34,6 +34,7 @@ pub mod gif_player;
 pub mod grid_end;
 pub mod history_card;
 pub mod image_canvas;
+mod image_fade;
 pub mod image_viewer;
 pub mod interact_bar;
 pub mod later_card;
