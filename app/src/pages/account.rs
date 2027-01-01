@@ -591,6 +591,7 @@ fn build_widgets() -> (Widgets, adw::BreakpointBin) {
         .vexpand(true)
         .child(&loading_inner)
         .build();
+    crate::widgets::smooth_scroll::install(&loading_scroll);
 
     let qr_spinner = gtk4::Spinner::builder()
         .width_request(32)
@@ -769,6 +770,7 @@ fn build_widgets() -> (Widgets, adw::BreakpointBin) {
         .vexpand(true)
         .child(&qr_clamp)
         .build();
+    crate::widgets::smooth_scroll::install(&qr_scroll);
 
     let avatar = adw::Avatar::builder()
         .size(AVATAR_PX)
@@ -918,6 +920,7 @@ fn build_widgets() -> (Widgets, adw::BreakpointBin) {
         .vexpand(true)
         .child(&profile_clamp)
         .build();
+    crate::widgets::smooth_scroll::install(&profile_scroll);
 
     let bp_bin = adw::BreakpointBin::builder()
         .width_request(320)

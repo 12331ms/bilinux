@@ -195,6 +195,7 @@ pub fn build_page(ctx: ShortcutsCtx) -> adw::NavigationPage {
         .vexpand(true)
         .child(&clamp)
         .build();
+    crate::widgets::smooth_scroll::install(&scroll);
 
     let header = crate::widgets::page_chrome::header_bar();
     let reset_all_btn = gtk4::Button::builder()

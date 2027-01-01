@@ -395,9 +395,7 @@ enum Waiter {
 impl Waiter {
     fn is_alive(&self, url: &str) -> bool {
         match self {
-            Self::Card(weak) => weak
-                .upgrade()
-                .is_some_and(|card| card.request_url().as_deref() == Some(url)),
+            Self::Card(weak) => weak.upgrade().is_some_and(|card| card.wants_cover(url)),
             Self::Guarded { alive, .. } => alive(),
             Self::Once(guard, _) => guard == url,
         }
@@ -775,7 +773,7 @@ impl CoverCache {
                         // receive this texture.
                         Waiter::Card(weak) => {
                             if let Some(card) = weak.upgrade()
-                                && card.request_url().as_deref() == Some(url)
+                                && card.wants_cover(url)
                             {
                                 card.set_cover(&texture);
                             }

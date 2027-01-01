@@ -217,6 +217,7 @@ impl DynPage {
             .min_content_height(160)
             .child(&clamp)
             .build();
+        crate::widgets::smooth_scroll::install(&left);
         let comments_widget = comments.widget();
         comments_widget.set_size_request(320, 200);
         let paned = gtk4::Paned::builder()

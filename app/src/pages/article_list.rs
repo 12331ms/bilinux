@@ -528,6 +528,7 @@ impl ArticleListPage {
             .vexpand(true)
             .child(&list_clamp)
             .build();
+        crate::widgets::smooth_scroll::install(&scrolled);
 
         let content = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)

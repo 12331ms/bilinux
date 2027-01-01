@@ -247,6 +247,7 @@ impl LiveInfoPanel {
             .css_classes([theme::PANEL_SURFACE])
             .child(&bin)
             .build();
+        crate::widgets::smooth_scroll::install(&widget);
 
         let panel = Rc::new(Self {
             widget,

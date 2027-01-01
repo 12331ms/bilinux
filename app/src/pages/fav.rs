@@ -506,6 +506,7 @@ impl FavContentView {
             tab_open.clone(),
         );
         let grid_scroll = gtk4::ScrolledWindow::new();
+        crate::widgets::smooth_scroll::install(&grid_scroll);
         grid_scroll.set_child(Some(&grid_view));
         grid_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         grid_scroll.set_vexpand(true);
@@ -525,6 +526,7 @@ impl FavContentView {
             .child(&list_view)
             .build();
         let list_scroll = gtk4::ScrolledWindow::new();
+        crate::widgets::smooth_scroll::install(&list_scroll);
         list_scroll.set_child(Some(&list_clamp));
         list_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         list_scroll.set_vexpand(true);

@@ -1115,6 +1115,7 @@ impl CommentsPanel {
             .hexpand(true)
             .child(&list)
             .build();
+        crate::widgets::smooth_scroll::install(&scroll);
         let vadj = scroll.vadjustment();
         let status = adw::StatusPage::builder()
             .title("评论")
@@ -1195,6 +1196,7 @@ impl CommentsPanel {
             .hexpand(true)
             .child(&thread_list)
             .build();
+        crate::widgets::smooth_scroll::install(&thread_scroll);
         let thread_vadj = thread_scroll.vadjustment();
         let thread_status = gtk4::Label::builder()
             .margin_top(8)

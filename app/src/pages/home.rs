@@ -63,8 +63,7 @@ struct Handlers {
     open_link: Option<LinkFn>,
 }
 
-// gio::ListStore item wrapping a FeedItem (read-only) plus the in-memory
-// "not interested" state of that item (see `crate::feed_dislike`).
+// Read-only feed payload plus session-only dislike and cover display state.
 glib::wrapper! {
     pub struct FeedObject(ObjectSubclass<imp::FeedObjectImp>);
 }
@@ -79,6 +78,11 @@ mod imp {
         pub dislike_state: Cell<u8>,
         /// A dislike / undo request for this item is in flight.
         pub dislike_busy: Cell<bool>,
+        /// First cover display belongs to the item, not a recycled widget.
+        pub cover_displayed: Cell<bool>,
+        /// Reuse a live texture during a handoff without pinning an evicted image.
+        pub last_cover: glib::WeakRef<gtk4::gdk::Texture>,
+        pub last_cover_size: Cell<(u32, u32)>,
     }
 
     #[glib::object_subclass]
@@ -92,6 +96,9 @@ mod imp {
                 item: OnceCell::new(),
                 dislike_state: Cell::new(0),
                 dislike_busy: Cell::new(false),
+                cover_displayed: Cell::new(false),
+                last_cover: glib::WeakRef::new(),
+                last_cover_size: Cell::default(),
             }
         }
     }
@@ -130,6 +137,29 @@ impl FeedObject {
 
     pub fn item(&self) -> &FeedItem {
         self.imp().item.get().expect("feed item set in constructor")
+    }
+
+    pub(crate) fn cover_displayed(&self) -> bool {
+        self.imp().cover_displayed.get()
+    }
+
+    pub(crate) fn mark_cover_displayed(&self) {
+        self.imp().cover_displayed.set(true);
+    }
+
+    pub(crate) fn remember_cover(&self, texture: &gtk4::gdk::Texture, size: (u32, u32)) {
+        self.imp().last_cover.set(Some(texture));
+        self.imp().last_cover_size.set(size);
+    }
+
+    pub(crate) fn displayed_cover(&self) -> Option<(gtk4::gdk::Texture, (u32, u32))> {
+        if !self.cover_displayed() {
+            return None;
+        }
+        Some((
+            self.imp().last_cover.upgrade()?,
+            self.imp().last_cover_size.get(),
+        ))
     }
 
     /// 0 while normal; the submitted `reason_id` once "not interested"
@@ -341,6 +371,7 @@ impl Home {
         grid.set_margin_start(GRID_MARGIN);
         grid.set_margin_end(GRID_MARGIN);
         let scrolled = gtk4::ScrolledWindow::new();
+        crate::widgets::smooth_scroll::install(&scrolled);
         scrolled.set_child(Some(&grid));
         scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         let vadj = scrolled.vadjustment().clone();
@@ -1074,8 +1105,9 @@ impl Home {
         let Some(fresh) = self.model.borrow_mut().loaded(ticket, items) else {
             return; // refresh happened mid-flight
         };
-        for item in fresh {
-            self.items.append(&FeedObject::new(item));
+        if !fresh.is_empty() {
+            let objects: Vec<_> = fresh.into_iter().map(FeedObject::new).collect();
+            self.items.splice(self.items.n_items(), 0, &objects);
         }
         if self.items.n_items() == 0 {
             self.show_rec_empty();

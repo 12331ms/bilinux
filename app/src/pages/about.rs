@@ -132,6 +132,7 @@ pub fn build_page(ctx: AboutCtx) -> adw::NavigationPage {
         .vexpand(true)
         .child(&clamp)
         .build();
+    crate::widgets::smooth_scroll::install(&scroll);
     let header = page_chrome::header_bar();
     let toolbar = page_chrome::page_toolbar(&header, &[], scroll.upcast_ref());
     adw::NavigationPage::with_tag(&toolbar, "关于", "about")

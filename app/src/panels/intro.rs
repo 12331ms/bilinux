@@ -329,6 +329,7 @@ impl IntroPanel {
             .hexpand(true)
             .child(&column)
             .build();
+        crate::widgets::smooth_scroll::install(&scroll);
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(0)

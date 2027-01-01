@@ -861,6 +861,7 @@ impl SpacePage {
             .unit(adw::LengthUnit::Px)
             .build();
         let dyn_scrolled = gtk4::ScrolledWindow::new();
+        crate::widgets::smooth_scroll::install(&dyn_scrolled);
         dyn_scrolled.set_child(Some(&dyn_clamp));
         dyn_scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         let dyn_end =
@@ -887,6 +888,7 @@ impl SpacePage {
         // Upload GridView is the direct child of its ScrolledWindow so GTK
         // keeps widget recycling active.
         let scrolled = gtk4::ScrolledWindow::new();
+        crate::widgets::smooth_scroll::install(&scrolled);
         scrolled.set_child(Some(&grid));
         scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         scrolled.set_vexpand(true);
@@ -897,6 +899,7 @@ impl SpacePage {
         let seasons_items = gio::ListStore::new::<CollectionObject>();
         let seasons_grid = build_collection_grid(&seasons_items, &cache);
         let seasons_scrolled = gtk4::ScrolledWindow::new();
+        crate::widgets::smooth_scroll::install(&seasons_scrolled);
         seasons_scrolled.set_child(Some(&seasons_grid));
         seasons_scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         seasons_scrolled.set_vexpand(true);
@@ -911,6 +914,7 @@ impl SpacePage {
             }
         });
         let articles_scrolled = gtk4::ScrolledWindow::new();
+        crate::widgets::smooth_scroll::install(&articles_scrolled);
         articles_scrolled.set_child(Some(&articles_grid));
         articles_scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         articles_scrolled.set_vexpand(true);
@@ -924,6 +928,7 @@ impl SpacePage {
             .vexpand(true)
             .child(&fav_grid)
             .build();
+        crate::widgets::smooth_scroll::install(&fav_scrolled);
         let fvadj = fav_scrolled.vadjustment();
 
         // PGC Bangumi and Cinema follow GridViews (direct children of
@@ -943,6 +948,7 @@ impl SpacePage {
             tab_open.clone(),
         );
         let pgc_bangumi_scrolled = gtk4::ScrolledWindow::new();
+        crate::widgets::smooth_scroll::install(&pgc_bangumi_scrolled);
         pgc_bangumi_scrolled.set_child(Some(&pgc_bangumi_grid));
         pgc_bangumi_scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         pgc_bangumi_scrolled.set_vexpand(true);
@@ -951,6 +957,7 @@ impl SpacePage {
         let pgc_cinema_items = gio::ListStore::new::<PgcFollowObject>();
         let pgc_cinema_grid = build_pgc_grid(&pgc_cinema_items, &cache, bind_pgc_follow, tab_open);
         let pgc_cinema_scrolled = gtk4::ScrolledWindow::new();
+        crate::widgets::smooth_scroll::install(&pgc_cinema_scrolled);
         pgc_cinema_scrolled.set_child(Some(&pgc_cinema_grid));
         pgc_cinema_scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         pgc_cinema_scrolled.set_vexpand(true);

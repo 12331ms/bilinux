@@ -63,6 +63,7 @@ impl RelatedPanel {
             .hexpand(true)
             .child(&list)
             .build();
+        crate::widgets::smooth_scroll::install(&scroll);
         let status = adw::StatusPage::builder()
             .title("相关推荐")
             .css_classes([theme::STATUS_PAGE])

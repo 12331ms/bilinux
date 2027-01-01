@@ -57,6 +57,7 @@ pub mod reply_toggle;
 pub mod search_entry;
 pub mod search_result_card;
 pub mod search_up_card;
+pub mod smooth_scroll;
 pub mod space_header;
 pub mod stat_icon;
 pub mod stats_row;
