@@ -315,9 +315,17 @@ impl CoverPicture {
         self.imp().zoom.get()
     }
 
-    #[cfg(test)]
-    pub fn has_texture(&self) -> bool {
+    pub(crate) fn has_texture(&self) -> bool {
         self.imp().texture.borrow().is_some()
+    }
+
+    pub(crate) fn finish_fade(&self) {
+        self.imp().fade.finish();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_opacity(&self) -> f64 {
+        self.imp().fade.opacity()
     }
 
     pub fn reset_motion(&self) {

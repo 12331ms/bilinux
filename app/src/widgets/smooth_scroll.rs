@@ -7,7 +7,10 @@ use std::rc::Rc;
 use gtk4::{gdk, glib, prelude::*};
 use libadwaita::{self as adw, prelude::*};
 
-const SCROLL_MS: u32 = 160;
+const SCROLL_STIFFNESS: f64 = 1600.0;
+const SCROLL_EPSILON: f64 = 0.5;
+// A virtual list can round both its anchor and its offset during allocation.
+const ANCHOR_ROUNDING_PX: f64 = 2.0;
 const CONTROLLER_NAME: &str = "bilinux-smooth-scroll";
 
 fn wheel_target(value: f64, pending: Option<f64>, delta: f64, adj: &gtk4::Adjustment) -> f64 {
@@ -24,7 +27,7 @@ fn wheel_target(value: f64, pending: Option<f64>, delta: f64, adj: &gtk4::Adjust
 
 struct WheelScroll {
     scroll: glib::WeakRef<gtk4::ScrolledWindow>,
-    animation: OnceCell<adw::TimedAnimation>,
+    animation: OnceCell<adw::SpringAnimation>,
     pending: Cell<Option<f64>>,
     writing: Cell<bool>,
     last_written: Cell<f64>,
@@ -57,11 +60,17 @@ impl WheelScroll {
         }
         let from = adj.value();
         let to = wheel_target(from, self.pending.get(), delta, &adj);
+        let animation = self.animation.get().expect("installed animation");
+        let velocity = if self.pending.get().is_some() && animation.velocity() * delta > 0.0 {
+            animation.velocity()
+        } else {
+            0.0
+        };
         self.cancel();
         if (to - from).abs() > f64::EPSILON {
-            let animation = self.animation.get().expect("installed animation");
             animation.set_value_from(from);
             animation.set_value_to(to);
+            animation.set_initial_velocity(velocity);
             self.pending.set(Some(to));
             animation.play();
         }
@@ -92,16 +101,21 @@ pub fn install(scroll: &gtk4::ScrolledWindow) {
         if let Some(state) = weak.upgrade()
             && let Some(scroll) = state.scroll.upgrade()
         {
-            // Match the logical-pixel precision of GTK's list anchors.
-            let value = value.round();
             state.writing.set(true);
             state.last_written.set(value);
             scroll.vadjustment().set_value(value);
             state.writing.set(false);
         }
     });
-    let animation = adw::TimedAnimation::new(scroll, 0.0, 0.0, SCROLL_MS, target);
-    animation.set_easing(adw::Easing::EaseOutCubic);
+    let animation = adw::SpringAnimation::new(
+        scroll,
+        0.0,
+        0.0,
+        adw::SpringParams::new(1.0, 1.0, SCROLL_STIFFNESS),
+        target,
+    );
+    animation.set_clamp(true);
+    animation.set_epsilon(SCROLL_EPSILON);
     let weak = Rc::downgrade(&state);
     animation.connect_done(move |_| {
         if let Some(state) = weak.upgrade() {
@@ -136,9 +150,7 @@ pub fn install(scroll: &gtk4::ScrolledWindow) {
     scroll.vadjustment().connect_value_changed(move |adj| {
         if let Some(state) = weak.upgrade()
             && !state.writing.get()
-            // Virtual lists round their anchors during allocation, sometimes
-            // one pixel below an integer due to floating-point precision.
-            && (adj.value() - state.last_written.get()).abs() > 1.0 + f64::EPSILON
+            && (adj.value() - state.last_written.get()).abs() > ANCHOR_ROUNDING_PX
         {
             state.cancel();
         }
@@ -273,6 +285,10 @@ mod tests {
         assert!(
             values.borrow().iter().any(|&v| v > 0.0 && v < step - 0.1),
             "native wheel must produce intermediate positions, not a jump"
+        );
+        assert!(
+            values.borrow().iter().any(|v| v.fract().abs() > 0.01),
+            "high refresh interpolation must preserve fractional positions"
         );
         let first_value = adj.value();
         wheel("5");

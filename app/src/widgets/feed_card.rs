@@ -401,6 +401,12 @@ mod imp {
                 self.motion.hover(),
                 self.motion.press(),
             );
+            if let Some(item) = self.bound.borrow().as_ref()
+                && !item.cover_displayed()
+                && self.cover.has_texture()
+            {
+                item.mark_cover_displayed();
+            }
         }
     }
 
@@ -864,6 +870,9 @@ impl FeedCard {
         }
         imp.duration.set_label(&format_duration(data.duration));
         imp.cover.set_texture(None);
+        if item.cover_displayed() {
+            imp.cover.finish_fade();
+        }
         imp.cover.forget_reported_width();
         *imp.base_url.borrow_mut() = Some(data.cover.clone());
         *imp.request_url.borrow_mut() = None;
@@ -936,6 +945,7 @@ mod tests {
     #[ignore = "needs a display; run under Xvfb + GDK_BACKEND=x11 --test-threads=1"]
     fn feed_card_widget_checks() {
         adw::init().expect("display");
+        recycled_cover_keeps_its_first_display();
         all_stats_fit_the_minimum_card_width();
         unbind_resets_motion();
         feed_grid_cells_match_column_math();
@@ -1025,6 +1035,70 @@ mod tests {
     fn test_cache() -> Rc<CoverCache> {
         let client = bili_api::Client::new(bili_api::ClientConfig::default()).expect("client");
         CoverCache::new(client)
+    }
+
+    fn recycled_cover_keeps_its_first_display() {
+        use crate::pages::settings::tests::settle;
+        crate::theme::install();
+        let settings = gtk4::Settings::default().unwrap();
+        let animations = settings.is_gtk_enable_animations();
+        settings.set_gtk_enable_animations(true);
+        let cache = test_cache();
+        let texture: gdk::Texture = gdk::MemoryTexture::new(
+            1,
+            1,
+            gdk::MemoryFormat::R8g8b8a8,
+            &glib::Bytes::from_static(&[255; 4]),
+            4,
+        )
+        .upcast();
+        let base = "cached-feed-cover";
+        for width in [320, 480, 672, 960, 1280] {
+            cache.insert_test_texture(
+                &bili_api::cover_url(base, width, width * 9 / 16),
+                texture.clone(),
+            );
+        }
+        let mut data = test_item("BVrecycle", None, false);
+        data.cover = base.into();
+        let item = FeedObject::new(data);
+        let card = FeedCard::new();
+        card.set_valign(gtk4::Align::Start);
+        card.bind(&item, &cache);
+        let window = gtk4::Window::builder()
+            .default_width(FEED_CELL_WIDTH)
+            .default_height(400)
+            .child(&card)
+            .build();
+        window.present();
+        settle(80);
+        assert!(card.imp().cover.has_texture(), "cached cover loaded");
+        assert!(
+            card.imp().cover.test_opacity() < 1.0,
+            "first display still fades"
+        );
+        settle(350);
+        assert_eq!(card.imp().cover.test_opacity(), 1.0);
+        card.unbind();
+        card.bind(&item, &cache);
+        settle(50);
+        assert_eq!(
+            card.imp().cover.test_opacity(),
+            1.0,
+            "recycling a displayed item must not flash its cached cover"
+        );
+        let replacement = FeedCard::new();
+        replacement.bind(&item, &cache);
+        window.set_child(Some(&replacement));
+        settle(50);
+        assert_eq!(
+            replacement.imp().cover.test_opacity(),
+            1.0,
+            "a different recycled widget must also preserve the item's displayed cover"
+        );
+        replacement.unbind();
+        window.destroy();
+        settings.set_gtk_enable_animations(animations);
     }
 
     /// The rank badge sits on the cover overlay: the card keeps its
