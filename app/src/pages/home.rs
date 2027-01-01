@@ -371,7 +371,6 @@ impl Home {
         grid.set_margin_start(GRID_MARGIN);
         grid.set_margin_end(GRID_MARGIN);
         let scrolled = gtk4::ScrolledWindow::new();
-        crate::widgets::smooth_scroll::install(&scrolled);
         scrolled.set_child(Some(&grid));
         scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         let vadj = scrolled.vadjustment().clone();
@@ -601,6 +600,16 @@ impl Home {
                 true
             }));
         }
+        let weak = Rc::downgrade(&this);
+        crate::widgets::smooth_scroll::install_paginated(&scrolled, move || {
+            let Some(home) = weak.upgrade().filter(|home| home.recommend_visible()) else {
+                return false;
+            };
+            // Explicit input may retry after a failure or an empty streak.
+            // begin_load still coalesces requests and respects a hard end.
+            home.load_batch();
+            home.model.borrow().is_loading()
+        });
         this.bind_widgets(rec.retry);
         this.bind_dyn_columns(&layout, &dyn_columns_btn);
         this.bind_tabs(&tab_chips);
@@ -1105,6 +1114,19 @@ impl Home {
         let Some(fresh) = self.model.borrow_mut().loaded(ticket, items) else {
             return; // refresh happened mid-flight
         };
+        if fresh.is_empty()
+            && self.recommend_visible()
+            && self.model.borrow().should_skip_empty_page(
+                self.vadj.upper(),
+                self.vadj.value(),
+                self.vadj.page_size(),
+            )
+        {
+            // A fully filtered page cannot move the adjustment or re-arm
+            // scrolling. Advance the cursor while demand is still visible.
+            self.load_batch();
+            return;
+        }
         if !fresh.is_empty() {
             let objects: Vec<_> = fresh.into_iter().map(FeedObject::new).collect();
             self.items.splice(self.items.n_items(), 0, &objects);
@@ -1196,8 +1218,8 @@ impl Home {
     }
 
     fn on_scroll(self: &Rc<Self>) {
-        if !self.recommend_visible() {
-            return; // another dest / tab is showing: the hidden adjustment is stale
+        if !self.recommend_visible() || !self.model.borrow().can_autofill() {
+            return; // Don't consume a scroll trigger while a page is in flight.
         }
         let adj = &self.vadj;
         // Bind the decision first: `load_batch` borrows the model again, and

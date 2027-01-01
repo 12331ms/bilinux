@@ -1130,8 +1130,14 @@ mod tests {
         let adj = scroll.vadjustment();
         adj.set_value(adj.upper() - adj.page_size() - 100.0);
         settle(600);
+        let edge = adj.value();
         items.splice(180, 0, &objects[180..195]);
         settle(100);
+        assert!(
+            (adj.value() - edge).abs() <= 2.0,
+            "append moved viewport from {edge} to {}",
+            adj.value()
+        );
         let clock = window.frame_clock().unwrap();
         let samples = Rc::new(RefCell::new(Vec::new()));
         let frames = samples.clone();
@@ -1145,6 +1151,9 @@ mod tests {
                     && card.is_mapped()
                     && let Some(item) = card.imp().bound.borrow().clone()
                     && let Some(bounds) = card.compute_bounds(&observed)
+                    // GTK also maps the next row exactly at the lower edge.
+                    && bounds.y() < observed.height() as f32
+                    && bounds.y() + bounds.height() > 0.0
                 {
                     let cover = &card.imp().cover;
                     cards.push((item, bounds.y(), cover.has_texture(), cover.test_opacity()));
@@ -1154,7 +1163,7 @@ mod tests {
         });
         // Scroll into newly appended cards. Another response lands after
         // they have appeared. Sample every paint, including the fade tail.
-        adj.set_value(adj.upper() - adj.page_size() - 100.0);
+        adj.set_value(adj.upper() - adj.page_size());
         settle(500);
         let stopped = adj.value();
         assert!(stopped > 0.0);
