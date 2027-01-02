@@ -3312,12 +3312,25 @@ entry.bilinux-library-search image.right {
 }
 entry.bilinux-library-search image.right {
   -gtk-icon-size: 16px;
+  margin: 0;
+  margin-left: 6px;
+  margin-right: 1px;
   background: transparent;
   border: none;
   box-shadow: none;
+  transition: background-color 140ms ease-in;
+}
+entry.bilinux-library-search image.right:dir(rtl) {
+  margin-left: 1px;
+  margin-right: 6px;
 }
 entry.bilinux-library-search image.right:hover {
   background-color: var(--bilinux-fill-hover);
+  transition: background-color 150ms ease-out;
+}
+entry.bilinux-library-search image.right:active {
+  background-color: var(--bilinux-fill-press);
+  transition: none;
 }
 entry.bilinux-library-search:focus-within {
   box-shadow: inset 0 0 0 2px var(--bilinux-focus-ring);
