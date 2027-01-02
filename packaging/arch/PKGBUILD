@@ -28,6 +28,7 @@ build() {
   cd "$pkgname-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
+  export BILINUX_UPDATE_CHANNEL="${BILINUX_UPDATE_CHANNEL:-arch-pkgbuild}"
   cargo build --frozen --release -p bilinux
 }
 

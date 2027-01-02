@@ -253,6 +253,7 @@ dependencies = [
  "pangocairo",
  "player",
  "qrcode",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",
@@ -260,6 +261,7 @@ dependencies = [
  "tracing-subscriber",
  "wayland-client",
  "wayland-protocols",
+ "wiremock",
 ]
 
 [[package]]
