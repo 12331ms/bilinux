@@ -33,6 +33,85 @@ const COIN_FORM_WIDTH: i32 = 324;
 const FAV_DIALOG_WIDTH: i32 = 440;
 const FAV_FORM_WIDTH: i32 = 390;
 const FAV_LIST_MAX_HEIGHT: i32 = 360;
+const FAV_TRANSITION_MS: u32 = 200;
+const FAV_SKELETON_DEFAULT_ROWS: usize = 4;
+const FAV_SKELETON_MIN_ROWS: usize = 1;
+const FAV_SKELETON_MAX_ROWS: usize = 6;
+const FAV_SKELETON_ROW_HEIGHT: i32 = 55;
+const FAV_SKELETON_ADD_HEIGHT: i32 = 54;
+const FAV_SKELETON_ROW_MIN_HEIGHT: i32 = 44;
+const FAV_SKELETON_ROW_MAX_HEIGHT: i32 = 96;
+const FAV_SKELETON_BARS: &[(i32, i32)] = &[
+    (132, 68),
+    (176, 56),
+    (116, 74),
+    (158, 62),
+    (140, 70),
+    (164, 58),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FavListGeometry {
+    identity_gen: u64,
+    folder_count: usize,
+    row_height: i32,
+    add_height: i32,
+}
+
+thread_local! {
+    static LAST_FAV_GEOMETRY: Cell<Option<FavListGeometry>> = const { Cell::new(None) };
+}
+
+fn clamp_fav_row_height(height: i32) -> i32 {
+    height.clamp(FAV_SKELETON_ROW_MIN_HEIGHT, FAV_SKELETON_ROW_MAX_HEIGHT)
+}
+
+fn skeleton_spec_from(cached: Option<FavListGeometry>, identity_gen: u64) -> (usize, i32, i32) {
+    let Some(g) = cached.filter(|g| g.identity_gen == identity_gen) else {
+        return (
+            FAV_SKELETON_DEFAULT_ROWS,
+            FAV_SKELETON_ROW_HEIGHT,
+            FAV_SKELETON_ADD_HEIGHT,
+        );
+    };
+    let row_h = clamp_fav_row_height(g.row_height);
+    let add_h = clamp_fav_row_height(g.add_height);
+    let max_visible = ((FAV_LIST_MAX_HEIGHT - add_h).max(0) / row_h + 1)
+        .clamp(FAV_SKELETON_MIN_ROWS as i32, FAV_SKELETON_MAX_ROWS as i32)
+        as usize;
+    (
+        g.folder_count.clamp(FAV_SKELETON_MIN_ROWS, max_visible),
+        row_h,
+        add_h,
+    )
+}
+
+fn current_skeleton_spec(identity_gen: u64) -> (usize, i32, i32) {
+    LAST_FAV_GEOMETRY.with(|slot| skeleton_spec_from(slot.get(), identity_gen))
+}
+
+fn remember_fav_geometry(
+    identity_gen: u64,
+    folder_count: usize,
+    row_height: Option<i32>,
+    add_height: Option<i32>,
+) {
+    LAST_FAV_GEOMETRY.with(|slot| {
+        let prev = slot.get().filter(|g| g.identity_gen == identity_gen);
+        let row_h = row_height
+            .or(prev.map(|g| g.row_height))
+            .unwrap_or(FAV_SKELETON_ROW_HEIGHT);
+        let add_h = add_height
+            .or(prev.map(|g| g.add_height))
+            .unwrap_or(FAV_SKELETON_ADD_HEIGHT);
+        slot.set(Some(FavListGeometry {
+            identity_gen,
+            folder_count,
+            row_height: clamp_fav_row_height(row_h),
+            add_height: clamp_fav_row_height(add_h),
+        }));
+    });
+}
 
 /// What the coin dialog needs from its owner. Values are read once, when
 /// the dialog opens.
@@ -491,11 +570,11 @@ struct FavRow {
 struct FavDialog {
     ix: Weak<Interactions>,
     generation: u32,
+    identity_gen: u64,
     aid: u64,
     is_pgc: bool,
     dialog: glib::WeakRef<adw::MessageDialog>,
     stack: gtk4::Stack,
-    spinner: gtk4::Spinner,
     error: gtk4::Label,
     list: gtk4::ListBox,
     add_row: gtk4::ListBoxRow,
@@ -506,6 +585,138 @@ struct FavDialog {
     creating: Cell<bool>,
     load_gen: Cell<u32>,
     loading: Cell<bool>,
+}
+
+fn build_fav_skeleton_page(
+    folder_rows: usize,
+    row_height: i32,
+    add_height: i32,
+    min_height: i32,
+) -> gtk4::Box {
+    let skeleton_list = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::None)
+        .can_target(false)
+        .focusable(false)
+        .css_classes(["boxed-list"])
+        .build();
+    for i in 0..folder_rows {
+        let (title_w, sub_w) = FAV_SKELETON_BARS[i % FAV_SKELETON_BARS.len()];
+        let check_stub = gtk4::Box::builder()
+            .width_request(20)
+            .height_request(20)
+            .valign(gtk4::Align::Center)
+            .css_classes([theme::FAV_SKELETON_CHECK])
+            .build();
+        let title_stub = gtk4::Box::builder()
+            .width_request(title_w)
+            .height_request(12)
+            .halign(gtk4::Align::Start)
+            .css_classes([theme::FAV_SKELETON_BAR])
+            .build();
+        let sub_stub = gtk4::Box::builder()
+            .width_request(sub_w)
+            .height_request(10)
+            .halign(gtk4::Align::Start)
+            .css_classes([theme::FAV_SKELETON_SUB])
+            .build();
+        let texts = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(8)
+            .valign(gtk4::Align::Center)
+            .build();
+        texts.append(&title_stub);
+        texts.append(&sub_stub);
+        let content = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(15)
+            .margin_start(15)
+            .margin_end(12)
+            .valign(gtk4::Align::Center)
+            .build();
+        content.append(&check_stub);
+        content.append(&texts);
+        let row = gtk4::ListBoxRow::builder()
+            .activatable(false)
+            .selectable(false)
+            .focusable(false)
+            .can_target(false)
+            .height_request(row_height)
+            .child(&content)
+            .build();
+        skeleton_list.append(&row);
+    }
+    let add_stub = gtk4::Box::builder()
+        .width_request(96)
+        .height_request(12)
+        .halign(gtk4::Align::Center)
+        .valign(gtk4::Align::Center)
+        .css_classes([theme::FAV_SKELETON_BAR])
+        .build();
+    let add_row = gtk4::ListBoxRow::builder()
+        .activatable(false)
+        .selectable(false)
+        .focusable(false)
+        .can_target(false)
+        .height_request(add_height)
+        .child(&add_stub)
+        .build();
+    skeleton_list.append(&add_row);
+    let scroll = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::External)
+        .propagate_natural_height(true)
+        .min_content_height(min_height)
+        .max_content_height(FAV_LIST_MAX_HEIGHT)
+        .can_target(false)
+        .focusable(false)
+        .child(&skeleton_list)
+        .build();
+    let page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    page.append(&scroll);
+    page
+}
+
+fn build_fav_error_page(error: &gtk4::Label, retry: &gtk4::Button, min_height: i32) -> gtk4::Box {
+    let error_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(12)
+        .halign(gtk4::Align::Center)
+        .valign(gtk4::Align::Center)
+        .margin_top(16)
+        .margin_bottom(16)
+        .build();
+    error_box.append(error);
+    error_box.append(retry);
+    let scroll = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::External)
+        .propagate_natural_height(true)
+        .min_content_height(min_height)
+        .max_content_height(FAV_LIST_MAX_HEIGHT)
+        .child(&error_box)
+        .build();
+    let page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    page.append(&scroll);
+    page
+}
+
+fn build_fav_stack(
+    loading_page: &gtk4::Box,
+    error_page: &gtk4::Box,
+    list_page: &gtk4::Box,
+) -> gtk4::Stack {
+    let stack = gtk4::Stack::builder()
+        .vhomogeneous(false)
+        .hhomogeneous(true)
+        .interpolate_size(true)
+        .transition_type(gtk4::StackTransitionType::Crossfade)
+        .transition_duration(FAV_TRANSITION_MS)
+        .width_request(FAV_FORM_WIDTH)
+        .build();
+    stack.add_named(loading_page, Some("loading"));
+    stack.add_named(error_page, Some("error"));
+    stack.add_named(list_page, Some("list"));
+    stack
 }
 
 fn folder_row(title: &str, media_count: i64, checked: bool) -> (adw::ActionRow, gtk4::CheckButton) {
@@ -536,14 +747,12 @@ impl FavDialog {
     }
 
     fn show_loading(&self) {
-        self.spinner.set_spinning(true);
         self.stack.set_visible_child_name("loading");
         self.show_create_error("");
         self.set_confirm(false);
     }
 
     fn show_error(&self, text: &str) {
-        self.spinner.set_spinning(false);
         self.error.set_label(text);
         self.stack.set_visible_child_name("error");
         self.show_create_error("");
@@ -551,7 +760,6 @@ impl FavDialog {
     }
 
     fn show_list(&self, folders: Vec<FavFolderState>) {
-        self.spinner.set_spinning(false);
         self.show_create_error("");
         self.entry_row.set_text("");
         self.entry_row.set_sensitive(true);
@@ -559,9 +767,13 @@ impl FavDialog {
             self.list.remove(&child);
         }
         let mut rows = Vec::with_capacity(folders.len());
+        let mut first_row: Option<adw::ActionRow> = None;
         for f in folders {
             let (row, check) = folder_row(&f.folder.title, f.folder.media_count, f.faved);
             self.list.append(&row);
+            if first_row.is_none() {
+                first_row = Some(row);
+            }
             rows.push(FavRow {
                 id: f.folder.id,
                 initial: f.faved,
@@ -569,6 +781,20 @@ impl FavDialog {
             });
         }
         self.list.append(&self.add_row);
+        // Measure after appending `add_row` so `first_row` is `:not(:last-child)`
+        // and includes its bottom separator height.
+        let first_row_height =
+            first_row.map(|r| r.measure(gtk4::Orientation::Vertical, FAV_FORM_WIDTH).1);
+        let add_height = self
+            .add_row
+            .measure(gtk4::Orientation::Vertical, FAV_FORM_WIDTH)
+            .1;
+        remember_fav_geometry(
+            self.identity_gen,
+            rows.len(),
+            first_row_height,
+            Some(add_height),
+        );
         *self.rows.borrow_mut() = rows;
         self.stack.set_visible_child_name("list");
         self.set_confirm(true);
@@ -627,7 +853,6 @@ impl FavDialog {
             }
             this.loading.set(false);
             if current(&this.ix, this.generation).is_none() {
-                this.spinner.set_spinning(false);
                 tracing::debug!("fav dialog: late folder list dropped");
                 return;
             }
@@ -678,15 +903,31 @@ impl FavDialog {
                     this.show_create_error("");
                     let (row, check) = folder_row(&folder.title, folder.media_count, true);
                     this.list.prepend(&row);
-                    this.rows.borrow_mut().insert(
-                        0,
-                        FavRow {
-                            id: folder.id,
-                            initial: false,
-                            check,
-                        },
-                    );
+                    let count = {
+                        let mut rows = this.rows.borrow_mut();
+                        rows.insert(
+                            0,
+                            FavRow {
+                                id: folder.id,
+                                initial: false,
+                                check,
+                            },
+                        );
+                        rows.len()
+                    };
                     this.restore_add_row();
+                    // Measure after restoring `add_row` so `row` is `:not(:last-child)`.
+                    let row_height = row.measure(gtk4::Orientation::Vertical, FAV_FORM_WIDTH).1;
+                    let add_height = this
+                        .add_row
+                        .measure(gtk4::Orientation::Vertical, FAV_FORM_WIDTH)
+                        .1;
+                    remember_fav_geometry(
+                        this.identity_gen,
+                        count,
+                        Some(row_height),
+                        Some(add_height),
+                    );
                 }
                 Ok(Err(e)) => {
                     tracing::debug!(error = %e, "fav dialog: folder create failed");
@@ -721,41 +962,8 @@ impl FavDialog {
 
 pub fn present_fav(ix: &Rc<Interactions>) {
     let generation = ix.generation();
-
-    let spinner = gtk4::Spinner::builder()
-        .halign(gtk4::Align::Center)
-        .valign(gtk4::Align::Center)
-        .width_request(32)
-        .height_request(32)
-        .build();
-    let loading_box = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .halign(gtk4::Align::Center)
-        .valign(gtk4::Align::Center)
-        .margin_top(24)
-        .margin_bottom(24)
-        .build();
-    loading_box.append(&spinner);
-
-    let error = gtk4::Label::builder()
-        .wrap(true)
-        .justify(gtk4::Justification::Center)
-        .build();
-    let retry = gtk4::Button::builder()
-        .label("重试")
-        .halign(gtk4::Align::Center)
-        .css_classes([theme::NEUTRAL_PILL])
-        .build();
-    let error_box = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(12)
-        .halign(gtk4::Align::Center)
-        .valign(gtk4::Align::Center)
-        .margin_top(16)
-        .margin_bottom(16)
-        .build();
-    error_box.append(&error);
-    error_box.append(&retry);
+    let identity_gen = ix.client().identity_generation();
+    let (skeleton_rows, skeleton_row_h, skeleton_add_h) = current_skeleton_spec(identity_gen);
 
     let list = gtk4::ListBox::builder()
         .selection_mode(gtk4::SelectionMode::None)
@@ -767,6 +975,23 @@ pub fn present_fav(ix: &Rc<Interactions>) {
         .max_content_height(FAV_LIST_MAX_HEIGHT)
         .child(&list)
         .build();
+    let scroll_min_h = scroll
+        .measure(gtk4::Orientation::Vertical, FAV_FORM_WIDTH)
+        .0;
+
+    let loading_page =
+        build_fav_skeleton_page(skeleton_rows, skeleton_row_h, skeleton_add_h, scroll_min_h);
+
+    let error = gtk4::Label::builder()
+        .wrap(true)
+        .justify(gtk4::Justification::Center)
+        .build();
+    let retry = gtk4::Button::builder()
+        .label("重试")
+        .halign(gtk4::Align::Center)
+        .css_classes([theme::NEUTRAL_PILL])
+        .build();
+    let error_page = build_fav_error_page(&error, &retry, scroll_min_h);
 
     let add_content = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -825,14 +1050,7 @@ pub fn present_fav(ix: &Rc<Interactions>) {
     list_page.append(&scroll);
     list_page.append(&create_error_row);
 
-    let stack = gtk4::Stack::builder()
-        .vhomogeneous(false)
-        .hhomogeneous(false)
-        .width_request(FAV_FORM_WIDTH)
-        .build();
-    stack.add_named(&loading_box, Some("loading"));
-    stack.add_named(&error_box, Some("error"));
-    stack.add_named(&list_page, Some("list"));
+    let stack = build_fav_stack(&loading_page, &error_page, &list_page);
 
     let dialog = new_dialog(ix, "收藏到", None, "确定", FAV_DIALOG_WIDTH);
     dialog.set_extra_child(Some(&stack));
@@ -840,11 +1058,11 @@ pub fn present_fav(ix: &Rc<Interactions>) {
     let state = Rc::new(FavDialog {
         ix: Rc::downgrade(ix),
         generation,
+        identity_gen,
         aid: ix.aid(),
         is_pgc: ix.is_pgc(),
         dialog: dialog.downgrade(),
         stack,
-        spinner: spinner.clone(),
         error,
         list: list.clone(),
         add_row,
@@ -910,12 +1128,7 @@ pub fn present_fav(ix: &Rc<Interactions>) {
     }
 
     state.load();
-    let weak_spinner = spinner.downgrade();
-    present(ix, &dialog, state, move || {
-        if let Some(spinner) = weak_spinner.upgrade() {
-            spinner.set_spinning(false);
-        }
-    });
+    present(ix, &dialog, state, || {});
 }
 
 #[cfg(test)]
@@ -949,6 +1162,72 @@ mod tests {
     fn money_text_drops_whole_decimals() {
         assert_eq!(money_text(12.0), "12");
         assert_eq!(money_text(12.5), "12.5");
+    }
+
+    #[test]
+    fn fav_skeleton_spec_defaults_and_resets_across_accounts() {
+        assert_eq!(
+            skeleton_spec_from(None, 1),
+            (
+                FAV_SKELETON_DEFAULT_ROWS,
+                FAV_SKELETON_ROW_HEIGHT,
+                FAV_SKELETON_ADD_HEIGHT,
+            )
+        );
+        let cached = Some(FavListGeometry {
+            identity_gen: 1,
+            folder_count: 8,
+            row_height: 55,
+            add_height: FAV_SKELETON_ADD_HEIGHT,
+        });
+        assert_eq!(
+            skeleton_spec_from(cached, 1),
+            (6, 55, FAV_SKELETON_ADD_HEIGHT)
+        );
+        assert_eq!(
+            skeleton_spec_from(cached, 2),
+            (
+                FAV_SKELETON_DEFAULT_ROWS,
+                FAV_SKELETON_ROW_HEIGHT,
+                FAV_SKELETON_ADD_HEIGHT,
+            )
+        );
+    }
+
+    #[test]
+    fn fav_skeleton_spec_clamps_counts_and_heights() {
+        let make = |folder_count, row_height, add_height| {
+            Some(FavListGeometry {
+                identity_gen: 7,
+                folder_count,
+                row_height,
+                add_height,
+            })
+        };
+        assert_eq!(
+            skeleton_spec_from(make(0, 55, FAV_SKELETON_ADD_HEIGHT), 7),
+            (1, 55, FAV_SKELETON_ADD_HEIGHT)
+        );
+        assert_eq!(
+            skeleton_spec_from(make(1, 55, FAV_SKELETON_ADD_HEIGHT), 7),
+            (1, 55, FAV_SKELETON_ADD_HEIGHT)
+        );
+        assert_eq!(
+            skeleton_spec_from(make(3, 55, FAV_SKELETON_ADD_HEIGHT), 7),
+            (3, 55, FAV_SKELETON_ADD_HEIGHT)
+        );
+        assert_eq!(
+            skeleton_spec_from(make(20, 55, FAV_SKELETON_ADD_HEIGHT), 7),
+            (6, 55, FAV_SKELETON_ADD_HEIGHT)
+        );
+        assert_eq!(
+            skeleton_spec_from(make(20, 10, 10), 7),
+            (6, FAV_SKELETON_ROW_MIN_HEIGHT, FAV_SKELETON_ROW_MIN_HEIGHT)
+        );
+        assert_eq!(
+            skeleton_spec_from(make(20, 200, 200), 7),
+            (3, FAV_SKELETON_ROW_MAX_HEIGHT, FAV_SKELETON_ROW_MAX_HEIGHT)
+        );
     }
 
     struct DummyCoinHost {
@@ -999,6 +1278,7 @@ mod tests {
         theme::install();
 
         let parent = gtk4::Window::new();
+        parent.set_default_size(800, 600);
         parent.present();
         let client = Client::new(bili_api::ClientConfig::default()).expect("client");
         let host = Rc::new(DummyCoinHost {
@@ -1079,42 +1359,136 @@ mod tests {
         assert_eq!(dialog.default_response().as_deref(), Some(CONFIRM));
         dialog.close();
 
-        // Exercise FavDialog state transitions (boxed-list, in-place EntryRow, inline error).
-        let spinner = gtk4::Spinner::new();
-        let error = gtk4::Label::new(None);
+        // Exercise FavDialog state transitions (skeleton, transitions, geometry memory,
+        // boxed-list, in-place EntryRow, inline error).
+        let make_folder = |id: i64, title: &str| FavFolderState {
+            folder: bili_api::FavFolder {
+                id,
+                title: title.into(),
+                intro: String::new(),
+                cover: String::new(),
+                media_count: 5,
+                attr: 0,
+                mtime: 0,
+            },
+            faved: false,
+        };
+        let pump_ms = |ms: u64| {
+            let ctx = glib::MainContext::default();
+            let done = Rc::new(Cell::new(false));
+            let done_cb = Rc::clone(&done);
+            glib::timeout_add_local_once(std::time::Duration::from_millis(ms), move || {
+                done_cb.set(true);
+            });
+            while !done.get() {
+                ctx.iteration(true);
+            }
+        };
+
+        LAST_FAV_GEOMETRY.with(|slot| slot.set(None));
+        let identity_gen = 42_u64;
+        let (sk_rows, sk_row_h, sk_add_h) = current_skeleton_spec(identity_gen);
+
         let list = gtk4::ListBox::builder()
             .selection_mode(gtk4::SelectionMode::None)
             .css_classes(["boxed-list"])
             .build();
+        let scroll = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(FAV_LIST_MAX_HEIGHT)
+            .child(&list)
+            .build();
+        let scroll_min_h = scroll
+            .measure(gtk4::Orientation::Vertical, FAV_FORM_WIDTH)
+            .0;
+
+        let loading_page = build_fav_skeleton_page(sk_rows, sk_row_h, sk_add_h, scroll_min_h);
+        let skeleton_scroll = loading_page
+            .first_child()
+            .and_downcast::<gtk4::ScrolledWindow>()
+            .expect("skeleton scroll");
+        let skeleton_list = skeleton_scroll
+            .child()
+            .and_downcast::<gtk4::Viewport>()
+            .and_then(|vp| vp.child())
+            .and_downcast::<gtk4::ListBox>()
+            .expect("skeleton list");
+        let mut sk_row_count = 0usize;
+        let mut sk_child = skeleton_list.first_child();
+        while let Some(w) = sk_child {
+            let row = w.downcast_ref::<gtk4::ListBoxRow>().expect("skeleton row");
+            assert!(!row.is_activatable());
+            assert!(!row.is_selectable());
+            assert!(!row.is_focusable());
+            assert!(!row.can_target());
+            sk_row_count += 1;
+            sk_child = w.next_sibling();
+        }
+        assert_eq!(sk_row_count, sk_rows + 1);
+
+        let error = gtk4::Label::builder()
+            .wrap(true)
+            .justify(gtk4::Justification::Center)
+            .build();
+        let retry = gtk4::Button::builder()
+            .label("重试")
+            .halign(gtk4::Align::Center)
+            .css_classes([theme::NEUTRAL_PILL])
+            .build();
+        let error_page = build_fav_error_page(&error, &retry, scroll_min_h);
+        let add_content = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(6)
+            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Center)
+            .build();
+        add_content.append(
+            &gtk4::Image::builder()
+                .icon_name(crate::icons::ADD)
+                .pixel_size(16)
+                .build(),
+        );
+        add_content.append(&gtk4::Label::new(Some("新建收藏夹")));
         let add_row = gtk4::ListBoxRow::builder()
             .activatable(true)
             .css_classes([theme::FOLLOW_DIALOG_ADD_ROW])
+            .child(&add_content)
             .build();
         let entry_row = adw::EntryRow::builder()
             .title("收藏夹名称")
             .activates_default(false)
             .build();
-        let create_error_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let create_error_row = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(6)
+            .visible(false)
+            .build();
         let create_error_label = gtk4::Label::new(None);
-        let stack = gtk4::Stack::new();
-        stack.add_named(
-            &gtk4::Box::new(gtk4::Orientation::Vertical, 0),
-            Some("loading"),
+        let list_page = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(8)
+            .build();
+        list_page.append(&scroll);
+        list_page.append(&create_error_row);
+        let stack = build_fav_stack(&loading_page, &error_page, &list_page);
+        assert_eq!(
+            stack.transition_type(),
+            gtk4::StackTransitionType::Crossfade
         );
-        stack.add_named(
-            &gtk4::Box::new(gtk4::Orientation::Vertical, 0),
-            Some("error"),
-        );
-        stack.add_named(&list, Some("list"));
+        assert!(stack.interpolates_size());
+        assert_eq!(stack.transition_duration(), FAV_TRANSITION_MS);
+
         let fav_dlg = new_dialog(&host, "收藏到", None, "确定", FAV_DIALOG_WIDTH);
+        fav_dlg.set_extra_child(Some(&stack));
         let fav = FavDialog {
             ix: Weak::new(),
             generation: 1,
+            identity_gen,
             aid: 1,
             is_pgc: false,
             dialog: fav_dlg.downgrade(),
-            stack,
-            spinner,
+            stack: stack.clone(),
             error,
             list: list.clone(),
             add_row,
@@ -1126,23 +1500,51 @@ mod tests {
             load_gen: Cell::new(0),
             loading: Cell::new(false),
         };
+        fav_dlg.present();
         fav.show_loading();
-        assert!(fav.spinner.is_spinning());
         assert_eq!(fav_dlg.default_response().as_deref(), Some(CANCEL));
+        pump_ms(60);
 
-        fav.show_list(vec![FavFolderState {
-            folder: bili_api::FavFolder {
-                id: 11,
-                title: "默认收藏夹".into(),
-                intro: String::new(),
-                cover: String::new(),
-                media_count: 5,
-                attr: 0,
-                mtime: 0,
-            },
-            faved: false,
-        }]);
-        assert!(!fav.spinner.is_spinning());
+        // Exercise mapped transitions: loading -> error -> loading -> list.
+        fav.show_error("加载收藏夹失败：网络连接超时，请检查网络环境后重试（多行错误文本测试）");
+        assert_eq!(fav_dlg.default_response().as_deref(), Some(CANCEL));
+        pump_ms(260);
+        fav.show_loading();
+        pump_ms(260);
+
+        // Check natural height match for 1, 4, and 6 folders.
+        for count in [1usize, 4, 6] {
+            let folders: Vec<_> = (0..count)
+                .map(|i| make_folder(10 + i as i64, &format!("收藏夹 {}", i + 1)))
+                .collect();
+            fav.show_list(folders);
+            pump_ms(260);
+            let measured_loading = build_fav_skeleton_page(
+                current_skeleton_spec(identity_gen).0,
+                current_skeleton_spec(identity_gen).1,
+                current_skeleton_spec(identity_gen).2,
+                scroll_min_h,
+            );
+            let load_h = measured_loading
+                .measure(gtk4::Orientation::Vertical, FAV_FORM_WIDTH)
+                .1;
+            let list_h = list_page
+                .measure(gtk4::Orientation::Vertical, FAV_FORM_WIDTH)
+                .1;
+            assert_eq!(
+                load_h, list_h,
+                "count={count}: skeleton={load_h}, list={list_h}"
+            );
+            if count == 4 {
+                let cold_h = loading_page
+                    .measure(gtk4::Orientation::Vertical, FAV_FORM_WIDTH)
+                    .1;
+                assert_eq!(
+                    cold_h, list_h,
+                    "cold-start skeleton={cold_h}, list(4)={list_h}"
+                );
+            }
+        }
         assert_eq!(fav_dlg.default_width(), FAV_DIALOG_WIDTH);
         assert_eq!(fav_dlg.default_response().as_deref(), Some(CONFIRM));
         assert!(fav.add_row.parent().is_some());
@@ -1162,8 +1564,12 @@ mod tests {
         assert!(fav.entry_row.parent().is_none());
 
         fav.show_error("加载失败");
-        assert!(!fav.spinner.is_spinning());
         assert_eq!(fav_dlg.default_response().as_deref(), Some(CANCEL));
+        let cached = LAST_FAV_GEOMETRY
+            .with(|slot| slot.get())
+            .expect("geometry cached");
+        assert_eq!(cached.identity_gen, identity_gen);
+        assert_eq!(cached.folder_count, 6);
         fav_dlg.close();
         parent.close();
     }

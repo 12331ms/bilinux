@@ -215,6 +215,10 @@ pub const DIALOG_ERROR_ROW: &str = "bilinux-dialog-error-row";
 /// Single-selection boxed-list (copy/move target folder picker) and trailing checkmark.
 pub const DIALOG_SINGLE_LIST: &str = "bilinux-dialog-single-list";
 pub const DIALOG_CHECK: &str = "bilinux-dialog-check";
+/// Static loading skeleton placeholders in the favourite dialog.
+pub const FAV_SKELETON_CHECK: &str = "bilinux-fav-skeleton-check";
+pub const FAV_SKELETON_BAR: &str = "bilinux-fav-skeleton-bar";
+pub const FAV_SKELETON_SUB: &str = "bilinux-fav-skeleton-sub";
 /// Secondary irreversible-action note below confirm dialog body.
 pub const CONFIRM_WARN: &str = "bilinux-confirm-warn";
 /// Focus ring overlay on the dynamic repost input container (stacked with [`REPLY_INPUT`]).
@@ -3836,6 +3840,18 @@ list.{DIALOG_SINGLE_LIST} > row:selected:hover {{
 .{DIALOG_CHECK} {{
   color: var(--accent-color);
 }}
+.{FAV_SKELETON_CHECK} {{
+  border-radius: var(--bilinux-radius-sm);
+  background-color: var(--bilinux-fill-select);
+}}
+.{FAV_SKELETON_BAR} {{
+  border-radius: var(--bilinux-radius-xs);
+  background-color: var(--bilinux-fill-select);
+}}
+.{FAV_SKELETON_SUB} {{
+  border-radius: var(--bilinux-radius-xs);
+  background-color: var(--bilinux-fill-hover);
+}}
 label.{CONFIRM_WARN} {{
   font-size: 12px;
   line-height: 16px;
@@ -5234,6 +5250,9 @@ mod tests {
             DIALOG_ERROR_ROW,
             DIALOG_SINGLE_LIST,
             DIALOG_CHECK,
+            FAV_SKELETON_CHECK,
+            FAV_SKELETON_BAR,
+            FAV_SKELETON_SUB,
             CONFIRM_WARN,
             DESTRUCTIVE_TEXT,
             REPOST_INPUT,
