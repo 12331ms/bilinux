@@ -72,6 +72,7 @@ glib-unix.workspace = true
 libc.workspace = true
 libloading.workspace = true
 tokio.workspace = true
+reqwest.workspace = true
 async-channel.workspace = true
 qrcode.workspace = true
 gif.workspace = true
@@ -80,6 +81,9 @@ serde.workspace = true
 serde_json.workspace = true
 pango.workspace = true
 pangocairo.workspace = true
+
+[dev-dependencies]
+wiremock.workspace = true
 
 [lints]
 workspace = true

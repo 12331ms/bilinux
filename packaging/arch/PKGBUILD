@@ -17,6 +17,7 @@ optdepends=(
 )
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('0f19ef60d6830dabceda9c3ed0c1f2e33af217d34b0029049ce8145969e8e7a1')
+options=('!lto')
 
 prepare() {
   cd "$pkgname-$pkgver"
@@ -28,6 +29,7 @@ build() {
   cd "$pkgname-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
+  export BILINUX_UPDATE_CHANNEL="${BILINUX_UPDATE_CHANNEL:-arch-pkgbuild}"
   cargo build --frozen --release -p bilinux
 }
 

@@ -98,6 +98,7 @@ mod subtitles;
 mod tab_open;
 mod theme;
 mod toasts;
+mod update_check;
 mod video_layout;
 mod vod;
 mod vod_selftest;

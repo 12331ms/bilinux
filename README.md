@@ -47,6 +47,28 @@ CPU 占用以单个逻辑核心为 100%。GPU 功耗为整张独显的读数，�
 
 ## 安装
 
+### 软件源安装（推荐，支持包管理器自动更新）
+
+配置一次官方静态软件源（说明页面见 <https://12331ms.github.io/bilinux/>）后，后续可通过系统包管理器自动获取新版本：
+
+- **Ubuntu 24.04 LTS / Ubuntu 26.04 / Debian 13 (Trixie)（APT）**
+
+  将下面命令中的 `<suite>` 替换为 `ubuntu24.04`、`ubuntu26.04` 或 `debian13`：
+
+  ```bash
+  sudo mkdir -p /etc/apt/keyrings
+  curl -fsSL https://12331ms.github.io/bilinux/gpg.asc | sudo tee /etc/apt/keyrings/bilinux.asc >/dev/null
+  curl -fsSL https://12331ms.github.io/bilinux/apt/bilinux-<suite>.sources | sudo tee /etc/apt/sources.list.d/bilinux.sources >/dev/null
+  sudo apt update && sudo apt install bilinux
+  ```
+
+- **Fedora 42（DNF）**（`mpv-libs` 需先启用 RPM Fusion Free）
+
+  ```bash
+  sudo curl -fsSL https://12331ms.github.io/bilinux/rpm/bilinux.repo -o /etc/yum.repos.d/bilinux.repo
+  sudo dnf install bilinux
+  ```
+
 ### 预编译安装包
 
 前往 [GitHub Releases](https://github.com/12331ms/bilinux/releases/latest) 下载对应发行版的最新安装包（可选同时下载 `SHA256SUMS` 校验完整性），在下载目录执行：
@@ -67,7 +89,16 @@ CPU 占用以单个逻辑核心为 100%。GPU 功耗为整张独显的读数，�
   sudo dnf install ./bilinux-*.x86_64.rpm
   ```
 
-- **Arch Linux / CachyOS / EndeavourOS**（克隆仓库后使用内置 `packaging/arch/PKGBUILD` 本地打包安装）
+- **Arch Linux / CachyOS / EndeavourOS（预编译 `.pkg.tar.zst` 或本地打包）**
+
+  直接下载预编译包安装：
+
+  ```bash
+  sha256sum -c --ignore-missing SHA256SUMS
+  sudo pacman -U ./bilinux-*-x86_64.pkg.tar.zst
+  ```
+
+  也可以克隆仓库后使用内置 `packaging/arch/PKGBUILD` 本地打包安装：
 
   ```bash
   cd packaging/arch

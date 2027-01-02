@@ -71,6 +71,7 @@ docker run --rm \
     -e HOST_UID="$(id -u)" \
     -e HOST_GID="$(id -g)" \
     -e RPM_DIST="$dist_tag" \
+    -e BILINUX_UPDATE_CHANNEL="${BILINUX_UPDATE_CHANNEL:-rpm}" \
     "$image" \
     bash -euo pipefail -c '
         rm -rf /target/generate-rpm
