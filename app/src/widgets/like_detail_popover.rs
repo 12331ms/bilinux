@@ -480,10 +480,8 @@ impl LikeDetailPopover {
         );
         assert_eq!(self.stack.visible_child_name().as_deref(), Some("list"));
         assert_eq!(self.items.n_items(), 1);
-        assert_eq!(
-            self.list.margin_bottom(),
-            super::grid_end::END_FOOTER_RESERVE
-        );
+        assert_eq!(self.list.margin_bottom(), 0);
+        assert!(self.list.has_css_class(theme::LIST_END_RESERVE));
         assert!(!self.spinning());
         self.list.emit_by_name::<()>("activate", &[&0u32]);
         assert!(self.popover.parent().is_none());

@@ -102,6 +102,7 @@ mod imp {
         pub(super) row_key: Cell<Option<(i32, u64, bool)>>,
         row_has_stats: Cell<bool>,
         pub(super) max_columns: Cell<u32>,
+        pub(super) bottom_reserve: Cell<i32>,
         pub(super) layout: Cell<Layout>,
         pub(super) active: RefCell<BTreeMap<usize, PoolSlot>>,
         pub(super) idle: RefCell<Vec<PoolSlot>>,
@@ -131,6 +132,7 @@ mod imp {
                 row_key: Cell::default(),
                 row_has_stats: Cell::default(),
                 max_columns: Cell::new(6),
+                bottom_reserve: Cell::default(),
                 layout: Cell::default(),
                 active: RefCell::default(),
                 idle: RefCell::default(),
@@ -299,7 +301,12 @@ mod imp {
 
             let page = f64::from(height);
             let mut row_h = f64::from(layout.row_height);
-            let mut upper = (n.div_ceil(layout.cols) as f64 * row_h).max(page);
+            let reserve = if n > 0 {
+                f64::from(self.bottom_reserve.get())
+            } else {
+                0.0
+            };
+            let mut upper = (n.div_ceil(layout.cols) as f64 * row_h + reserve).max(page);
             let vadj = self.vadjustment.borrow().clone();
             let value = vadj.as_ref().map_or(0.0, gtk4::Adjustment::value);
             layout.scroll_y = layout.anchored_scroll(old, value).clamp(0.0, upper - page);
@@ -325,7 +332,7 @@ mod imp {
                     if h > layout.row_height {
                         layout.row_height = h;
                         row_h = f64::from(layout.row_height);
-                        upper = (n.div_ceil(layout.cols) as f64 * row_h).max(page);
+                        upper = (n.div_ceil(layout.cols) as f64 * row_h + reserve).max(page);
                         layout.scroll_y =
                             layout.anchored_scroll(old, value).clamp(0.0, upper - page);
                         self.layout.set(layout);
@@ -483,6 +490,17 @@ impl FeedGridView {
         }
     }
 
+    pub fn set_bottom_reserve(&self, px: i32) {
+        let px = px.max(0);
+        if self.imp().bottom_reserve.replace(px) != px {
+            self.queue_allocate();
+        }
+    }
+
+    pub fn bottom_reserve(&self) -> i32 {
+        self.imp().bottom_reserve.get()
+    }
+
     pub fn focused_card(&self) -> Option<FeedCard> {
         self.focus_child().and_downcast()
     }
@@ -547,7 +565,8 @@ impl FeedGridView {
                     layout.row_height = old.row_height;
                     let page = f64::from(height);
                     let row_h = f64::from(layout.row_height);
-                    let upper = (n.div_ceil(layout.cols) as f64 * row_h).max(page);
+                    let reserve = f64::from(imp.bottom_reserve.get());
+                    let upper = (n.div_ceil(layout.cols) as f64 * row_h + reserve).max(page);
                     layout.scroll_y = layout.anchored_scroll(old, value).clamp(0.0, upper - page);
                     let range = layout.range(n, page, row_h);
                     // Rebind exiting slots into entering slots before LAYOUT runs

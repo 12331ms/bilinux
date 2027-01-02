@@ -1315,10 +1315,8 @@ mod tests {
             .child()
             .and_downcast::<gtk4::GridView>()
             .expect("direct grid child");
-        assert_eq!(
-            populated_grid.margin_bottom(),
-            crate::widgets::grid_end::END_FOOTER_RESERVE
-        );
+        assert_eq!(populated_grid.margin_bottom(), 0);
+        assert!(populated_grid.has_css_class(crate::theme::LIST_END_RESERVE));
     }
 
     #[test]

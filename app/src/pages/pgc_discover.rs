@@ -1308,9 +1308,12 @@ mod tests {
         assert!(discover.rank.active.get());
         assert!(!discover.recommend.active.get());
         assert!(!discover.rank.status_spinner.is_spinning());
-        assert_eq!(
-            discover.rank.grid.margin_bottom(),
-            crate::widgets::grid_end::END_FOOTER_RESERVE
+        assert_eq!(discover.rank.grid.margin_bottom(), 0);
+        assert!(
+            discover
+                .rank
+                .grid
+                .has_css_class(crate::theme::LIST_END_RESERVE)
         );
         discover.rank_drop.set_selected(1);
         assert!(discover.rank_drop.has_css_class(crate::theme::FILTER_SET));

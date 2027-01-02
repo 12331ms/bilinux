@@ -1707,8 +1707,9 @@ mod tests {
             assert!(list.is_single_click_activate());
             assert!(page.tab(kind).status.has_css_class(theme::STATUS_PAGE));
             assert!(page.tab(kind).retry_btn.has_css_class(theme::STATUS_PILL));
+            assert_eq!(list.margin_bottom(), 0);
             assert_eq!(
-                list.margin_bottom(),
+                list.bottom_reserve(),
                 crate::widgets::grid_end::END_FOOTER_RESERVE
             );
         }
@@ -1722,8 +1723,9 @@ mod tests {
         assert!(!sys_list.is_single_click_activate());
         assert!(page.sys_tab.status.has_css_class(theme::STATUS_PAGE));
         assert!(page.sys_tab.retry_btn.has_css_class(theme::STATUS_PILL));
+        assert_eq!(sys_list.margin_bottom(), 0);
         assert_eq!(
-            sys_list.margin_bottom(),
+            sys_list.bottom_reserve(),
             crate::widgets::grid_end::END_FOOTER_RESERVE
         );
 
@@ -2441,6 +2443,113 @@ mod tests {
             assert!(!idle_whisper.spinners_spinning());
             idle_win.close();
             drain();
+        }
+
+        // Scrollable notification list and whisper session list keep full viewport
+        // bounds after reaching "没有更多了" and scrolling back up.
+        {
+            page.on_tab(MsgTab::Reply);
+            let reply_tab = page.tab(MsgKind::Reply);
+            reply_tab.items.remove_all();
+            reply_tab.model.borrow_mut().restart();
+            let ticket = reply_tab.model.borrow_mut().begin_load().unwrap();
+            page.on_loaded(
+                MsgKind::Reply,
+                ticket,
+                MsgPage {
+                    items: (1..=30).map(|id| fixture(id, false)).collect(),
+                    next: None,
+                },
+            );
+            tick_layout(160);
+            let reply_list = list_from(&reply_tab.list_end);
+            let reply_scroll = reply_tab
+                .list_end
+                .widget()
+                .child()
+                .and_downcast::<gtk4::ScrolledWindow>()
+                .unwrap();
+            let reply_max = (reply_tab.vadj.upper() - reply_tab.vadj.page_size()).max(0.0);
+            assert!(reply_max > 200.0);
+            reply_tab.vadj.set_value(reply_max);
+            tick_layout(120);
+            assert_eq!(reply_list.margin_bottom(), 0);
+            assert!(reply_tab.list_end.footer().is_visible());
+            let rb_bot = reply_list.compute_bounds(&reply_scroll).unwrap();
+            assert!((rb_bot.y() + rb_bot.height() - reply_scroll.height() as f32).abs() <= 1.0);
+            reply_tab.vadj.set_value(0.0);
+            tick_layout(120);
+            assert_eq!(reply_list.margin_bottom(), 0);
+            assert!(!reply_tab.list_end.footer().is_visible());
+            let rb_top = reply_list.compute_bounds(&reply_scroll).unwrap();
+            assert!((rb_top.y() + rb_top.height() - reply_scroll.height() as f32).abs() <= 1.0);
+
+            page.on_tab(MsgTab::Whisper);
+            page.whisper.seed_sessions_for_test(WhisperSessionPage {
+                sessions: (1..=30)
+                    .map(|id| WhisperSession {
+                        talker_id: 9500 + id,
+                        session_type: 1,
+                        top_ts: 0,
+                        is_follow: true,
+                        is_dnd: false,
+                        session_ts: 1_700_000_000_000_000 - id,
+                        ack_seqno: 1,
+                        max_seqno: 1,
+                        unread_count: 0,
+                        biz_msg_unread_count: 0,
+                        system_msg_type: 0,
+                        account_info: None,
+                        last_msg: None,
+                        live_status: 0,
+                    })
+                    .collect(),
+                has_more: false,
+                next_end_ts: None,
+            });
+            tick_layout(160);
+            let w_parts =
+                crate::pages::settings::tests::descendants(page.whisper.widget().upcast_ref());
+            let sess_list = w_parts
+                .iter()
+                .find(|w| w.has_css_class(theme::WHISPER_SESSION_LIST))
+                .and_then(|w| w.downcast_ref::<VirtualListView>())
+                .expect("whisper session list");
+            let sess_scroll = sess_list
+                .parent()
+                .and_downcast::<gtk4::ScrolledWindow>()
+                .expect("whisper session scroll");
+            let sess_vadj = sess_scroll.vadjustment();
+            let sess_max = (sess_vadj.upper() - sess_vadj.page_size()).max(0.0);
+            assert!(sess_max > 200.0);
+            let sess_overlay = sess_scroll
+                .parent()
+                .and_downcast::<gtk4::Overlay>()
+                .expect("whisper session overlay");
+            let sess_footer = {
+                let mut found = None;
+                let mut c = sess_overlay.first_child();
+                while let Some(w) = c {
+                    if w.has_css_class(theme::LIST_END) {
+                        found = Some(w);
+                        break;
+                    }
+                    c = w.next_sibling();
+                }
+                found.expect("whisper session end footer")
+            };
+            sess_vadj.set_value(sess_max);
+            tick_layout(120);
+            assert_eq!(sess_list.margin_bottom(), 0);
+            assert!(sess_footer.is_visible());
+            let sb_bot = sess_list.compute_bounds(&sess_scroll).unwrap();
+            assert!((sb_bot.y() + sb_bot.height() - sess_scroll.height() as f32).abs() <= 1.0);
+            sess_vadj.set_value(0.0);
+            tick_layout(120);
+            assert_eq!(sess_list.margin_bottom(), 0);
+            assert!(!sess_footer.is_visible());
+            let sb_top = sess_list.compute_bounds(&sess_scroll).unwrap();
+            assert!((sb_top.y() + sb_top.height() - sess_scroll.height() as f32).abs() <= 1.0);
         }
 
         page.set_logged_in(false);

@@ -27,7 +27,7 @@
 - 专栏（`article_css()`，零写死色与 `box-shadow`/`transition`）：`ARTICLE_*`（含 `LIST_*`、`FORMULA_INVERT/COLORED` 随深浅重载；见 article-page）。
 - 搜索页（`search_css()`，零写死色）：`SEARCH_WORD*`（单列记录行高 40px、`md` 圆角、透明底与悬停反馈）、`SEARCH_HOT_*`、`USER_CARD` / `USER_LEVEL`、`UP_CARD` / `UP_VIDEO`；搜索与 `@` 联想共用 `MENTION_POPUP` / `MENTION_ROW` 及 `.bilinux-mention-row.bilinux-reply-highlight`。
 - 直播 tab（`theme.rs`）：`LIVE_RING`、`LIVE_FOLLOW*`、`LIVE_SLOT*`、`LIVE_MORE_DOT`（见 live-discover、live-follow-strip）。
-- 筛选条、页脚与状态页：`FILTER_BAR*`、`FILTER_DROP`、`FILTER_SET`、`WEEKLY_DROP`、`LIST_END`、`STATUS_PAGE`、`STATUS_PILL`（见 filter-bar）。
+- 筛选条、页脚与状态页：`FILTER_BAR*`、`FILTER_DROP`、`FILTER_SET`、`WEEKLY_DROP`、`LIST_END`、`LIST_END_RESERVE`、`STATUS_PAGE`、`STATUS_PILL`（见 filter-bar）。
 - 未读计数（`common_buttons_css()`）：`RAIL_BADGE`、`CHIP_BADGE`、`WHISPER_UNREAD_BADGE` 使用主题语义红底和对应前景色，单个数字 18×18 正圆，`UNREAD_MULTI` 两位数左右各留 5px，`UNREAD_WIDE` 的 `99+` 各留 4px。红点 `MSG_UNREAD_DOT`、`WHISPER_BIZ_DOT`、`UP_DOT` 使用同一底色。
 - 通用顶栏与芯片：`ICON_BTN`（32×32 flat）、`CHIP_BTN`（32 高选中 `--bilinux-fill-select`）、`CHIP_BADGE`；导航轨 `RAIL_*` 见 rail；外壳 `SHELL_*` / `PAGE_*` 见 page-chrome。
 - 空间 `SPACE_*` / `CHIP_COUNT`（space-page）；合集 `COLLECTION_TAG*`（space-seasons）；资料库 `LIBRARY_*` / `FAV_*`（fav-page、library-pages）；账户 `QR_*` / `ACCOUNT_*` / `ERROR_*` / `OVERVIEW_TILE`（mine-overview）。
