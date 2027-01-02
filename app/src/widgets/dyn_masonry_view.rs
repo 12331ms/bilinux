@@ -310,6 +310,7 @@ mod imp {
         pub(super) inner: RefCell<MasonryInner>,
         pub(super) pending_scroll: Cell<Option<f64>>,
         pub(super) pending_focus: Cell<Option<usize>>,
+        pub(super) bottom_reserve: Cell<i32>,
     }
 
     #[glib::object_subclass]
@@ -342,6 +343,7 @@ mod imp {
                 }),
                 pending_scroll: Cell::new(None),
                 pending_focus: Cell::new(None),
+                bottom_reserve: Cell::new(0),
             }
         }
     }
@@ -561,9 +563,17 @@ mod imp {
                     }
                 }
 
+                let reserve = if items.as_ref().is_some_and(|m| m.n_items() > 0) {
+                    self.bottom_reserve.get()
+                } else {
+                    0
+                };
+
                 if let (Some(items_ref), Some(cache_ref)) = (items.as_ref(), cache.as_ref()) {
                     for _pass in 0..2 {
-                        let max_scroll = f64::from((inner.layout.total_height() - height).max(0));
+                        let max_scroll = f64::from(
+                            (inner.layout.total_height().saturating_add(reserve) - height).max(0),
+                        );
                         scroll_y = scroll_y.clamp(0.0, max_scroll);
                         inner.layout.visible_indices(
                             scroll_y,
@@ -632,7 +642,9 @@ mod imp {
                         };
 
                         scroll_y = (scroll_y + scroll_delta).max(0.0);
-                        let max_scroll = f64::from((inner.layout.total_height() - height).max(0));
+                        let max_scroll = f64::from(
+                            (inner.layout.total_height().saturating_add(reserve) - height).max(0),
+                        );
                         scroll_y = scroll_y.clamp(0.0, max_scroll);
                         if max_abs_diff == 0 && scroll_delta.abs() < 0.5 {
                             break;
@@ -668,7 +680,7 @@ mod imp {
                 }
 
                 (
-                    inner.layout.total_height(),
+                    inner.layout.total_height().saturating_add(reserve),
                     card_to_focus,
                     deferred_hide,
                     deferred_unparent,
@@ -806,6 +818,17 @@ impl DynMasonryView {
 
     pub fn max_columns(&self) -> u8 {
         self.imp().inner.borrow().layout.max_columns()
+    }
+
+    pub fn set_bottom_reserve(&self, px: i32) {
+        let px = px.max(0);
+        if self.imp().bottom_reserve.replace(px) != px {
+            self.queue_allocate();
+        }
+    }
+
+    pub fn bottom_reserve(&self) -> i32 {
+        self.imp().bottom_reserve.get()
     }
 
     fn item_at(&self, index: usize) -> Option<DynObject> {
@@ -1451,11 +1474,13 @@ mod tests {
 
         // 7. GridEndOverlay integration.
         end_overlay.set_end(true, true);
-        assert_eq!(view.margin_bottom(), END_FOOTER_RESERVE);
+        assert_eq!(view.margin_bottom(), 0);
+        assert_eq!(view.bottom_reserve(), END_FOOTER_RESERVE);
         vadj.set_value((vadj.upper() - vadj.page_size()).max(0.0));
         pump_ms(120);
         end_overlay.set_end(false, false);
         assert_eq!(view.margin_bottom(), 0);
+        assert_eq!(view.bottom_reserve(), 0);
 
         // 8. Reset clears active cards and layout cleanly.
         items.remove_all();

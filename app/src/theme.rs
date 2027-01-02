@@ -415,6 +415,7 @@ pub const LIVE_SLOT: &str = "bilinux-live-slot";
 pub const LIVE_SLOT_NAME: &str = "bilinux-live-slot-name";
 pub const LIVE_MORE_DOT: &str = "bilinux-live-more-dot";
 pub const LIST_END: &str = "bilinux-list-end";
+pub const LIST_END_RESERVE: &str = "bilinux-list-end-reserve";
 pub const STATUS_PAGE: &str = "bilinux-status-page";
 pub const STATUS_PILL: &str = "bilinux-status-pill";
 /// "Has new dynamics" dot on a UP avatar of the dynamics UP strip
@@ -2724,6 +2725,17 @@ button.{LIVE_SLOT}:active {{
   line-height: 22px;
   padding: 16px 0 24px;
   color: color-mix(in srgb, currentColor 65%, transparent);
+}}
+.{LIST_END_RESERVE},
+listview.{LIST_END_RESERVE},
+gridview.{LIST_END_RESERVE} {{
+  padding-bottom: 54px;
+}}
+listview.{LIBRARY_LIST}.{LIST_END_RESERVE} {{
+  padding-bottom: 62px;
+}}
+listview.{MSG_LIKE_LIST}.{LIST_END_RESERVE} {{
+  padding-bottom: 66px;
 }}
 statuspage.{STATUS_PAGE} > scrolledwindow > viewport > box > clamp > box > .icon {{
   -gtk-icon-size: 64px;

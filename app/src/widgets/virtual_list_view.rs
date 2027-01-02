@@ -103,6 +103,7 @@ struct Layout {
     scroll: f64,
     page: f64,
     n: usize,
+    bottom_reserve: i32,
 }
 
 impl Layout {
@@ -132,12 +133,15 @@ impl Layout {
     }
 
     fn max_scroll(&self) -> f64 {
+        if self.n == 0 {
+            return 0.0;
+        }
         let total = if self.uniform > 0 {
             self.n.div_ceil(self.columns.count) as f64 * f64::from(self.uniform)
         } else {
             self.heights.prefix(self.n) as f64
         };
-        (total - self.page).max(0.0)
+        (total + f64::from(self.bottom_reserve) - self.page).max(0.0)
     }
 
     fn range(&self, y: f64, overscan: f64) -> Range<usize> {
@@ -442,7 +446,12 @@ mod imp {
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
             let obj = self.obj();
-            for row in obj.visible_rows() {
+            let (pad_top, pad_bottom) = obj.compute_bounds(&*obj).map_or((0.0, 0.0), |b| {
+                let top = f64::from(-b.y()).max(0.0);
+                let bottom = (f64::from(b.y() + b.height()) - f64::from(obj.height())).max(0.0);
+                (top, bottom)
+            });
+            for row in obj.paint_rows(pad_top, pad_bottom) {
                 obj.snapshot_child(&row, snapshot);
             }
         }
@@ -604,6 +613,51 @@ impl VirtualListView {
             .filter(|(i, _)| l.top(**i) < l.scroll + l.page)
             .map(|(_, slot)| slot.row.clone())
             .collect()
+    }
+
+    fn paint_rows(&self, pad_top: f64, pad_bottom: f64) -> Vec<gtk4::Widget> {
+        let imp = self.imp();
+        let l = imp.layout.borrow();
+        if l.width <= 0 || l.n == 0 || (l.uniform == 0 && l.heights.values.is_empty()) {
+            return vec![];
+        }
+        let min_y = l.scroll - pad_top;
+        let bot_y = l.scroll + l.page + pad_bottom;
+        let start = l.index(min_y.max(0.0));
+        let end = (l.index(bot_y) + l.columns.count).min(l.n);
+        imp.active
+            .borrow()
+            .range(start..end)
+            .filter(|(i, _)| {
+                let top = l.top(**i);
+                top + f64::from(l.height(**i)) > min_y && top < bot_y
+            })
+            .map(|(_, slot)| slot.row.clone())
+            .collect()
+    }
+
+    pub fn set_bottom_reserve(&self, px: i32) {
+        let px = px.max(0);
+        let mut l = self.imp().layout.borrow_mut();
+        if l.bottom_reserve != px {
+            l.bottom_reserve = px;
+            drop(l);
+            self.queue_allocate();
+        }
+    }
+
+    pub fn bottom_reserve(&self) -> i32 {
+        self.imp().layout.borrow().bottom_reserve
+    }
+
+    #[cfg(test)]
+    pub(super) fn paint_rows_for_test(&self) -> Vec<gtk4::Widget> {
+        let (pad_top, pad_bottom) = self.compute_bounds(self).map_or((0.0, 0.0), |b| {
+            let top = f64::from(-b.y()).max(0.0);
+            let bottom = (f64::from(b.y() + b.height()) - f64::from(self.height())).max(0.0);
+            (top, bottom)
+        });
+        self.paint_rows(pad_top, pad_bottom)
     }
 
     fn items_changed(&self, pos: usize, removed: usize, added: usize) {
