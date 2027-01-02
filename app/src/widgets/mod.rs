@@ -9,6 +9,7 @@ pub mod collection_card;
 pub mod cover_picture;
 pub mod creator_button;
 pub mod danmaku_overlay;
+pub mod detached_stack;
 pub mod dm_sdf;
 pub mod dm_surface;
 pub mod dyn_action_row;
@@ -27,6 +28,7 @@ pub mod fans_card;
 pub mod fav_card;
 pub mod fav_folder_card;
 pub mod feed_card;
+pub mod feed_grid_view;
 pub mod filter_bar;
 pub mod follow_card;
 pub mod force_commit;
@@ -71,9 +73,17 @@ pub mod vertical_tab_bar;
 pub mod video_area;
 pub mod video_offload;
 pub mod video_surface;
+pub mod virtual_grid_view;
+pub mod virtual_list_view;
 pub mod whisper_composer;
 pub mod whisper_msg_row;
 pub mod whisper_session_row;
 pub mod whisper_view;
 pub mod wrap_box;
 pub mod zoom_bin;
+
+fn set_label_if_changed(label: &gtk4::Label, text: &str) {
+    if label.label() != text {
+        label.set_label(text);
+    }
+}

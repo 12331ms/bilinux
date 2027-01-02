@@ -550,6 +550,7 @@ impl DynCard {
         actions: Option<&Rc<DynActions>>,
     ) {
         let imp = self.imp();
+        imp.stop_motion();
         if let Some(popover) = imp.popover.borrow().as_ref() {
             popover.popdown();
         }

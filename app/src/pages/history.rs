@@ -40,9 +40,9 @@ use crate::tab_open::TabOpenHooks;
 use crate::vod::{self, VodRequest};
 use crate::widgets::chips::group_chip;
 use crate::widgets::history_card::{
-    BUSY, HistoryDateBucket, HistoryObject, HistorySectionModel, bind_history_row,
+    BUSY, HistoryObject, HistorySectionModel, HistorySlot, bind_history_row,
 };
-use crate::widgets::library_row::LibraryRow;
+use crate::widgets::virtual_list_view::{HeightMode, VirtualListView};
 
 /// Consecutive all-duplicate (or empty) batches after which pagination
 /// stops. The server empty page is the primary end detector.
@@ -112,7 +112,7 @@ impl HistoryModel {
             total: None,
             end: false,
             empty_streak: 0,
-            scroll: ScrollTrigger::new(),
+            scroll: ScrollTrigger::with_lookahead(2.5),
             keyword: String::new(),
             kind: HistoryKind::All,
         }
@@ -272,7 +272,7 @@ impl HistoryModel {
         self.total = None;
         self.end = false;
         self.empty_streak = 0;
-        self.scroll = ScrollTrigger::new();
+        self.scroll = ScrollTrigger::with_lookahead(2.5);
     }
 
     /// Near-bottom scroll trigger with hysteresis (see [`ScrollTrigger`]).
@@ -288,6 +288,10 @@ impl HistoryModel {
 
     pub fn end(&self) -> bool {
         self.end
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.phase == HistoryPhase::Loading
     }
 }
 
@@ -353,8 +357,7 @@ pub struct HistoryPage {
     status: adw::StatusPage,
     status_spinner: gtk4::Spinner,
     retry_btn: gtk4::Button,
-    #[cfg(test)]
-    grid: gtk4::ListView,
+    list: VirtualListView,
     items: HistorySectionModel,
     vadj: gtk4::Adjustment,
 }
@@ -446,17 +449,17 @@ impl HistoryPage {
 
         let search_entry = crate::widgets::search_entry::new("搜索观看记录，回车");
         let search_clamp = crate::widgets::search_entry::clamp(&search_entry);
+        search_clamp.set_valign(gtk4::Align::Center);
         header.set_title_widget(Some(&search_clamp));
 
         let items = HistorySectionModel::new();
         let handlers = Rc::new(RefCell::new(Handlers::default()));
-        let grid = build_history_list(&items, &cache, &handlers, tab_open);
+        let list = build_history_list(&items, &cache, &handlers, tab_open);
         let scrolled = gtk4::ScrolledWindow::new();
-        crate::widgets::smooth_scroll::install(&scrolled);
         let clamp = adw::ClampScrollable::builder()
             .maximum_size(880)
             .tightening_threshold(880)
-            .child(&grid)
+            .child(&list)
             .build();
         scrolled.set_child(Some(&clamp));
         scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
@@ -506,11 +509,24 @@ impl HistoryPage {
             status,
             status_spinner,
             retry_btn: retry_btn.clone(),
-            #[cfg(test)]
-            grid,
+            list,
             items,
             vadj,
         });
+
+        {
+            let weak = Rc::downgrade(&this);
+            crate::widgets::smooth_scroll::install_paginated(&scrolled, move || {
+                let Some(page) = weak
+                    .upgrade()
+                    .filter(|page| page.stack.visible_child_name().as_deref() == Some("list"))
+                else {
+                    return false;
+                };
+                page.load_page();
+                page.model.borrow().is_loading()
+            });
+        }
 
         {
             let this_weak = Rc::downgrade(&this);
@@ -1197,6 +1213,9 @@ impl HistoryPage {
             self.park_focus();
         }
         self.items.remove_at(orig_idx);
+        if orig_idx < self.items.n_items() {
+            self.list.rebind_position(orig_idx);
+        }
         self.pending_removes.borrow_mut().insert(kid.to_owned());
         let pending = crate::toasts::PendingRemoval::new(&self.pending_removes, kid.to_owned());
         if self.items.n_items() == 0 {
@@ -1252,8 +1271,11 @@ impl HistoryPage {
         {
             return;
         }
-        self.items
-            .insert_at(orig_idx.min(self.items.n_items()), obj.clone());
+        let pos = orig_idx.min(self.items.n_items());
+        self.items.insert_at(pos, obj.clone());
+        if pos + 1 < self.items.n_items() {
+            self.list.rebind_position(pos + 1);
+        }
         self.status_spinner.stop();
         self.stack.set_visible_child_name("list");
     }
@@ -1278,6 +1300,9 @@ impl HistoryPage {
                 .is_some_and(|obj| obj.item().delete_kid().as_deref() == Some(kid))
         }) {
             self.items.remove_at(i);
+            if i < self.items.n_items() {
+                self.list.rebind_position(i);
+            }
         }
     }
 
@@ -1355,29 +1380,29 @@ fn build_history_list(
     cache: &Rc<CoverCache>,
     handlers: &Rc<RefCell<Handlers>>,
     tab_open: Option<TabOpenHooks>,
-) -> gtk4::ListView {
+) -> VirtualListView {
     let has_tab_open = tab_open.is_some();
-    let selection = gtk4::NoSelection::new(Some(items.clone()));
-    let factory = gtk4::SignalListItemFactory::new();
-    factory.connect_setup({
-        let handlers = Rc::clone(handlers);
-        move |_, object| {
-            let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-                return;
-            };
-            let row = LibraryRow::new();
-            if let Some(hooks) = &tab_open {
-                row.set_tab_open(hooks.clone());
-            }
-            let weak_item = list_item.downgrade();
-            watch_history_busy(list_item, BUSY);
-            {
-                let handlers = Rc::clone(&handlers);
-                row.connect_action_clicked(move |_| {
-                    let Some(list_item) = weak_item.upgrade() else {
-                        return;
-                    };
-                    let Some(item) = list_item.item().and_downcast::<HistoryObject>() else {
+    let list = VirtualListView::new(
+        items,
+        HeightMode::Variable {
+            estimated_height: 106,
+        },
+        true,
+    );
+    list.add_css_class(crate::theme::LIBRARY_LIST);
+    {
+        let cache = Rc::clone(cache);
+        let items = items.clone();
+        let remove_handlers = Rc::clone(handlers);
+        list.set_factory(
+            move |binding| {
+                let slot = HistorySlot::new();
+                if let Some(hooks) = &tab_open {
+                    slot.row().set_tab_open(hooks.clone());
+                }
+                let handlers = Rc::clone(&remove_handlers);
+                slot.row().connect_action_clicked(move |_| {
+                    let Some(item) = binding.item::<HistoryObject>() else {
                         return;
                     };
                     let Some(kid) = item.item().delete_kid() else {
@@ -1387,111 +1412,49 @@ fn build_history_list(
                         remove(&item, &kid);
                     }
                 });
-            }
-            list_item.set_child(Some(&row));
-        }
-    });
-    {
-        let cache = Rc::clone(cache);
-        let items = items.clone();
-        factory.connect_bind(move |_, object| {
-            let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-                return;
-            };
-            let Some(row) = list_item.child().and_downcast::<LibraryRow>() else {
-                return;
-            };
-            let Some(history_object) = list_item.item().and_downcast::<HistoryObject>() else {
-                return;
-            };
-            let view_time = items.format_view_time(history_object.item().view_at);
-            bind_history_row(&history_object, &row, &cache, &view_time);
-            row.set_bound_tab(crate::tab_open::spec_from_history_item(
-                history_object.item(),
-            ));
-        });
+                slot
+            },
+            move |slot: &HistorySlot, history_object: &HistoryObject, binding| {
+                let view_time = items.format_view_time(history_object.item().view_at);
+                bind_history_row(history_object, slot.row(), &cache, &view_time);
+                slot.row()
+                    .set_bound_tab(crate::tab_open::spec_from_history_item(
+                        history_object.item(),
+                    ));
+                let weak_row = slot.row().downgrade();
+                binding.watch(
+                    history_object.connect_notify_local(Some(BUSY), move |object, _| {
+                        if let Some(row) = weak_row.upgrade() {
+                            row.set_action_busy(object.busy());
+                        }
+                    }),
+                );
+                let header = binding
+                    .position()
+                    .filter(|&pos| items.is_section_start(pos))
+                    .and_then(|pos| {
+                        items
+                            .bucket_at(pos)
+                            .map(|bucket| (HistorySectionModel::section_title(bucket), pos == 0))
+                    });
+                slot.set_section_header(header);
+            },
+            HistorySlot::unbind,
+        );
     }
-    factory.connect_unbind(|_, object| {
-        let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-            return;
-        };
-        if let Some(row) = list_item.child().and_downcast::<LibraryRow>() {
-            row.unbind();
-        }
-    });
-    let list = gtk4::ListView::new(Some(selection), Some(factory));
-    list.set_single_click_activate(true);
-    list.add_css_class(crate::theme::LIBRARY_LIST);
     if has_tab_open {
-        crate::tab_open::install_list_menu_keys::<LibraryRow>(&list, |row| {
-            row.popup_tab_menu(None);
-        });
+        list.set_menu(|slot: &HistorySlot| slot.row().popup_tab_menu(None));
     }
     let handlers = Rc::clone(handlers);
     list.connect_activate(move |list, position| {
-        let Some(item) = list
-            .model()
-            .and_then(|model| model.item(position))
-            .and_downcast::<HistoryObject>()
-        else {
+        let Some(item) = list.model().item(position).and_downcast::<HistoryObject>() else {
             return;
         };
         if let Some(open) = handlers.borrow().on_activate.clone() {
             open(&item);
         }
     });
-    let header_factory = gtk4::SignalListItemFactory::new();
-    header_factory.connect_setup(|_, object| {
-        if let Some(header) = object.downcast_ref::<gtk4::ListHeader>() {
-            let label = gtk4::Label::builder()
-                .xalign(0.0)
-                .css_classes([crate::theme::LIBRARY_SECTION_HEADER])
-                .build();
-            header.set_child(Some(&label));
-        }
-    });
-    {
-        let items = items.clone();
-        header_factory.connect_bind(move |_, object| {
-            let Some(header) = object.downcast_ref::<gtk4::ListHeader>() else {
-                return;
-            };
-            let Some(label) = header.child().and_downcast::<gtk4::Label>() else {
-                return;
-            };
-            let start = header.start();
-            let title = match items.bucket_at(start) {
-                Some(HistoryDateBucket::Today) => "今天",
-                Some(HistoryDateBucket::Yesterday) => "昨天",
-                _ => "更早",
-            };
-            label.set_label(title);
-            if start == 0 {
-                label.add_css_class(crate::theme::LIBRARY_SECTION_FIRST);
-            } else {
-                label.remove_css_class(crate::theme::LIBRARY_SECTION_FIRST);
-            }
-        });
-    }
-    list.set_header_factory(Some(&header_factory));
     list
-}
-
-fn watch_history_busy(list_item: &gtk4::ListItem, property: &str) {
-    let weak = list_item.downgrade();
-    gtk4::ListItem::this_expression("item")
-        .chain_property::<HistoryObject>(property)
-        .watch(Some(list_item), move || {
-            let Some(list_item) = weak.upgrade() else {
-                return;
-            };
-            if let (Some(row), Some(object)) = (
-                list_item.child().and_downcast::<LibraryRow>(),
-                list_item.item().and_downcast::<HistoryObject>(),
-            ) {
-                row.set_action_busy(object.busy());
-            }
-        });
 }
 
 #[cfg(test)]
@@ -2022,9 +1985,9 @@ mod tests {
         assert!(!page_ui.status_spinner.is_spinning());
         assert!(
             page_ui
-                .grid
+                .list
                 .parent()
-                .expect("grid parent")
+                .expect("list parent")
                 .is::<adw::ClampScrollable>()
         );
         let search_clamp = page_ui.search_entry.parent().expect("search clamp");
@@ -2083,8 +2046,8 @@ mod tests {
                 false,
             ),
         );
-        spin(20);
         let t2 = page_ui.model.borrow_mut().begin_load().expect("t2");
+        spin(20);
         page_ui.on_loaded(
             t2,
             page(vec![timed(3, now - 6 * 86_400), timed(4, now)], 4, 20, true),
@@ -2102,31 +2065,67 @@ mod tests {
         assert_eq!(page_ui.items.section(1), (1, 3));
         assert!(page_ui.pending_removes.borrow().is_empty());
         spin(900);
-        fn collect_section_headers(w: &gtk4::Widget, out: &mut Vec<(String, bool)>) {
+        fn collect_section_headers(
+            root: &gtk4::Widget,
+            w: &gtk4::Widget,
+            out: &mut Vec<(f32, String, bool)>,
+        ) {
             if let Some(lbl) = w.downcast_ref::<gtk4::Label>()
                 && lbl.has_css_class(crate::theme::LIBRARY_SECTION_HEADER)
+                && w.is_mapped()
             {
+                let y = lbl.compute_bounds(root).map_or(0.0, |b| b.y());
                 out.push((
+                    y,
                     lbl.label().to_string(),
                     lbl.has_css_class(crate::theme::LIBRARY_SECTION_FIRST),
                 ));
             }
             let mut c = w.first_child();
             while let Some(n) = c {
-                collect_section_headers(&n, out);
+                collect_section_headers(root, &n, out);
                 c = n.next_sibling();
             }
         }
-        let mut rendered_headers = Vec::new();
-        collect_section_headers(page_ui.grid.upcast_ref(), &mut rendered_headers);
+        let headers_in_order = |list: &VirtualListView| -> Vec<(String, bool)> {
+            let mut out = Vec::new();
+            let root = list.upcast_ref::<gtk4::Widget>();
+            collect_section_headers(root, root, &mut out);
+            out.sort_by(|a, b| a.0.total_cmp(&b.0));
+            out.into_iter()
+                .map(|(_, text, first)| (text, first))
+                .collect()
+        };
         assert_eq!(
-            rendered_headers,
+            headers_in_order(&page_ui.list),
             vec![
                 ("今天".to_owned(), true),
                 ("更早".to_owned(), false),
                 ("今天".to_owned(), false),
             ],
-            "GtkListHeader factory must render real section header labels"
+            "HistorySlot must render real section header labels in order"
+        );
+        // Removing head promotes the next row's section header to first; undo restores it.
+        let head = page_ui.find_object("archive_1").unwrap();
+        page_ui.start_remove(&head, "archive_1");
+        spin(20);
+        assert_eq!(
+            headers_in_order(&page_ui.list),
+            vec![("更早".to_owned(), true), ("今天".to_owned(), false)],
+            "removing head must promote the next section header to first"
+        );
+        let undo_head = crate::toasts::undo_toast_for_test(&toasts);
+        undo_head.emit_by_name::<()>("button-clicked", &[]);
+        undo_head.dismiss();
+        spin(20);
+        assert_eq!(
+            headers_in_order(&page_ui.list),
+            vec![
+                ("今天".to_owned(), true),
+                ("更早".to_owned(), false),
+                ("今天".to_owned(), false),
+            ],
+            "undoing head removal must restore section headers"
         );
         page_ui.remove_kid("archive_1");
         page_ui.remove_kid("archive_4");
@@ -2283,5 +2282,206 @@ mod tests {
             0,
             "GLib logged a CRITICAL during history model mutations"
         );
+    }
+
+    #[test]
+    #[ignore = "isolated Xvfb + xdotool; verifies smooth fast-scroll curve and header click blocking"]
+    fn history_fast_scroll_curve_widget_checks() {
+        use crate::pages::settings::tests::settle;
+        use adw::prelude::*;
+        use std::process::Command;
+
+        adw::init().expect("display");
+        crate::theme::install();
+        let settings = gtk4::Settings::default().expect("settings");
+        settings.set_gtk_enable_animations(true);
+
+        let client =
+            bili_api::Client::new(bili_api::ClientConfig::default()).expect("bili-api client");
+        let cache = CoverCache::new(client.clone());
+        let toasts = adw::ToastOverlay::new();
+        let page_ui = HistoryPage::new_offline(client, cache, toasts.clone());
+        let activations = Rc::new(Cell::new(0u32));
+        {
+            let count = Rc::clone(&activations);
+            page_ui.handlers.borrow_mut().on_activate = Some(Rc::new(move |_| {
+                count.set(count.get() + 1);
+            }));
+        }
+
+        let nav = adw::NavigationView::new();
+        nav.set_animate_transitions(false);
+        nav.push(page_ui.nav_page());
+        let title = format!("bilinux-history-scroll-{}", std::process::id());
+        let win = adw::ApplicationWindow::builder()
+            .title(&title)
+            .default_width(1200)
+            .default_height(1000)
+            .content(&toasts)
+            .build();
+        toasts.set_child(Some(&nav));
+        win.present();
+        settle(150);
+
+        let now = glib::DateTime::now_local().expect("local now").to_unix();
+        let make_batch = |start: i64, count: i64| -> Vec<HistoryItem> {
+            (start..start + count)
+                .map(|i| {
+                    let view_at = if i < 5 {
+                        now - i * 60
+                    } else if i < 12 {
+                        now - 86_400 - i * 60
+                    } else {
+                        now - 5 * 86_400 - i * 60
+                    };
+                    let title_text = if i % 2 == 0 {
+                        format!(
+                            "这是一个很长会在中文环境下换行到两行的视频标题用于验证变高列表滚动曲线 #{i} 补充文字确保触发换行"
+                        )
+                    } else {
+                        format!("短标题 #{i}")
+                    };
+                    HistoryItem {
+                        title: title_text,
+                        author_name: format!("UP主_{i}"),
+                        duration: 180,
+                        progress: 42,
+                        view_at,
+                        ..item(i + 1, &format!("av{}", i + 1))
+                    }
+                })
+                .collect()
+        };
+
+        let t1 = page_ui.model.borrow_mut().begin_load().expect("t1");
+        page_ui.on_loaded(t1, page(make_batch(0, 300), 300, now - 9999, false));
+        settle(200);
+        assert_eq!(page_ui.items.n_items(), 300);
+
+        // Locate a mapped section header and confirm clicking it does not emit activate.
+        fn find_header(w: &gtk4::Widget) -> Option<gtk4::Label> {
+            if let Some(lbl) = w.downcast_ref::<gtk4::Label>()
+                && lbl.has_css_class(crate::theme::LIBRARY_SECTION_HEADER)
+                && lbl.is_mapped()
+            {
+                return Some(lbl.clone());
+            }
+            let mut c = w.first_child();
+            while let Some(n) = c {
+                if let Some(found) = find_header(&n) {
+                    return Some(found);
+                }
+                c = n.next_sibling();
+            }
+            None
+        }
+        let search = Command::new("xdotool")
+            .args(["search", "--name", &title])
+            .output()
+            .expect("xdotool search");
+        assert!(search.status.success());
+        let ids = String::from_utf8(search.stdout).expect("utf8");
+        let id = ids.lines().next().expect("window id");
+        let xdo = |args: &[&str]| {
+            assert!(
+                Command::new("xdotool")
+                    .args(args)
+                    .status()
+                    .expect("xdotool")
+                    .success(),
+                "xdotool {args:?}"
+            );
+        };
+        let header = find_header(page_ui.list.upcast_ref()).expect("section header");
+        let hbounds = header
+            .compute_bounds(&win)
+            .expect("header bounds in window");
+        let hx = (hbounds.x() + 24.0).round() as i32;
+        let hy = (hbounds.y() + hbounds.height() * 0.5).round() as i32;
+        xdo(&[
+            "mousemove",
+            "--window",
+            id,
+            &hx.to_string(),
+            &hy.to_string(),
+        ]);
+        settle(30);
+        xdo(&["click", "1"]);
+        settle(60);
+        assert_eq!(
+            activations.get(),
+            0,
+            "clicking a section header must not activate a history row"
+        );
+
+        // Real continuous wheel burst with mid-scroll batch append.
+        let adj = page_ui.vadj.clone();
+        let prev_val = Rc::new(Cell::new(adj.value()));
+        let prev_upper = Rc::new(Cell::new(adj.upper()));
+        let backward_jumps = Rc::new(Cell::new(0u32));
+        let upper_shrinks = Rc::new(Cell::new(0u32));
+        let samples = Rc::new(Cell::new(0u32));
+        let vc_id = {
+            let prev = Rc::clone(&prev_val);
+            let back = Rc::clone(&backward_jumps);
+            let samples = Rc::clone(&samples);
+            adj.connect_value_changed(move |a| {
+                let v = a.value();
+                let p = prev.replace(v);
+                samples.set(samples.get() + 1);
+                if v < p - 0.5 {
+                    back.set(back.get() + 1);
+                }
+            })
+        };
+        let ch_id = {
+            let prev_u = Rc::clone(&prev_upper);
+            let shrinks = Rc::clone(&upper_shrinks);
+            adj.connect_changed(move |a| {
+                let u = a.upper();
+                let p = prev_u.replace(u);
+                if u < p - 0.5 {
+                    shrinks.set(shrinks.get() + 1);
+                }
+            })
+        };
+
+        xdo(&["mousemove", "--window", id, "600", "500"]);
+        settle(30);
+        let mut burst = Command::new("xdotool")
+            .args(["click", "--repeat", "60", "--delay", "10", "5"])
+            .spawn()
+            .expect("wheel burst");
+        settle(250);
+        let mid_ticket = page_ui.model.borrow_mut().begin_load().expect("mid ticket");
+        page_ui.on_loaded(
+            mid_ticket,
+            page(make_batch(300, 20), 320, now - 19999, true),
+        );
+        settle(450);
+        assert!(burst.wait().expect("wait burst").success());
+        settle(400);
+        adj.disconnect(vc_id);
+        adj.disconnect(ch_id);
+
+        assert!(
+            adj.value() > 1500.0 && samples.get() >= 20,
+            "expected smooth downward scroll, got y={} samples={}",
+            adj.value(),
+            samples.get()
+        );
+        assert_eq!(
+            backward_jumps.get(),
+            0,
+            "fast scroll must remain monotonic downward without anchor jump-backs"
+        );
+        assert_eq!(
+            upper_shrinks.get(),
+            0,
+            "estimated_height=106 must never shrink upper while scrolling down"
+        );
+        assert_eq!(page_ui.items.n_items(), 320);
+
+        win.close();
     }
 }

@@ -16,12 +16,12 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use bili_api::DynPic;
-use gtk4::gdk;
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::glib::subclass::types::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
+use gtk4::{gdk, graphene, gsk};
 
 use crate::cover_cache::CoverCache;
 use crate::dyn_interact::DynActions;
@@ -50,7 +50,16 @@ pub(crate) struct DynMasonryCallbacks {
     pub tab_open: Option<crate::tab_open::TabOpenHooks>,
 }
 
+#[derive(Clone, Copy)]
+struct Measurement {
+    column_width: i32,
+    narrow: bool,
+    width: i32,
+    height: i32,
+}
+
 struct PoolSlot {
+    measured: Cell<Option<Measurement>>,
     card: DynCard,
     /// Currently bound `gio::ListStore` index; resolved dynamically on click so
     /// recycled cards never open a stale item's pictures or original post.
@@ -64,7 +73,7 @@ struct MasonryInner {
     /// Last `narrow` flag applied to cards (`is_narrow_dyn_column(col_w)`).
     last_narrow: bool,
     /// Scroll offset (logical px) used by the most recent `size_allocate`.
-    last_scroll_y: i32,
+    last_scroll_y: f64,
 }
 
 fn item_at(items: &gio::ListStore, index: usize) -> Option<DynObject> {
@@ -273,7 +282,11 @@ fn create_pool_slot(view: &DynMasonryView, callbacks: Option<&DynMasonryCallback
     card.set_child_visible(false);
     card.set_parent(view);
 
-    PoolSlot { card, bound_index }
+    PoolSlot {
+        card,
+        bound_index,
+        measured: Cell::default(),
+    }
 }
 
 mod imp {
@@ -288,6 +301,7 @@ mod imp {
         /// Guards `vadj.configure` inside `size_allocate` so our own
         /// `value-changed` listener never re-queues an allocation.
         pub(super) updating_adj: Cell<bool>,
+        resize_pending: Cell<bool>,
         pub(super) items: RefCell<Option<gio::ListStore>>,
         pub(super) items_handler: RefCell<Option<(gio::ListStore, glib::SignalHandlerId)>>,
         pub(super) cache: RefCell<Option<Rc<CoverCache>>>,
@@ -312,6 +326,7 @@ mod imp {
                 vadj_handler: RefCell::new(None),
                 hscroll_policy: Cell::new(gtk4::ScrollablePolicy::Minimum),
                 vscroll_policy: Cell::new(gtk4::ScrollablePolicy::Minimum),
+                resize_pending: Cell::default(),
                 updating_adj: Cell::new(false),
                 items: RefCell::new(None),
                 items_handler: RefCell::new(None),
@@ -323,7 +338,7 @@ mod imp {
                     active: BTreeMap::new(),
                     idle: Vec::new(),
                     last_narrow: false,
-                    last_scroll_y: 0,
+                    last_scroll_y: 0.0,
                 }),
                 pending_scroll: Cell::new(None),
                 pending_focus: Cell::new(None),
@@ -371,11 +386,12 @@ mod imp {
                     let adj = value.get::<Option<gtk4::Adjustment>>().ok().flatten();
                     if let Some(adj) = &adj {
                         let weak = self.obj().downgrade();
-                        let id = adj.connect_value_changed(move |_| {
+                        let id = adj.connect_value_changed(move |adj| {
                             if let Some(view) = weak.upgrade()
                                 && !view.imp().updating_adj.get()
                             {
                                 view.imp().pending_scroll.set(None);
+                                view.sync_before_layout(adj.value());
                                 view.queue_allocate();
                             }
                         });
@@ -454,6 +470,10 @@ mod imp {
 
     impl WidgetImpl for DynMasonryView {
         fn measure(&self, orientation: gtk4::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+            // A descendant queue_resize invalidates our GTK request cache.
+            // A scroll-only queue_allocate leaves it intact. should_layout()
+            // merely tests visibility and surface ownership.
+            self.resize_pending.set(true);
             match orientation {
                 gtk4::Orientation::Horizontal => {
                     let max_cols = i32::from(self.inner.borrow().layout.max_columns());
@@ -479,7 +499,6 @@ mod imp {
             let items = self.items.borrow().clone();
             let cache = self.cache.borrow().clone();
             let actions = self.actions.borrow().clone();
-            let callbacks = self.callbacks.borrow().clone();
 
             let pending_scroll = self.pending_scroll.take();
             let mut scroll_y =
@@ -536,7 +555,11 @@ mod imp {
 
                 let overscan = (f64::from(height) * 0.75).clamp(400.0, 900.0);
                 let mut wanted = Vec::new();
-                let mut to_remove = Vec::new();
+                if self.resize_pending.take() {
+                    for slot in inner.active.values() {
+                        slot.measured.set(None);
+                    }
+                }
 
                 if let (Some(items_ref), Some(cache_ref)) = (items.as_ref(), cache.as_ref()) {
                     for _pass in 0..2 {
@@ -549,52 +572,41 @@ mod imp {
                             &mut wanted,
                         );
 
-                        to_remove.clear();
-                        for &idx in inner.active.keys() {
-                            if wanted.binary_search(&idx).is_err() {
-                                to_remove.push(idx);
-                            }
-                        }
-                        for idx in &to_remove {
-                            if let Some(slot) = inner.active.remove(idx) {
-                                recycle_slot(&mut inner.idle, slot);
-                            }
-                        }
-
-                        for &idx in &wanted {
-                            if inner.active.contains_key(&idx) {
-                                continue;
-                            }
-                            let slot = inner
-                                .idle
-                                .pop()
-                                .unwrap_or_else(|| create_pool_slot(&obj, callbacks.as_deref()));
-                            slot.bound_index.set(Some(idx));
-                            slot.card.set_narrow(narrow);
-                            if let Some(dyn_obj) = item_at(items_ref, idx) {
-                                slot.card.bind(&dyn_obj, cache_ref, actions.as_ref());
-                            }
-                            slot.card.set_child_visible(true);
-                            inner.active.insert(idx, slot);
-                        }
+                        obj.sync_slots(&mut inner, &wanted, items_ref, cache_ref, actions.as_ref());
 
                         let mut col_deltas = [0.0f64; crate::masonry::MAX_MASONRY_COLUMNS];
                         let mut max_abs_diff = 0i32;
-                        let active_indices: Vec<usize> = inner.active.keys().copied().collect();
-                        for idx in active_indices {
+                        for &idx in &wanted {
                             let Some(slot_info) = inner.layout.slot(idx) else {
                                 continue;
                             };
                             let (_, col_w) = inner.layout.column_rect(slot_info.col);
-                            let Some(slot) = inner.active.get(&idx) else {
-                                continue;
+                            let slot = &inner.active[&idx];
+                            let real_h = match slot.measured.get() {
+                                Some(m) if m.column_width == col_w && m.narrow == narrow => {
+                                    m.height
+                                }
+                                _ => {
+                                    let width = col_w.max(
+                                        slot.card.measure(gtk4::Orientation::Horizontal, -1).0,
+                                    );
+                                    let height = slot
+                                        .card
+                                        .measure(gtk4::Orientation::Vertical, width)
+                                        .1
+                                        .max(1);
+                                    slot.measured.set(Some(Measurement {
+                                        column_width: col_w,
+                                        narrow,
+                                        width,
+                                        height,
+                                    }));
+                                    height
+                                }
                             };
-                            let (min_w, _, _, _) =
-                                slot.card.measure(gtk4::Orientation::Horizontal, -1);
-                            let alloc_w = col_w.max(min_w);
-                            let (min_h, nat_h, _, _) =
-                                slot.card.measure(gtk4::Orientation::Vertical, alloc_w);
-                            let real_h = nat_h.max(min_h).max(1);
+                            if real_h == slot_info.height {
+                                continue;
+                            }
                             let diff = (real_h - slot_info.height).abs();
                             if diff > max_abs_diff {
                                 max_abs_diff = diff;
@@ -632,8 +644,7 @@ mod imp {
                     deferred_unparent = unparent;
                 }
 
-                let scroll_y_i32 = scroll_y.round() as i32;
-                inner.last_scroll_y = scroll_y_i32;
+                inner.last_scroll_y = scroll_y;
                 let pending_focus = self.pending_focus.take();
                 let mut card_to_focus = None;
 
@@ -642,11 +653,15 @@ mod imp {
                         continue;
                     };
                     let (x, col_w) = inner.layout.column_rect(info.col);
-                    let (min_w, _, _, _) = slot.card.measure(gtk4::Orientation::Horizontal, -1);
-                    let alloc_w = col_w.max(min_w);
-                    let rel_y = info.y - scroll_y_i32;
-                    slot.card
-                        .size_allocate(&gtk4::Allocation::new(x, rel_y, alloc_w, info.height), -1);
+                    let alloc_w = slot.measured.get().map_or(col_w, |m| m.width);
+                    let offset =
+                        graphene::Point::new(x as f32, (f64::from(info.y) - scroll_y) as f32);
+                    slot.card.allocate(
+                        alloc_w,
+                        info.height,
+                        -1,
+                        Some(gsk::Transform::new().translate(&offset)),
+                    );
                     if pending_focus == Some(idx) {
                         card_to_focus = Some(slot.card.clone());
                     }
@@ -671,7 +686,7 @@ mod imp {
                 let page_inc = (page * 0.9).max(1.0);
                 if (vadj.upper() - upper).abs() > 0.5
                     || (vadj.page_size() - page).abs() > 0.5
-                    || (vadj.value() - val).abs() > 0.5
+                    || vadj.value() != val
                 {
                     self.updating_adj.set(true);
                     vadj.configure(val, 0.0, upper, step, page_inc, page);
@@ -708,8 +723,9 @@ mod imp {
                     .iter()
                     .filter_map(|(&idx, slot)| {
                         let info = inner.layout.slot(idx)?;
-                        let rel_y = info.y - sy;
-                        (rel_y + info.height > 0 && rel_y < height).then(|| slot.card.clone())
+                        let rel_y = f64::from(info.y) - sy;
+                        (rel_y + f64::from(info.height) > 0.0 && rel_y < f64::from(height))
+                            .then(|| slot.card.clone())
                     })
                     .collect()
             };
@@ -797,6 +813,88 @@ impl DynMasonryView {
         item_at(items.as_ref()?, index)
     }
 
+    fn sync_before_layout(&self, scroll: f64) {
+        let imp = self.imp();
+        if !self.is_mapped() || self.height() <= 0 {
+            return;
+        }
+        let Ok(mut inner) = imp.inner.try_borrow_mut() else {
+            return;
+        };
+        if inner.layout.viewport_width() != self.width() {
+            return;
+        }
+        let (Some(items), Some(cache)) = (imp.items.borrow().clone(), imp.cache.borrow().clone())
+        else {
+            return;
+        };
+        let height = f64::from(self.height());
+        let mut wanted = Vec::new();
+        inner.layout.visible_indices(
+            scroll,
+            height,
+            (height * 0.75).clamp(400.0, 900.0),
+            &mut wanted,
+        );
+        self.sync_slots(
+            &mut inner,
+            &wanted,
+            &items,
+            &cache,
+            imp.actions.borrow().as_ref(),
+        );
+    }
+
+    fn sync_slots(
+        &self,
+        inner: &mut MasonryInner,
+        wanted: &[usize],
+        items: &gio::ListStore,
+        cache: &Rc<CoverCache>,
+        actions: Option<&Rc<DynActions>>,
+    ) {
+        let leaving: Vec<_> = inner
+            .active
+            .keys()
+            .copied()
+            .filter(|idx| wanted.binary_search(idx).is_err())
+            .collect();
+        let mut reuse = Vec::new();
+        for idx in leaving {
+            let slot = inner.active.remove(&idx).unwrap();
+            if slot
+                .card
+                .state_flags()
+                .contains(gtk4::StateFlags::FOCUS_WITHIN)
+            {
+                recycle_slot(&mut inner.idle, slot);
+            } else {
+                reuse.push(slot);
+            }
+        }
+        for &idx in wanted {
+            if inner.active.contains_key(&idx) {
+                continue;
+            }
+            let slot = reuse.pop().or_else(|| inner.idle.pop()).unwrap_or_else(|| {
+                create_pool_slot(self, self.imp().callbacks.borrow().as_deref())
+            });
+            let recycled = slot.bound_index.replace(Some(idx)).is_some();
+            slot.measured.set(None);
+            slot.card.set_narrow(inner.last_narrow);
+            if let Some(item) = item_at(items, idx) {
+                slot.card.bind(&item, cache, actions);
+            }
+            if !recycled {
+                slot.card.set_child_visible(true);
+            }
+            inner.active.insert(idx, slot);
+        }
+        for slot in reuse {
+            recycle_slot(&mut inner.idle, slot);
+        }
+    }
+
     fn on_items_changed(&self, pos: u32, removed: u32, added: u32) {
         let items = {
             let guard = self.imp().items.borrow();
@@ -827,7 +925,7 @@ impl DynMasonryView {
             if n == 0 {
                 let recycled = drain_active_for_recycle(&mut inner);
                 inner.layout.clear();
-                inner.last_scroll_y = 0;
+                inner.last_scroll_y = 0.0;
                 self.imp().pending_focus.set(None);
                 self.imp().pending_scroll.set(Some(0.0));
                 recycled
@@ -893,9 +991,7 @@ impl DynMasonryView {
             let Some(slot) = inner.layout.slot(index) else {
                 return;
             };
-            let cur_scroll = vadj
-                .as_ref()
-                .map_or(f64::from(inner.last_scroll_y), |a| a.value());
+            let cur_scroll = vadj.as_ref().map_or(inner.last_scroll_y, |a| a.value());
             Self::scroll_for_slot(slot, cur_scroll, viewport_h)
         };
         if let (Some(vadj), Some(scroll)) = (vadj, new_scroll) {
@@ -915,9 +1011,7 @@ impl DynMasonryView {
                 return false;
             };
             let card = inner.active.get(&target_idx).map(|s| s.card.clone());
-            let scroll = vadj
-                .as_ref()
-                .map_or(f64::from(inner.last_scroll_y), |a| a.value());
+            let scroll = vadj.as_ref().map_or(inner.last_scroll_y, |a| a.value());
             (target_idx, target_slot, card, scroll)
         };
 
@@ -1303,6 +1397,18 @@ mod tests {
         );
 
         // 5. Mid-list scroll + live 3 -> 1 -> 2 column switching preserves content & anchor.
+        vadj.set_value(12.375);
+        pump_ms(90);
+        assert_eq!(vadj.value(), 12.375);
+        let first = view.active_card(0).unwrap();
+        assert!((first.compute_bounds(&view).unwrap().y() + 12.375).abs() < 0.001);
+        let original = view.slot(0).unwrap().height;
+        first.set_height_request(original + 50);
+        pump_ms(90);
+        assert_eq!(view.slot(0).unwrap().height, original + 50);
+        first.set_height_request(-1);
+        pump_ms(90);
+        assert_eq!(view.slot(0).unwrap().height, original);
         vadj.set_value(1200.0);
         pump_ms(180);
         assert!(

@@ -91,7 +91,7 @@ mod imp {
     #[derive(Default)]
     pub struct StatsRow {
         /// Item widgets reused across binds; only the first
-        /// `entries.len()` are parented.
+        /// `entries.len()` are visible.
         pub(super) slots: RefCell<Vec<Slot>>,
     }
 
@@ -109,7 +109,7 @@ mod imp {
             obj.set_orientation(gtk4::Orientation::Horizontal);
             obj.set_spacing(ITEM_SPACING);
             obj.set_halign(gtk4::Align::Start);
-            obj.add_css_class("dim-label");
+            obj.add_css_class(crate::theme::STATS_ROW);
             obj.set_visible(false);
         }
     }
@@ -131,7 +131,11 @@ impl StatsRow {
 
     /// Show `order` for `item` at the current time.
     pub fn show_item(&self, order: &[CardStat], item: &FeedItem) {
-        let (now, offset) = local_now();
+        let (now, offset) = if order.contains(&CardStat::Pubdate) {
+            local_now()
+        } else {
+            (0, 0)
+        };
         self.set_entries(&stat_entries(order, item, now, offset));
     }
 
@@ -140,6 +144,7 @@ impl StatsRow {
         let mut slots = self.imp().slots.borrow_mut();
         while slots.len() < entries.len() {
             let slot = Slot::new();
+            self.append(&slot.item);
             slots.push(slot);
         }
         for (i, slot) in slots.iter().enumerate() {
@@ -149,15 +154,9 @@ impl StatsRow {
                     if slot.label.label() != text.as_str() {
                         slot.label.set_label(text);
                     }
-                    if slot.item.parent().is_none() {
-                        self.append(&slot.item);
-                    }
+                    slot.item.set_visible(true);
                 }
-                None => {
-                    if slot.item.parent().is_some() {
-                        self.remove(&slot.item);
-                    }
-                }
+                None => slot.item.set_visible(false),
             }
         }
         self.set_visible(!entries.is_empty());

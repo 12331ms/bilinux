@@ -392,7 +392,6 @@ mod row_imp {
             centered_rich.set_halign(gtk4::Align::Center);
             centered_rich.set_max_lines(None);
             centered_rich.add_css_class(theme::WHISPER_SYSTEM_TIP);
-            centered_rich.add_css_class("dim-label");
             centered_rich.set_visible(false);
 
             let peer_avatar = adw::Avatar::new(PEER_AVATAR_SIZE, None, true);
@@ -719,7 +718,7 @@ impl WhisperMsgRow {
         cache: &Rc<CoverCache>,
         callbacks: WhisperMsgCallbacks,
     ) {
-        self.unbind();
+        self.reset_content();
         let imp = self.imp();
         let data = obj.data();
         let msg = &data.msg;
@@ -727,7 +726,7 @@ impl WhisperMsgRow {
         *imp.callbacks.borrow_mut() = callbacks.clone();
 
         let show_time = data.show_time_divider && !data.time_label.is_empty();
-        imp.time_divider.set_label(&data.time_label);
+        super::set_label_if_changed(&imp.time_divider, &data.time_label);
         imp.time_divider.set_visible(show_time);
 
         match &msg.body {
@@ -741,7 +740,7 @@ impl WhisperMsgRow {
                 } else {
                     "对方撤回了一条消息"
                 };
-                imp.centered_label.set_label(text);
+                super::set_label_if_changed(&imp.centered_label, text);
                 imp.centered_label.set_visible(true);
                 return;
             }
@@ -809,7 +808,7 @@ impl WhisperMsgRow {
             WhisperBody::Unsupported { hint, .. } => {
                 imp.unsupported_bubble.add_css_class(side_class);
                 imp.unsupported_bubble.set_halign(align);
-                imp.unsupported_label.set_label(hint);
+                super::set_label_if_changed(&imp.unsupported_label, hint);
                 imp.unsupported_bubble.set_visible(true);
             }
             WhisperBody::SystemTip(_) | WhisperBody::Recalled => unreachable!(),
@@ -836,7 +835,7 @@ impl WhisperMsgRow {
             imp.centered_rich.set_visible(true);
         } else {
             let plain: String = spans.iter().map(|s| s.text.as_str()).collect();
-            imp.centered_label.set_label(plain.trim());
+            super::set_label_if_changed(&imp.centered_label, plain.trim());
             imp.centered_label.set_visible(!plain.trim().is_empty());
         }
     }
@@ -956,10 +955,10 @@ impl WhisperMsgRow {
         } else {
             card.source_label.trim()
         };
-        imp.share_badge.set_label(badge);
+        super::set_label_if_changed(&imp.share_badge, badge);
 
         let dur = format_duration(card.duration);
-        imp.share_dur.set_label(&dur);
+        super::set_label_if_changed(&imp.share_dur, &dur);
         imp.share_dur.set_visible(!dur.is_empty());
 
         let title = if card.title.trim().is_empty() {
@@ -967,18 +966,18 @@ impl WhisperMsgRow {
         } else {
             card.title.trim()
         };
-        imp.share_title.set_label(title);
+        super::set_label_if_changed(&imp.share_title, title);
 
         let sub = if !card.author.trim().is_empty() {
             card.author.trim()
         } else {
             card.summary.trim()
         };
-        imp.share_sub.set_label(sub);
+        super::set_label_if_changed(&imp.share_sub, sub);
         imp.share_sub.set_visible(!sub.is_empty());
 
         let attach = card.attach_text.trim();
-        imp.share_attach.set_label(attach);
+        super::set_label_if_changed(&imp.share_attach, attach);
         imp.share_attach.set_visible(!attach.is_empty());
 
         *imp.share_target.borrow_mut() = card.target.clone();
@@ -1032,7 +1031,7 @@ impl WhisperMsgRow {
         imp.notify_card.set_visible(true);
 
         let title = card.title.trim();
-        imp.notify_title.set_label(title);
+        super::set_label_if_changed(&imp.notify_title, title);
         imp.notify_title.set_visible(!title.is_empty());
 
         let has_body = !card.text_spans.is_empty() || !card.text.trim().is_empty();
@@ -1102,6 +1101,14 @@ impl WhisperMsgRow {
     }
 
     pub fn unbind(&self) {
+        self.reset_content();
+        let imp = self.imp();
+        super::set_label_if_changed(&imp.time_divider, "");
+        super::set_label_if_changed(&imp.centered_label, "");
+        super::set_label_if_changed(&imp.unsupported_label, "");
+    }
+
+    fn reset_content(&self) {
         let imp = self.imp();
         imp.popover.popdown();
         imp.context_menu.remove_all();
@@ -1115,9 +1122,7 @@ impl WhisperMsgRow {
         *imp.callbacks.borrow_mut() = WhisperMsgCallbacks::default();
 
         imp.time_divider.set_visible(false);
-        imp.time_divider.set_label("");
         imp.centered_label.set_visible(false);
-        imp.centered_label.set_label("");
         imp.centered_rich.set_on_link(None);
         imp.centered_rich.clear();
         imp.centered_rich.set_visible(false);
@@ -1155,7 +1160,6 @@ impl WhisperMsgRow {
         imp.unsupported_bubble
             .remove_css_class(theme::WHISPER_BUBBLE_PEER);
         imp.unsupported_bubble.set_visible(false);
-        imp.unsupported_label.set_label("");
     }
 
     fn hook_context_menu(&self) {
@@ -1271,7 +1275,7 @@ impl WhisperMsgRow {
         imp.context_menu.n_items() > 0
     }
 
-    fn popup_context_menu(&self, x: f64, y: f64) -> bool {
+    pub(super) fn popup_context_menu(&self, x: f64, y: f64) -> bool {
         if !self.rebuild_context_menu(unix_now()) {
             return false;
         }

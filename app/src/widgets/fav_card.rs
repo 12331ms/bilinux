@@ -81,7 +81,7 @@ impl FavObject {
     }
 
     /// Fresh GObject copy carrying the current item and row state so
-    /// `gio::ListStore::splice` triggers `GtkListView`'s `bind` callback.
+    /// `gio::ListStore::splice` rebinds visible rows in place.
     pub fn clone_with_state(&self) -> Self {
         let copy = Self::new(self.item().clone());
         copy.set_busy(self.busy());
@@ -525,33 +525,31 @@ impl FavGridCard {
         utc_offset: i64,
     ) {
         let imp = self.imp();
+        if let Some(popover) = imp.popover.borrow().as_ref() {
+            popover.popdown();
+        }
+        imp.motion.stop();
+        imp.cover.reset_motion();
         let data = obj.item();
         let (sub1, sub2) = format_fav_subtitles(data, now, utc_offset);
-        imp.title.set_label(fav_display_title(data));
-        match sub1 {
-            Some(text) => {
-                imp.sub1.set_label(&text);
-                imp.sub1.set_visible(true);
-            }
-            None => {
-                imp.sub1.set_label("");
-                imp.sub1.set_visible(false);
-            }
-        }
-        if sub2.is_empty() {
-            imp.sub2.set_label("");
-            imp.sub2.set_visible(false);
-        } else {
-            imp.sub2.set_label(&sub2);
-            imp.sub2.set_visible(true);
-        }
+        super::set_label_if_changed(&imp.title, fav_display_title(data));
+        // Keep two caption lines even when the first item has no owner.
+        // The grid takes one uniform height from that first bound card.
+        let (line1, line2) = match sub1.as_deref() {
+            Some(name) => (name, sub2.as_str()),
+            None => (sub2.as_str(), ""),
+        };
+        super::set_label_if_changed(&imp.sub1, line1);
+        super::set_label_if_changed(&imp.sub2, line2);
+        imp.sub1.set_visible(true);
+        imp.sub2.set_visible(true);
 
         if !data.invalid && data.duration > 0 {
             let secs = u32::try_from(data.duration).unwrap_or(u32::MAX);
-            imp.duration.set_label(&format_duration(secs));
+            super::set_label_if_changed(&imp.duration, &format_duration(secs));
             imp.duration.set_visible(true);
         } else {
-            imp.duration.set_label("");
+            super::set_label_if_changed(&imp.duration, "");
             imp.duration.set_visible(false);
         }
 
@@ -586,6 +584,9 @@ impl FavGridCard {
             crate::tab_open::spec_from_fav_item(data)
         };
 
+        if *imp.base_url.borrow() == data.cover && imp.cache.borrow().is_some() {
+            return;
+        }
         imp.cover.set_texture(None);
         *imp.base_url.borrow_mut() = data.cover.clone();
         *imp.request_url.borrow_mut() = None;
@@ -613,12 +614,12 @@ impl FavGridCard {
         imp.busy.set(false);
         imp.selecting.set(false);
         imp.invalid.set(false);
-        imp.title.set_label("");
-        imp.sub1.set_label("");
+        super::set_label_if_changed(&imp.title, "");
+        super::set_label_if_changed(&imp.sub1, "");
         imp.sub1.set_visible(false);
-        imp.sub2.set_label("");
+        super::set_label_if_changed(&imp.sub2, "");
         imp.sub2.set_visible(false);
-        imp.duration.set_label("");
+        super::set_label_if_changed(&imp.duration, "");
         imp.duration.set_visible(false);
         imp.check_wrap.set_visible(false);
         imp.check.set_active(false);

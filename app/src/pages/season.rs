@@ -1,6 +1,6 @@
 //! Season / series detail page: static collection header (cover, type tag,
 //! title, optional description, total & update date, sort dropdown,
-//! 「播放全部」), followed by a virtualized video grid (`home::build_grid`
+//! 「播放全部」), followed by a virtualized video grid (`FeedGridView`
 //! with `hide_owner: true`).
 //!
 //! Pushed from a UP space page's 合集和系列 tab. Each push gets a unique
@@ -22,7 +22,7 @@ use crate::cover_cache::CoverCache;
 use crate::feed_model::{
     ScrollTrigger, content_shorter_than_viewport, format_card_pubdate, format_views,
 };
-use crate::pages::home::{FeedObject, GridOptions, build_grid, install_css, watch_later_menu};
+use crate::pages::home::{FeedObject, GridOptions, install_css, watch_later_menu};
 use crate::play_queue::{self, PlayQueue, QUEUE_MAX};
 use crate::runtime;
 use crate::subscribe_button::{OnSubscriptionChanged, SubTarget, SubscribeButton};
@@ -32,6 +32,7 @@ use crate::vod::{self, VodRequest};
 use crate::widgets::cover_picture::CoverPicture;
 use crate::widgets::creator_button::CreatorButton;
 use crate::widgets::feed_card::COVER_RADIUS;
+use crate::widgets::feed_grid_view::FeedGridView;
 use crate::widgets::filter_bar::style_dropdown;
 use crate::widgets::grid_end::GridEndOverlay;
 use crate::widgets::stats_row::local_now;
@@ -230,7 +231,7 @@ pub struct SeasonPage {
     status_spinner: gtk4::Spinner,
     retry_btn: gtk4::Button,
     items: gio::ListStore,
-    grid: gtk4::GridView,
+    grid: FeedGridView,
     vadj: gtk4::Adjustment,
 }
 
@@ -326,7 +327,7 @@ impl SeasonPage {
             });
 
         let items = gio::ListStore::new::<FeedObject>();
-        let grid = build_grid(
+        let grid = FeedGridView::new(
             &items,
             &cache,
             GridOptions {
@@ -341,7 +342,7 @@ impl SeasonPage {
         scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         scrolled.set_vexpand(true);
         let vadj = scrolled.vadjustment().clone();
-        let grid_end = GridEndOverlay::new(&scrolled, &grid);
+        let grid_end = GridEndOverlay::for_widget(&scrolled, &grid);
 
         let status_spinner = gtk4::Spinner::new();
         status_spinner.set_size_request(32, 32);

@@ -128,6 +128,9 @@ const SCROLL_REARM_TRAVEL: f64 = 250.0;
 /// short content, and the next append adds a full card row (more than
 /// [`SCROLL_REARM_TRAVEL`], see that constant), closing the path again.
 const SCROLL_CLAMP_EPSILON: f64 = 1.0;
+/// Smaller `upper` changes come from variable-height row measurements rather
+/// than batch appends; ignore them so scroll travel keeps accumulating.
+const UPPER_SETTLE_DELTA: f64 = 64.0;
 
 /// Identifies one in-flight batch so a `reset()` during flight can discard
 /// the late answer (stale items must not land in the fresh list).
@@ -329,6 +332,7 @@ pub struct ScrollTrigger {
     /// `upper` changed since the previous event; the next event carries the
     /// re-anchoring jump and must not count as user travel.
     after_append: bool,
+    lookahead_pages: f64,
 }
 
 impl Default for ScrollTrigger {
@@ -339,12 +343,17 @@ impl Default for ScrollTrigger {
 
 impl ScrollTrigger {
     pub fn new() -> Self {
+        Self::with_lookahead(1.0)
+    }
+
+    pub fn with_lookahead(pages: f64) -> Self {
         Self {
             armed: true,
             primed: false,
             base_upper: 0.0,
             base_value: 0.0,
             after_append: false,
+            lookahead_pages: pages.max(1.0),
         }
     }
 
@@ -356,13 +365,17 @@ impl ScrollTrigger {
             self.base_upper = upper;
             self.base_value = value;
         } else if upper != self.base_upper {
-            // Content grew. `(new upper, old value)` never matches a real
-            // scroll position while the thumb is held, so re-baseline and
-            // decide nothing until the height is observed stable.
-            self.base_upper = upper;
-            self.base_value = value;
-            self.after_append = true;
-            return false;
+            if (upper - self.base_upper).abs() < UPPER_SETTLE_DELTA {
+                self.base_upper = upper;
+            } else {
+                // Content grew. `(new upper, old value)` never matches a real
+                // scroll position while the thumb is held, so re-baseline and
+                // decide nothing until the height is observed stable.
+                self.base_upper = upper;
+                self.base_value = value;
+                self.after_append = true;
+                return false;
+            }
         } else if std::mem::take(&mut self.after_append) {
             // First observation after the append: any value jump it carries
             // is the thumb re-anchoring, not user travel. Re-baseline and
@@ -378,7 +391,7 @@ impl ScrollTrigger {
         if !self.armed && self.rearm_due(upper, value, page) {
             self.armed = true;
         }
-        if self.armed && near_bottom(upper, value, page) {
+        if self.armed && upper - (value + page) < page * self.lookahead_pages {
             self.armed = false;
             self.base_value = value;
             return true;
@@ -396,7 +409,9 @@ impl ScrollTrigger {
     /// there would resume the storm (the 10-24 regression the travel rule
     /// exists to prevent).
     fn rearm_due(&self, upper: f64, value: f64, page: f64) -> bool {
-        if upper - (value + page) >= page || value - self.base_value >= SCROLL_REARM_TRAVEL {
+        if upper - (value + page) >= page * self.lookahead_pages
+            || value - self.base_value >= SCROLL_REARM_TRAVEL
+        {
             return true;
         }
         let clamp = upper - page;
@@ -1506,6 +1521,35 @@ mod tests {
         assert!(!t.on_scroll(3850.0, 2850.0, page)); // anchored on the clamp
         assert!(!t.on_scroll(3850.0, 2850.0, page)); // still pinned
         assert!(!t.on_scroll(3850.0, 2848.0, page)); // hand jitter
+    }
+
+    #[test]
+    fn lookahead_triggers_earlier_and_holds_at_bottom() {
+        let mut t = ScrollTrigger::with_lookahead(2.5);
+        let page = 1000.0;
+        // 2500 px remaining: still outside the 2.5-page zone.
+        assert!(!t.on_scroll(5000.0, 1500.0, page));
+        // 2400 px remaining: inside the 2.5-page zone, triggers once.
+        assert!(t.on_scroll(5000.0, 1600.0, page));
+        // Holding at bottom while batches arrive must not retrigger.
+        for (upper, value) in [(7180.0, 3780.0), (9360.0, 5960.0)] {
+            assert!(!t.on_scroll(upper, value, page));
+        }
+        // Moving above the 2.5-page zone re-arms it.
+        assert!(!t.on_scroll(9360.0, 5800.0, page));
+        assert!(t.on_scroll(9360.0, 6000.0, page));
+    }
+
+    #[test]
+    fn variable_row_measurement_jitter_preserves_rearm_travel() {
+        let mut t = ScrollTrigger::with_lookahead(2.5);
+        let page = 1000.0;
+        assert!(t.on_scroll(6000.0, 2600.0, page));
+        // Small upper growth (+7 px / +39 px) from newly measured 2-line rows
+        // or a section header must not reset `base_value`.
+        assert!(!t.on_scroll(6007.0, 2680.0, page));
+        assert!(!t.on_scroll(6046.0, 2760.0, page));
+        assert!(t.on_scroll(6053.0, 2855.0, page));
     }
 
     #[test]

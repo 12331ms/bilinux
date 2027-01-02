@@ -100,7 +100,7 @@ mod imp {
                     .valign(gtk4::Align::Fill)
                     // Focus on click would scroll the grid row into view.
                     .focus_on_click(false)
-                    .css_classes(["flat", theme::INTERACT_BTN, theme::DYN_ACTION, "dim-label"])
+                    .css_classes(["flat", theme::INTERACT_BTN, theme::DYN_ACTION])
                     .build()
             };
             let forward_label = label();
@@ -157,7 +157,6 @@ mod imp {
                 .update_property(&[gtk4::accessible::Property::Label("点赞")]);
             self.comment_box.set_hexpand(true);
             self.comment_cell.append(&self.comment_box);
-            self.comment_cell.add_css_class("dim-label");
             self.comment_cell.add_css_class(theme::DYN_ACTION_COMMENT);
 
             obj.append(&claiming_cell(&self.forward_btn));
@@ -248,9 +247,6 @@ impl DynActionRow {
         imp.comment_box.set_halign(gtk4::Align::Start);
         imp.like_btn.set_hexpand(false);
         imp.like_btn.set_halign(gtk4::Align::Start);
-        imp.forward_btn.remove_css_class("dim-label");
-        imp.comment_cell.remove_css_class("dim-label");
-        imp.like_btn.remove_css_class("dim-label");
         imp.forward_btn.add_css_class(theme::DYN_ACTION_DETAIL);
         imp.comment_cell.add_css_class(theme::DYN_ACTION_DETAIL);
         imp.like_btn.add_css_class(theme::DYN_ACTION_DETAIL);
@@ -334,11 +330,9 @@ impl DynActionRow {
             imp.comment_count.set_visible(false);
             imp.like_count.set_visible(false);
             if liked {
-                imp.like_btn.remove_css_class("dim-label");
                 imp.like_btn.add_css_class(theme::INTERACT_DONE);
             } else {
                 imp.like_btn.remove_css_class(theme::INTERACT_DONE);
-                imp.like_btn.add_css_class("dim-label");
             }
         }
         let like_busy = state.is_some_and(DynState::like_busy);

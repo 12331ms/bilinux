@@ -105,7 +105,7 @@ pub struct AppWindow {
     /// GObject ↔ `Rc` reference cycle.
     window: glib::WeakRef<adw::ApplicationWindow>,
     shell: gtk4::Box,
-    dest_stack: gtk4::Stack,
+    dest_stack: crate::widgets::detached_stack::DetachedStack,
     navs: RefCell<HashMap<NavId, DestNav>>,
     /// Dedicated browsing stack for cross-window links from `PlayerWindow`
     /// (UP space, dynamic detail, article) so they never push onto main
@@ -233,8 +233,7 @@ impl AppWindow {
             Some(tab_open.clone()),
         );
 
-        let dest_stack = gtk4::Stack::new();
-        dest_stack.set_transition_type(gtk4::StackTransitionType::None);
+        let dest_stack = crate::widgets::detached_stack::DetachedStack::new();
         dest_stack.set_hexpand(true);
         dest_stack.set_vexpand(true);
 
@@ -610,6 +609,7 @@ impl AppWindow {
         for page in std::mem::take(&mut *self.article_list_pages.borrow_mut()) {
             page.teardown();
         }
+        self.dest_stack.clear();
     }
 
     fn mount_account(self: &Rc<Self>) -> adw::NavigationPage {

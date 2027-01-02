@@ -20,8 +20,8 @@ use crate::runtime;
 use crate::widgets::cover_picture::CoverPicture;
 use crate::widgets::feed_card::FeedCard;
 
-/// Decoded RGBA texture byte budget (192 MiB) for the cover LRU.
-const COVER_CACHE_MAX_BYTES: usize = 192 * 1024 * 1024;
+/// Decoded RGBA texture byte budget (384 MiB) for the cover LRU.
+const COVER_CACHE_MAX_BYTES: usize = 384 * 1024 * 1024;
 /// Upper bound on cached texture entries (prevents unbounded metadata growth
 /// from tiny avatars/emotes while keeping long-grid back-scroll hits high).
 const COVER_CACHE_MAX_ENTRIES: usize = 2000;
@@ -463,6 +463,11 @@ impl CoverCache {
                 waiters: HashMap::new(),
             }),
         })
+    }
+
+    /// Refresh recency when a feed item reuses its still-live texture.
+    pub fn touch(&self, url: &str) {
+        let _ = self.inner.borrow_mut().lru.get(url);
     }
 
     fn anim_lane(&self, lane: AnimLane) -> &RefCell<GifCacheInner> {
@@ -1137,6 +1142,30 @@ mod tests {
             "i0.hdslb.com"
         );
         assert_eq!(url_host("i0.hdslb.com/x?y"), "i0.hdslb.com");
+    }
+
+    #[test]
+    fn cover_touch_protects_reused_texture_from_eviction() {
+        use gtk4::prelude::Cast;
+        let cache = CoverCache::new(Client::new(bili_api::ClientConfig::default()).unwrap());
+        cache.inner.borrow_mut().lru = LruCache::new(2, 1024);
+        let texture: gdk::Texture = gdk::MemoryTexture::new(
+            1,
+            1,
+            gdk::MemoryFormat::R8g8b8a8,
+            &glib::Bytes::from_static(&[255; 4]),
+            4,
+        )
+        .upcast();
+        cache.insert_test_texture("first", texture.clone());
+        cache.insert_test_texture("second", texture.clone());
+        cache.touch("first");
+        cache.touch("absent");
+        cache.insert_test_texture("third", texture);
+        let inner = cache.inner.borrow();
+        assert!(inner.lru.index.contains_key("first"));
+        assert!(!inner.lru.index.contains_key("second"));
+        assert!(inner.lru.index.contains_key("third"));
     }
 
     #[test]

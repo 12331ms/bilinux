@@ -553,7 +553,9 @@ mod imp {
                 // focus-chain spec). Not on unbind: the item is going away
                 // (refresh / recycling) and the shell's stale-focus reset
                 // handles that.
-                if let Some(item) = self.obj().parent() {
+                if self.obj().is_focusable() {
+                    self.obj().grab_focus();
+                } else if let Some(item) = self.obj().parent() {
                     item.grab_focus();
                 }
             }
@@ -680,6 +682,10 @@ impl FeedCard {
     /// would repeat the same name).
     pub fn set_show_owner(&self, show: bool) {
         self.imp().owner.set_visible(show);
+    }
+
+    pub(crate) fn has_visible_stats(&self) -> bool {
+        self.imp().stats.is_visible()
     }
 
     /// Emitted when the user clicks the owner line of a bound card.
@@ -918,9 +924,21 @@ impl FeedCard {
 
     pub fn bind(&self, item: &FeedObject, cache: &Rc<CoverCache>) {
         let imp = self.imp();
+        if imp.placeholder.replace(false) {
+            self.set_can_target(true);
+            self.queue_draw();
+        }
+        if let Some(popover) = imp.popover.borrow().as_ref() {
+            popover.popdown();
+        }
+        imp.stop_motion();
         let data = item.item();
-        imp.title.set_label(&data.title);
-        imp.owner.set_label(&data.owner_name);
+        if imp.title.label() != data.title.as_str() {
+            imp.title.set_label(&data.title);
+        }
+        if imp.owner.label() != data.owner_name.as_str() {
+            imp.owner.set_label(&data.owner_name);
+        }
         imp.owner_mid.set(data.owner_mid);
         imp.stats
             .show_item(&AppearanceState::get().card_stats(), data);
@@ -938,7 +956,10 @@ impl FeedCard {
         imp.sync_dislike();
         match data.rank {
             Some(rank) => {
-                imp.rank.set_label(&rank.to_string());
+                let text = rank.to_string();
+                if imp.rank.label() != text.as_str() {
+                    imp.rank.set_label(&text);
+                }
                 if rank <= 3 {
                     imp.rank.add_css_class("bilinux-rank-top");
                 } else {
@@ -948,11 +969,15 @@ impl FeedCard {
             }
             None => imp.rank.set_visible(false),
         }
-        imp.duration.set_label(&format_duration(data.duration));
+        let dur = format_duration(data.duration);
+        if imp.duration.label() != dur.as_str() {
+            imp.duration.set_label(&dur);
+        }
         imp.request_size.set((0, 0));
         if let Some((texture, size)) = item.displayed_cover() {
             // A replacement can be bound before it has a usable allocation.
             // Keep the old image visible through any resolution upgrade.
+            cache.touch(&bili_api::cover_url(&data.cover, size.0, size.1));
             imp.cover.set_texture_immediate(&texture);
             imp.request_size.set(size);
         } else {
@@ -1132,8 +1157,9 @@ mod tests {
     }
 
     fn stopped_grid_preserves_covers() {
-        use crate::pages::home::{GridOptions, build_grid};
+        use crate::pages::home::GridOptions;
         use crate::pages::settings::tests::settle;
+        use crate::widgets::feed_grid_view::FeedGridView;
         crate::theme::install();
         crate::pages::home::install_css();
         let cache = test_cache();
@@ -1164,7 +1190,7 @@ mod tests {
             })
             .collect();
         items.replace_loading(&objects[..180]);
-        let grid = build_grid(
+        let grid = FeedGridView::new(
             &items.store,
             &cache,
             GridOptions {
@@ -1206,7 +1232,7 @@ mod tests {
             let mut cards = Vec::new();
             while let Some(c) = child {
                 child = c.next_sibling();
-                if let Some(card) = c.first_child().and_downcast::<FeedCard>()
+                if let Ok(card) = c.downcast::<FeedCard>()
                     && card.is_mapped()
                     && let Some(item) = card.imp().bound.borrow().clone()
                     && let Some(bounds) = card.compute_bounds(&observed)
@@ -1279,7 +1305,7 @@ mod tests {
             let mut result = Vec::new();
             while let Some(cell) = child {
                 child = cell.next_sibling();
-                if let Some(card) = cell.first_child().and_downcast::<FeedCard>()
+                if let Ok(card) = cell.downcast::<FeedCard>()
                     && card.is_mapped()
                     && let Some(bounds) = card.compute_bounds(&grid)
                     && bounds.y() < grid.height() as f32

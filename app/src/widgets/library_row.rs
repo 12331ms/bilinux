@@ -273,14 +273,18 @@ impl LibraryRow {
 
     pub fn set_cover(&self, raw_cover: &str, cache: &Rc<CoverCache>) {
         let imp = self.imp();
-        imp.cover.set_texture(None);
         if raw_cover.is_empty() {
+            imp.cover.set_texture(None);
             *imp.request_url.borrow_mut() = None;
             return;
         }
         let scale = crate::cover_cache::widget_scale(self);
         let (rw, rh) = cover_size(COVER_W, scale);
         let url = bili_api::cover_url(raw_cover, rw, rh);
+        if imp.request_url.borrow().as_deref() == Some(&url) {
+            return;
+        }
+        imp.cover.set_texture(None);
         *imp.request_url.borrow_mut() = Some(url.clone());
         let alive_weak = self.downgrade();
         let alive_guard = url.clone();
@@ -308,32 +312,32 @@ impl LibraryRow {
         let badge = &self.imp().duration_badge;
         if secs > 0 {
             let clamped = u32::try_from(secs).unwrap_or(u32::MAX);
-            badge.set_label(&format_duration(clamped));
+            super::set_label_if_changed(badge, &format_duration(clamped));
             badge.set_visible(true);
         } else {
-            badge.set_label("");
+            super::set_label_if_changed(badge, "");
             badge.set_visible(false);
         }
     }
 
     pub fn set_texts(&self, title: &str, sub1: Option<&str>, sub2: &str) {
         let imp = self.imp();
-        imp.title.set_label(title);
+        super::set_label_if_changed(&imp.title, title);
         match sub1.filter(|s| !s.is_empty()) {
             Some(s) => {
-                imp.sub1.set_label(s);
+                super::set_label_if_changed(&imp.sub1, s);
                 imp.sub1_line.set_visible(true);
             }
             None => {
-                imp.sub1.set_label("");
+                super::set_label_if_changed(&imp.sub1, "");
                 imp.sub1_line.set_visible(false);
             }
         }
         if sub2.is_empty() {
-            imp.sub2.set_label("");
+            super::set_label_if_changed(&imp.sub2, "");
             imp.sub2.set_visible(false);
         } else {
-            imp.sub2.set_label(sub2);
+            super::set_label_if_changed(&imp.sub2, sub2);
             imp.sub2.set_visible(true);
         }
     }
@@ -363,7 +367,7 @@ impl LibraryRow {
         let badge = &self.imp().type_badge;
         let text = text.filter(|t| !t.is_empty());
         let imp = self.imp();
-        imp.type_badge_label.set_label(text.unwrap_or(""));
+        super::set_label_if_changed(&imp.type_badge_label, text.unwrap_or(""));
         imp.type_badge_icon.set_icon_name(icon_name);
         imp.type_badge_icon
             .set_visible(icon_name.is_some() && text.is_some());
@@ -535,9 +539,7 @@ impl LibraryRow {
 
     pub fn set_bound_tab(&self, spec: Option<TabSpec>) {
         let imp = self.imp();
-        if spec.is_none()
-            && let Some(popover) = imp.popover.borrow().as_ref()
-        {
+        if let Some(popover) = imp.popover.borrow().as_ref() {
             popover.popdown();
         }
         *imp.bound_tab.borrow_mut() = spec;
@@ -638,21 +640,21 @@ impl LibraryRow {
         *imp.request_url.borrow_mut() = None;
         imp.action_allowed.set(false);
         imp.cover.set_texture(None);
-        imp.duration_badge.set_label("");
+        super::set_label_if_changed(&imp.duration_badge, "");
         imp.duration_badge.set_visible(false);
-        imp.type_badge_label.set_label("");
+        super::set_label_if_changed(&imp.type_badge_label, "");
         imp.type_badge_icon.set_icon_name(None);
         imp.type_badge_icon.set_visible(false);
         imp.type_badge.set_visible(false);
         imp.type_badge.remove_css_class(theme::DYN_BADGE_LIVE);
         imp.progress_bar.set_fraction(0.0);
         imp.progress_bar.set_visible(false);
-        imp.title.set_label("");
-        imp.sub1.set_label("");
+        super::set_label_if_changed(&imp.title, "");
+        super::set_label_if_changed(&imp.sub1, "");
         imp.sub1_line.set_visible(false);
         imp.sub1_icon.set_icon_name(None);
         imp.sub1_icon.set_visible(false);
-        imp.sub2.set_label("");
+        super::set_label_if_changed(&imp.sub2, "");
         imp.sub2.set_visible(false);
         imp.check.set_active(false);
         imp.check.set_visible(false);

@@ -432,7 +432,7 @@ impl MsgRow {
             let user = users.get(i).copied();
             imp.owners.borrow_mut()[i] =
                 user.map_or(Default::default(), |u| (u.mid, u.name.clone()));
-            label.set_label(user.map_or("", |u| u.name.as_str()));
+            super::set_label_if_changed(label, user.map_or("", |u| u.name.as_str()));
             label.set_visible(user.is_some_and(|u| !u.name.trim().is_empty()));
         }
         imp.name_sep
@@ -443,13 +443,16 @@ impl MsgRow {
         imp.card.set(total.map(|n| (item.id, n)));
         imp.likers_btn.set_visible(total.is_some());
         if let Some(n) = total {
-            imp.likers_label.set_label(&format!("等 {n} 人"));
+            super::set_label_if_changed(&imp.likers_label, &format!("等 {n} 人"));
         }
-        imp.action.set_label(&if obj.kind() == MsgKind::Like {
-            like_verb(item)
-        } else {
-            action_text(obj.kind(), item)
-        });
+        super::set_label_if_changed(
+            &imp.action,
+            &if obj.kind() == MsgKind::Like {
+                like_verb(item)
+            } else {
+                action_text(obj.kind(), item)
+            },
+        );
         let sender = if obj.kind() == MsgKind::Like {
             like_names(item)
         } else {
@@ -459,8 +462,8 @@ impl MsgRow {
             "{sender}{}",
             imp.action.label()
         ))]);
-        imp.time.set_label(&relative_time(item.time, unix_now()));
-        imp.content.set_label(item.content.trim());
+        super::set_label_if_changed(&imp.time, &relative_time(item.time, unix_now()));
+        super::set_label_if_changed(&imp.content, item.content.trim());
         imp.content
             .set_visible(obj.kind() != MsgKind::Like && !item.content.trim().is_empty());
         imp.dot.set_visible(obj.unread());
@@ -497,8 +500,7 @@ impl MsgRow {
             .set_visible(image.is_empty() && !text.is_empty());
         imp.summary_col
             .set_visible(!image.is_empty() || !text.is_empty());
-        imp.summary
-            .set_label(if image.is_empty() { text } else { "" });
+        super::set_label_if_changed(&imp.summary, if image.is_empty() { text } else { "" });
         if !image.is_empty() {
             let scale = crate::cover_cache::widget_scale(self);
             let px = if (f64::from(SUBJECT) * scale).ceil() as u32 <= 100 {

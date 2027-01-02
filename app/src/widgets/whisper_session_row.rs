@@ -302,8 +302,11 @@ impl WhisperSessionRow {
         cache: &Rc<CoverCache>,
         on_action: Option<SessionActionFn>,
     ) {
-        self.unbind();
         let imp = self.imp();
+        imp.popover.popdown();
+        imp.action_menu.remove_all();
+        imp.avatar_url.take();
+        imp.avatar.set_custom_image(None::<&gdk::Paintable>);
         let session = obj.session();
         let profile = obj.profile();
         *imp.bound_session.borrow_mut() = Some(session.clone());
@@ -311,20 +314,24 @@ impl WhisperSessionRow {
 
         if obj.selected() {
             self.add_css_class(theme::WHISPER_SESSION_SELECTED);
+        } else {
+            self.remove_css_class(theme::WHISPER_SESSION_SELECTED);
         }
-        imp.name.set_label(&profile.name);
+        super::set_label_if_changed(&imp.name, &profile.name);
         imp.verified_icon.set_profile(profile);
         imp.pin_tag.set_visible(session.top_ts > 0);
         imp.dnd_icon.set_visible(session.is_dnd);
-        imp.time
-            .set_label(&format_session_time(session.session_ts, unix_now()));
+        super::set_label_if_changed(
+            &imp.time,
+            &format_session_time(session.session_ts, unix_now()),
+        );
 
         let preview_text = session
             .last_msg
             .as_ref()
             .map(|msg| whisper_msg_preview(&msg.body))
             .unwrap_or_default();
-        imp.preview.set_label(&preview_text);
+        super::set_label_if_changed(&imp.preview, &preview_text);
 
         unread_badge::update(&imp.unread_badge, session.unread_count);
         imp.biz_dot
@@ -377,12 +384,12 @@ impl WhisperSessionRow {
         *imp.avatar_url.borrow_mut() = None;
         imp.avatar.set_custom_image(None::<&gdk::Paintable>);
         imp.avatar.set_text(None);
-        imp.name.set_label("");
+        super::set_label_if_changed(&imp.name, "");
         imp.verified_icon.set_kind(None);
         imp.pin_tag.set_visible(false);
         imp.dnd_icon.set_visible(false);
-        imp.time.set_label("");
-        imp.preview.set_label("");
+        super::set_label_if_changed(&imp.time, "");
+        super::set_label_if_changed(&imp.preview, "");
         unread_badge::update(&imp.unread_badge, 0);
         imp.biz_dot.set_visible(false);
     }
@@ -520,7 +527,7 @@ impl WhisperSessionRow {
         true
     }
 
-    fn popup_menu_rect(&self, rect: &gdk::Rectangle) -> bool {
+    pub(super) fn popup_menu_rect(&self, rect: &gdk::Rectangle) -> bool {
         if !self.rebuild_action_menu() {
             return false;
         }

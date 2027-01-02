@@ -40,6 +40,8 @@ use crate::widgets::fav_folder_card::present_folder_delete_confirm;
 use crate::widgets::filter_bar::style_dropdown;
 use crate::widgets::library_row::LibraryRow;
 use crate::widgets::stats_row::local_now;
+use crate::widgets::virtual_grid_view::VirtualGridView;
+use crate::widgets::virtual_list_view::{HeightMode, VirtualListView};
 
 const CLAMP_MAX: i32 = 880;
 const HEADER_CLAMP_MAX: i32 = 1200;
@@ -392,8 +394,8 @@ pub struct FavContentView {
     /// pages and searches leave it alone.
     subscribe_set: Cell<bool>,
     stack: gtk4::Stack,
-    grid_view: gtk4::GridView,
-    list_view: gtk4::ListView,
+    grid_view: VirtualGridView,
+    list_view: VirtualListView,
     status: adw::StatusPage,
     status_spinner: gtk4::Spinner,
     retry_btn: gtk4::Button,
@@ -1073,12 +1075,10 @@ impl FavContentView {
         if had_focus && !self.focus_in_list() {
             match self.view_mode.get() {
                 FavViewMode::Grid => {
-                    self.grid_view
-                        .scroll_to(pos, gtk4::ListScrollFlags::FOCUS, None);
+                    self.grid_view.focus_position(pos);
                 }
                 FavViewMode::List => {
-                    self.list_view
-                        .scroll_to(pos, gtk4::ListScrollFlags::FOCUS, None);
+                    self.list_view.focus_position(pos);
                 }
             }
         }
@@ -2359,7 +2359,7 @@ fn build_folder_header() -> FolderHeader {
     controls.append(&spacer);
     let play_all = gtk4::Button::builder()
         .label("播放全部")
-        .css_classes(["pill", "suggested-action"])
+        .css_classes(["pill", "suggested-action", "bilinux-fav-play"])
         .valign(gtk4::Align::Center)
         .build();
     controls.append(&play_all);
@@ -2592,6 +2592,22 @@ fn sync_view_toggle_button(btn: &gtk4::Button, mode: FavViewMode) {
     }
 }
 
+// Per factory, with no timer when the view is idle.
+fn folder_clock() -> impl Fn() -> (i64, i64) {
+    let cached = Cell::new(None::<(i64, i64)>);
+    move || {
+        let now = glib::real_time() / 1_000_000;
+        if let Some((at, offset)) = cached.get()
+            && (0..30).contains(&(now - at))
+        {
+            return (now, offset);
+        }
+        let time = local_now();
+        cached.set(Some(time));
+        time
+    }
+}
+
 fn build_fav_grid(
     items: &gio::ListStore,
     cache: &Rc<CoverCache>,
@@ -2599,77 +2615,47 @@ fn build_fav_grid(
     writable: &Rc<Cell<bool>>,
     selecting: &Rc<Cell<bool>>,
     tab_open: Option<TabOpenHooks>,
-) -> gtk4::GridView {
-    let selection = gtk4::NoSelection::new(Some(items.clone()));
-    let factory = gtk4::SignalListItemFactory::new();
-    factory.connect_setup({
-        let handlers = Rc::clone(handlers);
-        move |_, object| {
-            let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-                return;
-            };
-            let card = FavGridCard::new();
+) -> VirtualGridView {
+    let grid_view = VirtualGridView::new_grid(items, 6);
+    let handlers = handlers.clone();
+    let cache = cache.clone();
+    let writable = writable.clone();
+    let selecting = selecting.clone();
+    let clock = folder_clock();
+    grid_view.set_factory(
+        move |binding| {
+            let row = FavGridCard::new();
             if let Some(hooks) = &tab_open {
-                card.set_tab_open(hooks.clone());
+                row.set_tab_open(hooks.clone());
             }
-            let item_weak = list_item.downgrade();
-            let handlers = Rc::clone(&handlers);
-            card.connect_remove_clicked(move |_| {
-                if let Some(list_item) = item_weak.upgrade()
-                    && let Some(obj) = list_item.item().and_downcast::<FavObject>()
+            let handlers = handlers.clone();
+            row.connect_remove_clicked(move |_| {
+                if let Some(obj) = binding.item::<FavObject>()
                     && let Some(on_remove) = handlers.borrow().on_remove.clone()
                 {
                     on_remove(&obj);
                 }
             });
-            list_item.set_child(Some(&card));
-        }
-    });
-    {
-        let cache = Rc::clone(cache);
-        let writable = Rc::clone(writable);
-        let selecting = Rc::clone(selecting);
-        factory.connect_bind(move |_, object| {
-            let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-                return;
-            };
-            let Some(card) = list_item.child().and_downcast::<FavGridCard>() else {
-                return;
-            };
-            let Some(fav_object) = list_item.item().and_downcast::<FavObject>() else {
-                return;
-            };
-            let (now, utc_offset) = local_now();
-            card.bind(
-                &fav_object,
+            row
+        },
+        move |row, fav_object: &FavObject, _| {
+            let (now, utc_offset) = clock();
+            row.bind(
+                fav_object,
                 &cache,
                 writable.get(),
                 selecting.get(),
                 now,
                 utc_offset,
             );
-        });
-    }
-    factory.connect_unbind(|_, object| {
-        let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-            return;
-        };
-        if let Some(card) = list_item.child().and_downcast::<FavGridCard>() {
-            card.unbind();
-        }
-    });
-    let grid_view = gtk4::GridView::new(Some(selection), Some(factory));
-    grid_view.set_single_click_activate(true);
-    grid_view.set_min_columns(1);
-    grid_view.set_max_columns(6);
-    grid_view.set_hexpand(true);
-    grid_view.set_vexpand(true);
+        },
+        FavGridCard::unbind,
+    );
     grid_view.set_margin_start(GRID_MARGIN);
     grid_view.set_margin_end(GRID_MARGIN);
     grid_view.set_margin_top(12);
     grid_view.set_margin_bottom(24);
-    grid_view.add_css_class("bilinux-feed-grid");
-    crate::tab_open::install_grid_menu_keys::<FavGridCard>(&grid_view, |card| {
+    grid_view.set_menu(|card: &FavGridCard| {
         card.popup_context_menu(None);
     });
     grid_view
@@ -2682,51 +2668,34 @@ fn build_fav_list(
     writable: &Rc<Cell<bool>>,
     selecting: &Rc<Cell<bool>>,
     tab_open: Option<TabOpenHooks>,
-) -> gtk4::ListView {
-    let has_tab_open = tab_open.is_some();
-    let selection = gtk4::NoSelection::new(Some(items.clone()));
-    let factory = gtk4::SignalListItemFactory::new();
-    factory.connect_setup({
-        let handlers = Rc::clone(handlers);
-        move |_, object| {
-            let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-                return;
-            };
+) -> VirtualListView {
+    let list_view = VirtualListView::new(items, HeightMode::Uniform, true);
+    let handlers = handlers.clone();
+    let cache = cache.clone();
+    let writable = writable.clone();
+    let selecting = selecting.clone();
+    let clock = folder_clock();
+    list_view.set_factory(
+        move |binding| {
             let row = LibraryRow::new();
             if let Some(hooks) = &tab_open {
                 row.set_tab_open(hooks.clone());
             }
-            let item_weak = list_item.downgrade();
-            let handlers = Rc::clone(&handlers);
+            let handlers = handlers.clone();
             row.connect_action_clicked(move |_| {
-                if let Some(list_item) = item_weak.upgrade()
-                    && let Some(obj) = list_item.item().and_downcast::<FavObject>()
+                if let Some(obj) = binding.item::<FavObject>()
                     && let Some(on_remove) = handlers.borrow().on_remove.clone()
                 {
                     on_remove(&obj);
                 }
             });
-            list_item.set_child(Some(&row));
-        }
-    });
-    {
-        let cache = Rc::clone(cache);
-        let writable = Rc::clone(writable);
-        let selecting = Rc::clone(selecting);
-        factory.connect_bind(move |_, object| {
-            let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-                return;
-            };
-            let Some(row) = list_item.child().and_downcast::<LibraryRow>() else {
-                return;
-            };
-            let Some(fav_object) = list_item.item().and_downcast::<FavObject>() else {
-                return;
-            };
-            let (now, utc_offset) = local_now();
+            row
+        },
+        move |row, fav_object: &FavObject, _| {
+            let (now, utc_offset) = clock();
             bind_fav_row(
-                &row,
-                &fav_object,
+                row,
+                fav_object,
                 &cache,
                 writable.get(),
                 selecting.get(),
@@ -2735,26 +2704,11 @@ fn build_fav_list(
             );
             row.set_bound_tab(crate::tab_open::spec_from_fav_item(fav_object.item()));
             row.set_tab_disabled(selecting.get());
-        });
-    }
-    factory.connect_unbind(|_, object| {
-        let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-            return;
-        };
-        if let Some(row) = list_item.child().and_downcast::<LibraryRow>() {
-            row.unbind();
-        }
-    });
-    let list_view = gtk4::ListView::new(Some(selection), Some(factory));
-    list_view.set_single_click_activate(true);
-    list_view.set_hexpand(true);
-    list_view.set_vexpand(true);
+        },
+        LibraryRow::unbind,
+    );
     list_view.add_css_class(theme::LIBRARY_LIST);
-    if has_tab_open {
-        crate::tab_open::install_list_menu_keys::<LibraryRow>(&list_view, |row| {
-            row.popup_tab_menu(None);
-        });
-    }
+    list_view.set_menu(|row: &LibraryRow| row.popup_tab_menu(None));
     list_view
 }
 
@@ -3722,8 +3676,7 @@ mod tests {
 
         // Site 1: single-row batch toggle updates bound row checkbox/class and keeps list focus.
         let selecting_flag = page.list_view_selecting_flag().expect("selecting flag");
-        page.list_view
-            .scroll_to(0, gtk4::ListScrollFlags::FOCUS, None);
+        page.list_view.focus_position(0);
         pump();
         assert!(page.focus_in_list(), "focus starts inside list view");
         page.on_row_activated(0, &selecting_flag);
