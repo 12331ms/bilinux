@@ -10,13 +10,19 @@ pub fn new(placeholder: &str) -> gtk4::SearchEntry {
         .placeholder_text(placeholder)
         .hexpand(true)
         .max_width_chars(80)
-        .css_classes([crate::theme::LIBRARY_SEARCH])
         .build();
-    if let Some(icon) = clear_icon(&entry) {
+    style(&entry);
+    entry
+}
+
+pub fn style(entry: &gtk4::SearchEntry) {
+    entry.add_css_class(crate::theme::LIBRARY_SEARCH);
+    if let Some(icon) = clear_icon(entry) {
         icon.add_css_class("right");
         icon.set_icon_name(Some(crate::icons::CLOSE));
+        icon.set_halign(gtk4::Align::Center);
+        icon.set_valign(gtk4::Align::Center);
     }
-    entry
 }
 
 fn clear_icon(entry: &gtk4::SearchEntry) -> Option<gtk4::Image> {
@@ -61,6 +67,8 @@ mod tests {
             let assert_icon = || {
                 assert_eq!(icon.icon_name().as_deref(), Some(crate::icons::CLOSE));
                 assert!(icon.has_css_class("right"));
+                assert_eq!(icon.halign(), gtk4::Align::Center);
+                assert_eq!(icon.valign(), gtk4::Align::Center);
             };
             assert_icon();
             assert!(!icon.is_child_visible());
@@ -75,12 +83,44 @@ mod tests {
             assert!(icon.is_child_visible());
             assert_icon();
 
-            let win = gtk4::Window::builder().child(&clamp(&entry)).build();
+            let win = gtk4::Window::builder()
+                .default_width(1280)
+                .child(&clamp(&entry))
+                .build();
             win.present();
-            wait_for(|| icon.is_mapped() && icon.width() >= 24 && icon.height() >= 24);
+            wait_for(|| icon.is_mapped() && icon.width() == 24 && icon.height() == 24);
             assert!(entry.is_realized());
             assert_icon();
-            assert!(icon.width() >= 24 && icon.height() >= 24);
+            assert_eq!(icon.width(), 24);
+            assert_eq!(icon.height(), 24);
+            assert_eq!(entry.width(), 506);
+
+            let assert_bounds = |expected_min_y_gap: f32, check_right_sym: bool| {
+                let eb = entry.compute_bounds(&win).expect("entry bounds");
+                let ib = icon.compute_bounds(&win).expect("clear icon bounds");
+                assert!(
+                    (ib.width() - 24.0).abs() <= 0.5 && (ib.height() - 24.0).abs() <= 0.5,
+                    "clear icon must stay 24x24, got {}x{}",
+                    ib.width(),
+                    ib.height()
+                );
+                let top = ib.y() - eb.y();
+                let bottom = (eb.y() + eb.height()) - (ib.y() + ib.height());
+                let right = (eb.x() + eb.width()) - (ib.x() + ib.width());
+                assert!(
+                    top >= expected_min_y_gap && bottom >= expected_min_y_gap && right >= 4.5,
+                    "clear icon clearances too tight: top={top} bottom={bottom} right={right}"
+                );
+                assert!(
+                    (top - bottom).abs() <= 1.0 && (!check_right_sym || (top - right).abs() <= 1.0),
+                    "clear icon clearances asymmetric: top={top} bottom={bottom} right={right}"
+                );
+            };
+            assert_bounds(4.5, true);
+
+            entry.grab_focus();
+            wait_for(|| entry.is_focus() || icon.is_mapped());
+            assert_bounds(4.5, true);
 
             // Exercise GTK's own clear handler, keeping its native interaction.
             let click = icon
@@ -96,6 +136,14 @@ mod tests {
             entry.set_text("after clearing");
             wait_for(|| icon.is_mapped());
             assert_icon();
+
+            // Taller entry (e.g. text scaling) must keep the clear button a centered 24x24 circle.
+            entry.set_height_request(44);
+            wait_for(|| entry.height() >= 44 && icon.is_mapped());
+            assert_eq!(icon.width(), 24);
+            assert_eq!(icon.height(), 24);
+            assert_bounds(9.5, false);
+            entry.set_height_request(-1);
 
             win.set_visible(false);
             assert!(!icon.is_mapped());
