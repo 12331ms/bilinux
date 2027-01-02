@@ -40,8 +40,7 @@ use crate::layout_config::LayoutStore;
 use crate::link_open::{LinkFn, RichLink};
 use crate::pages::fav_folders::{FavFoldersModel as SpaceFavModel, FavFoldersTicket};
 use crate::pages::home::{
-    DynGrid, DynOrigFn, DynPicFn, FeedObject, GridOptions, build_dyn_grid, build_grid, host_viewer,
-    install_css,
+    DynGrid, DynOrigFn, DynPicFn, FeedObject, GridOptions, build_dyn_grid, host_viewer, install_css,
 };
 use crate::pages::pgc_follow::{PgcFollowListModel, PgcFollowTicket};
 use crate::pages::search::build_result_grid;
@@ -54,6 +53,7 @@ use crate::widgets::chips::group_chip;
 use crate::widgets::collection_card::{CollectionCard, CollectionObject};
 use crate::widgets::dyn_card::DynObject;
 use crate::widgets::fav_folder_card::FavFolderObject;
+use crate::widgets::feed_grid_view::FeedGridView;
 use crate::widgets::image_viewer::ImageViewer;
 use crate::widgets::pgc_card::{PgcFollowObject, build_pgc_grid};
 use crate::widgets::search_result_card::SpaceArticleObject;
@@ -563,7 +563,7 @@ pub struct SpacePage {
     status_spinner: gtk4::Spinner,
     retry_btn: gtk4::Button,
     items: gio::ListStore,
-    grid: gtk4::GridView,
+    grid: FeedGridView,
     vadj: gtk4::Adjustment,
     /// A `vod::prepare` for this page is running; cards must not trigger a
     /// second one.
@@ -769,7 +769,7 @@ impl SpacePage {
 
         let items = gio::ListStore::new::<FeedObject>();
         let handlers = Rc::new(RefCell::new(Handlers::default()));
-        let grid = build_grid(
+        let grid = FeedGridView::new(
             &items,
             &cache,
             GridOptions {
@@ -885,8 +885,7 @@ impl SpacePage {
             )
         });
 
-        // Upload GridView is the direct child of its ScrolledWindow so GTK
-        // keeps widget recycling active.
+        // Keep the scrollable grid directly inside the viewport.
         let scrolled = gtk4::ScrolledWindow::new();
         crate::widgets::smooth_scroll::install(&scrolled);
         scrolled.set_child(Some(&grid));
@@ -4621,9 +4620,26 @@ mod tests {
                 .unwrap();
             let bar = other_page.mode_bar.compute_bounds(header).unwrap();
             assert!(avatar.y() + avatar.height() <= bar.y());
-            // ScrolledWindow's transient scrollbar also needs to finish
-            // fading before checking the whole navigation window for idle.
+            // GTK can start fading the overlay scrollbar after the first
+            // 1.2 s. Wait for its opacity to settle, with a hard limit so
+            // a continuously painting page still fails the idle check.
             crate::pages::settings::tests::settle(1200);
+            let scroll = other_page
+                .grid
+                .parent()
+                .and_downcast::<gtk4::ScrolledWindow>()
+                .unwrap();
+            if scroll.is_overlay_scrolling() {
+                let bar = scroll.vscrollbar();
+                for _ in 0..40 {
+                    if bar.opacity() == 0.0 {
+                        break;
+                    }
+                    crate::pages::settings::tests::settle(50);
+                }
+                // Opacity rounds to zero just before the final animation frame.
+                crate::pages::settings::tests::settle(250);
+            }
             let paints = Rc::new(Cell::new(0));
             let counter = Rc::clone(&paints);
             let clock = nav_win.frame_clock().unwrap();

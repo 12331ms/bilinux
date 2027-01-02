@@ -30,6 +30,11 @@ impl ImageFade {
         }
     }
 
+    // A recycled animation can still report 1.0 until the first draw.
+    pub(super) fn is_opaque(&self) -> bool {
+        self.started.get() && self.opacity() >= 1.0
+    }
+
     pub(super) fn opacity(&self) -> f64 {
         self.animation.get().map_or(1.0, |anim| anim.value())
     }

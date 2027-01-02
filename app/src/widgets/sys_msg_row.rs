@@ -244,7 +244,7 @@ impl SysMsgRow {
         glib::Object::new()
     }
 
-    fn popup_menu(&self, x: f64, y: f64) -> bool {
+    pub(crate) fn popup_menu(&self, x: f64, y: f64) -> bool {
         let imp = self.imp();
         let has_sel = imp.body.has_selection();
         let has_body = !imp.full_text.borrow().is_empty();
@@ -261,11 +261,12 @@ impl SysMsgRow {
     }
 
     pub fn bind(&self, obj: &SysMsgObject, on_link: Option<LinkFn>) {
-        self.unbind();
         let imp = self.imp();
+        imp.popover.popdown();
+        imp.body.clear_selection();
         let item = obj.item();
         let title = item.title.trim();
-        imp.title.set_label(title);
+        super::set_label_if_changed(&imp.title, title);
         imp.title.set_visible(!title.is_empty());
 
         let has_body = !item.spans.is_empty() || !item.text.trim().is_empty();
@@ -274,7 +275,7 @@ impl SysMsgRow {
         imp.body.set_visible(has_body);
 
         let time_at = item.time_at.trim();
-        imp.time.set_label(time_at);
+        super::set_label_if_changed(&imp.time, time_at);
         imp.time.set_visible(!time_at.is_empty());
 
         imp.dot.set_visible(obj.unread());
@@ -301,8 +302,8 @@ impl SysMsgRow {
         imp.body.clear();
         imp.full_text.borrow_mut().clear();
         imp.dot.set_visible(false);
-        imp.title.set_label("");
-        imp.time.set_label("");
+        super::set_label_if_changed(&imp.title, "");
+        super::set_label_if_changed(&imp.time, "");
     }
 
     #[cfg(test)]

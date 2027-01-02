@@ -34,6 +34,7 @@ use crate::whisper_model::{
 use crate::widgets::bili_badge::OfficialBadge;
 use crate::widgets::chips::group_chip;
 use crate::widgets::grid_end::GridEndOverlay;
+use crate::widgets::virtual_list_view::{HeightMode, VirtualListView};
 use crate::widgets::whisper_composer::WhisperComposer;
 use crate::widgets::whisper_msg_row::{
     WhisperMsgCallbacks, WhisperMsgObject, WhisperMsgRow, WhisperMsgRowData,
@@ -108,7 +109,7 @@ pub struct WhisperView {
     older_label: gtk4::Label,
     older_btn: gtk4::Button,
     msg_store: gio::ListStore,
-    msg_list_view: gtk4::ListView,
+    msg_list_view: VirtualListView,
     msg_vadj: gtk4::Adjustment,
     chat_model: RefCell<WhisperChatModel>,
     chat_cache: RefCell<HashMap<u64, WhisperChatSnapshot>>,
@@ -164,13 +165,7 @@ impl WhisperView {
         filter_bar.append(&unfollow_chip);
 
         let session_store = gio::ListStore::new::<WhisperSessionObject>();
-        let session_list_view = gtk4::ListView::new(
-            Some(gtk4::NoSelection::new(Some(session_store.clone()))),
-            None::<gtk4::SignalListItemFactory>,
-        );
-        session_list_view.set_single_click_activate(true);
-        session_list_view.set_hexpand(true);
-        session_list_view.set_vexpand(true);
+        let session_list_view = VirtualListView::new(&session_store, HeightMode::Uniform, true);
         session_list_view.add_css_class(theme::WHISPER_SESSION_LIST);
         let session_scroll = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -306,13 +301,13 @@ impl WhisperView {
         older_bar.append(&older_btn);
 
         let msg_store = gio::ListStore::new::<WhisperMsgObject>();
-        let msg_list_view = gtk4::ListView::new(
-            Some(gtk4::NoSelection::new(Some(msg_store.clone()))),
-            None::<gtk4::SignalListItemFactory>,
+        let msg_list_view = VirtualListView::new(
+            &msg_store,
+            HeightMode::Variable {
+                estimated_height: 88,
+            },
+            false,
         );
-        msg_list_view.set_single_click_activate(false);
-        msg_list_view.set_hexpand(true);
-        msg_list_view.set_vexpand(true);
         msg_list_view.add_css_class(theme::WHISPER_MSG_LIST);
 
         let msg_scroll = gtk4::ScrolledWindow::builder()
@@ -492,69 +487,27 @@ impl WhisperView {
         self.handlers.borrow_mut().open_image = Some(f);
     }
 
-    fn bind_signals(self: &Rc<Self>, session_list_view: &gtk4::ListView) {
-        // Attach sidebar session list factory (needs weak self for row actions).
-        let session_factory = gtk4::SignalListItemFactory::new();
-        session_factory.connect_setup(|_, object| {
-            let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-                return;
-            };
-            list_item.set_child(Some(&WhisperSessionRow::new()));
-        });
-        {
-            let weak = Rc::downgrade(self);
-            session_factory.connect_bind(move |_, object| {
-                let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-                    return;
-                };
-                let (Some(row), Some(obj), Some(this)) = (
-                    list_item.child().and_downcast::<WhisperSessionRow>(),
-                    list_item.item().and_downcast::<WhisperSessionObject>(),
-                    weak.upgrade(),
-                ) else {
-                    return;
-                };
-                let weak_act = Rc::downgrade(&this);
+    fn bind_signals(self: &Rc<Self>, session_list_view: &VirtualListView) {
+        let weak = Rc::downgrade(self);
+        session_list_view.set_factory(
+            |_| WhisperSessionRow::new(),
+            move |row, obj: &WhisperSessionObject, _| {
+                let Some(this) = weak.upgrade() else { return };
+                let weak_act = weak.clone();
                 let on_action = Rc::new(move |talker_id, action| {
                     if let Some(this) = weak_act.upgrade() {
                         this.on_session_action(talker_id, action);
                     }
                 });
-                row.bind(&obj, &this.cache, Some(on_action));
-            });
-        }
-        session_factory.connect_unbind(|_, object| {
-            if let Some(row) = object
-                .downcast_ref::<gtk4::ListItem>()
-                .and_then(|li| li.child())
-                .and_downcast::<WhisperSessionRow>()
-            {
-                row.unbind();
-            }
-        });
-        session_list_view.set_factory(Some(&session_factory));
-
-        // Attach message list factory (needs weak self for image-viewer & withdraw).
-        let msg_factory = gtk4::SignalListItemFactory::new();
-        msg_factory.connect_setup(|_, object| {
-            let Some(item) = object.downcast_ref::<gtk4::ListItem>() else {
-                return;
-            };
-            item.set_child(Some(&WhisperMsgRow::new()));
-        });
-        {
-            let weak = Rc::downgrade(self);
-            msg_factory.connect_bind(move |_, object| {
-                let Some(item) = object.downcast_ref::<gtk4::ListItem>() else {
-                    return;
-                };
-                let (Some(row), Some(obj), Some(this)) = (
-                    item.child().and_downcast::<WhisperMsgRow>(),
-                    item.item().and_downcast::<WhisperMsgObject>(),
-                    weak.upgrade(),
-                ) else {
-                    return;
-                };
+                row.bind(obj, &this.cache, Some(on_action));
+            },
+            WhisperSessionRow::unbind,
+        );
+        let weak = Rc::downgrade(self);
+        self.msg_list_view.set_factory(
+            |_| WhisperMsgRow::new(),
+            move |row, obj: &WhisperMsgObject, _| {
+                let Some(this) = weak.upgrade() else { return };
                 let callbacks = {
                     let h = this.handlers.borrow();
                     let weak_img = Rc::downgrade(&this);
@@ -574,19 +527,22 @@ impl WhisperView {
                         })),
                     }
                 };
-                row.bind(&obj, &this.cache, callbacks);
-            });
-        }
-        msg_factory.connect_unbind(|_, object| {
-            if let Some(row) = object
-                .downcast_ref::<gtk4::ListItem>()
-                .and_then(|li| li.child())
-                .and_downcast::<WhisperMsgRow>()
-            {
-                row.unbind();
-            }
+                row.bind(obj, &this.cache, callbacks);
+            },
+            WhisperMsgRow::unbind,
+        );
+
+        session_list_view.set_menu(|row: &WhisperSessionRow| {
+            row.popup_menu_rect(&gdk::Rectangle::new(
+                row.width() / 2,
+                row.height() / 2,
+                1,
+                1,
+            ));
         });
-        self.msg_list_view.set_factory(Some(&msg_factory));
+        self.msg_list_view.set_menu(|row: &WhisperMsgRow| {
+            row.popup_context_menu(f64::from(row.width()) / 2.0, f64::from(row.height()) / 2.0);
+        });
 
         // Composer sent callback -> update sidebar preview & fetch newer messages.
         {
@@ -1910,16 +1866,8 @@ impl WhisperView {
             {
                 return;
             }
-            if this.msg_list_view.is_mapped() {
-                let n = this.msg_store.n_items();
-                let max_v = (this.msg_vadj.upper() - this.msg_vadj.page_size()).max(0.0);
-                if was_at_bottom && n > 0 {
-                    this.msg_vadj.set_value(max_v);
-                    this.msg_list_view
-                        .scroll_to(n - 1, gtk4::ListScrollFlags::NONE, None);
-                } else {
-                    this.msg_vadj.set_value(val.clamp(0.0, max_v));
-                }
+            if was_at_bottom && this.msg_list_view.is_mapped() && this.msg_store.n_items() > 0 {
+                this.msg_list_view.scroll_to_bottom();
             }
             this.last_msg_scroll.set(this.msg_vadj.value());
             if !this.chat_model.borrow().loading_initial()
@@ -2223,8 +2171,7 @@ impl WhisperView {
         let n = self.msg_store.n_items();
         if n > 0 {
             self.pending_scroll_bottom.set(false);
-            self.msg_list_view
-                .scroll_to(n - 1, gtk4::ListScrollFlags::NONE, None);
+            self.msg_list_view.scroll_to_bottom();
             self.schedule_chat_ack();
         }
     }
@@ -2318,7 +2265,6 @@ impl WhisperView {
             return;
         }
         let objs = self.build_msg_objects(ticket.talker_id, &fresh);
-        let prepended = objs.len() as u32;
         self.msg_anchor_gen
             .set(self.msg_anchor_gen.get().wrapping_add(1));
         self.pending_older_load.set(false);
@@ -2350,10 +2296,8 @@ impl WhisperView {
         glib::idle_add_local_once(move || {
             let Some(this) = weak.upgrade() else { return };
             if this.chat_model.borrow().generation() == generation {
-                if this.msg_list_view.is_mapped() && this.msg_store.n_items() > prepended {
-                    this.msg_list_view
-                        .scroll_to(prepended, gtk4::ListScrollFlags::NONE, None);
-                }
+                // The view shifts the first visible index on prepend and
+                // preserves the fractional offset within that message.
                 this.suppress_older_scroll.set(false);
                 this.sync_older_bar();
             }

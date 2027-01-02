@@ -37,6 +37,7 @@ use crate::vod::{self, VodRequest};
 use crate::widgets::chips::group_chip;
 use crate::widgets::later_card::{BUSY, LaterObject, bind_later_row};
 use crate::widgets::library_row::LibraryRow;
+use crate::widgets::virtual_list_view::{HeightMode, VirtualListView};
 
 /// Consecutive all-duplicate batches after which pagination stops. The
 /// total precheck is the primary end detector. Filtered-empty pages do
@@ -309,7 +310,7 @@ pub struct LaterPage {
     retry_btn: gtk4::Button,
     items: gio::ListStore,
     #[cfg(test)]
-    list: gtk4::ListView,
+    list: VirtualListView,
     vadj: gtk4::Adjustment,
 }
 
@@ -373,6 +374,7 @@ impl LaterPage {
 
         let search_entry = crate::widgets::search_entry::new("搜索稍后再看，回车");
         let search_clamp = crate::widgets::search_entry::clamp(&search_entry);
+        search_clamp.set_valign(gtk4::Align::Center);
         header.set_title_widget(Some(&search_clamp));
 
         let chip_all = group_chip("全部");
@@ -412,7 +414,6 @@ impl LaterPage {
         let items = gio::ListStore::new::<LaterObject>();
         let handlers = Rc::new(RefCell::new(Handlers::default()));
         let list = build_later_list(&items, &cache, &handlers, tab_open);
-        list.set_single_click_activate(true);
         list.add_css_class(crate::theme::LIBRARY_LIST);
         let clamp = adw::ClampScrollable::builder()
             .maximum_size(880)
@@ -927,9 +928,6 @@ impl LaterPage {
             return;
         }
         let generation = self.model.borrow().generation();
-        if self.items.n_items() == 1 {
-            self.park_focus();
-        }
         self.remove_aid(aid);
         self.pending_removes.borrow_mut().insert(aid);
         let pending = crate::toasts::PendingRemoval::new(&self.pending_removes, aid);
@@ -1013,6 +1011,9 @@ impl LaterPage {
                 .and_downcast::<LaterObject>()
                 .is_some_and(|obj| obj.item().aid == aid)
             {
+                if self.items.n_items() == 1 {
+                    self.park_focus();
+                }
                 self.items.remove(i);
                 self.model.borrow_mut().note_removed();
                 self.sync_count();
@@ -1302,78 +1303,43 @@ fn build_later_list(
     cache: &Rc<CoverCache>,
     handlers: &Rc<RefCell<Handlers>>,
     tab_open: Option<TabOpenHooks>,
-) -> gtk4::ListView {
-    let has_tab_open = tab_open.is_some();
-    let selection = gtk4::NoSelection::new(Some(items.clone()));
-    let factory = gtk4::SignalListItemFactory::new();
-    factory.connect_setup({
-        let handlers = Rc::clone(handlers);
-        move |_, object| {
-            let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-                return;
-            };
+) -> VirtualListView {
+    let list = VirtualListView::new(items, HeightMode::Uniform, true);
+    let cache = cache.clone();
+    let remove_handlers = handlers.clone();
+    list.set_factory(
+        move |binding| {
             let row = LibraryRow::new();
             if let Some(hooks) = &tab_open {
                 row.set_tab_open(hooks.clone());
             }
-            let weak_item = list_item.downgrade();
-            watch_later_busy(list_item, BUSY);
-            {
-                let handlers = Rc::clone(&handlers);
-                row.connect_action_clicked(move |_| {
-                    let Some(list_item) = weak_item.upgrade() else {
-                        return;
-                    };
-                    let Some(item) = list_item.item().and_downcast::<LaterObject>() else {
-                        return;
-                    };
-                    if let Some(remove) = handlers.borrow().on_remove.clone()
-                        && item.item().aid > 0
-                    {
-                        remove(&item, item.item().aid);
-                    }
-                });
-            }
-            list_item.set_child(Some(&row));
-        }
-    });
-    {
-        let cache = Rc::clone(cache);
-        factory.connect_bind(move |_, object| {
-            let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-                return;
-            };
-            let Some(row) = list_item.child().and_downcast::<LibraryRow>() else {
-                return;
-            };
-            let Some(later_object) = list_item.item().and_downcast::<LaterObject>() else {
-                return;
-            };
-            bind_later_row(&later_object, &row, &cache);
-            row.set_bound_tab(crate::tab_open::spec_from_toview_item(later_object.item()));
-        });
-    }
-    factory.connect_unbind(|_, object| {
-        let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-            return;
-        };
-        if let Some(row) = list_item.child().and_downcast::<LibraryRow>() {
-            row.unbind();
-        }
-    });
-    let list = gtk4::ListView::new(Some(selection), Some(factory));
-    if has_tab_open {
-        crate::tab_open::install_list_menu_keys::<LibraryRow>(&list, |row| {
-            row.popup_tab_menu(None);
-        });
-    }
-    let handlers = Rc::clone(handlers);
+            let handlers = remove_handlers.clone();
+            row.connect_action_clicked(move |_| {
+                if let Some(item) = binding.item::<LaterObject>()
+                    && let Some(remove) = handlers.borrow().on_remove.clone()
+                    && item.item().aid > 0
+                {
+                    remove(&item, item.item().aid);
+                }
+            });
+            row
+        },
+        move |row, item: &LaterObject, binding| {
+            bind_later_row(item, row, &cache);
+            row.set_bound_tab(crate::tab_open::spec_from_toview_item(item.item()));
+            let weak = row.downgrade();
+            binding.watch(item.connect_notify_local(Some(BUSY), move |object, _| {
+                if let Some(row) = weak.upgrade() {
+                    row.set_action_busy(object.busy());
+                }
+            }));
+        },
+        LibraryRow::unbind,
+    );
+    list.set_menu(|row: &LibraryRow| row.popup_tab_menu(None));
+    let handlers = handlers.clone();
     list.connect_activate(move |list, position| {
-        let Some(item) = list
-            .model()
-            .and_then(|model| model.item(position))
-            .and_downcast::<LaterObject>()
-        else {
+        let Some(item) = list.model().item(position).and_downcast::<LaterObject>() else {
             return;
         };
         if let Some(open) = handlers.borrow().on_activate.clone() {
@@ -1381,23 +1347,6 @@ fn build_later_list(
         }
     });
     list
-}
-
-fn watch_later_busy(list_item: &gtk4::ListItem, property: &str) {
-    let weak = list_item.downgrade();
-    gtk4::ListItem::this_expression("item")
-        .chain_property::<LaterObject>(property)
-        .watch(Some(list_item), move || {
-            let Some(list_item) = weak.upgrade() else {
-                return;
-            };
-            if let (Some(row), Some(object)) = (
-                list_item.child().and_downcast::<LibraryRow>(),
-                list_item.item().and_downcast::<LaterObject>(),
-            ) {
-                row.set_action_busy(object.busy());
-            }
-        });
 }
 
 #[cfg(test)]
@@ -1607,7 +1556,15 @@ mod tests {
         let first_row = find_row(page.list.upcast_ref()).expect("bound LibraryRow");
         // GTK4 `height()` is content-box: 90 + padding (8 + 8) = 106 px row height.
         assert_eq!(first_row.height(), 90);
-        assert_eq!(first_row.parent().expect("list item").height(), 106);
+        assert_eq!(
+            first_row.compute_bounds(&page.list).unwrap().height(),
+            106.0
+        );
+        let object = page.find_object(11).unwrap();
+        object.set_busy(true);
+        assert!(!first_row.test_parts().2.is_sensitive());
+        object.set_busy(false);
+        assert!(first_row.test_parts().2.is_sensitive());
         first_row.test_parts().2.emit_clicked();
         run_ms(40);
         assert_eq!(removed.get(), 1);
@@ -1618,7 +1575,7 @@ mod tests {
         );
 
         // Park focus when reloading / removing the last item, and verify count decrements.
-        first_row.parent().expect("list item").grab_focus();
+        first_row.grab_focus();
         run_ms(20);
         page.remove_aid(11);
         assert_eq!(page.count_label.label(), "1 条");

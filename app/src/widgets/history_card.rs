@@ -349,8 +349,131 @@ impl HistorySectionModel {
             .map(|(_, bucket)| *bucket)
     }
 
+    pub fn is_section_start(&self, position: u32) -> bool {
+        let entries = self.imp().entries.borrow();
+        let Ok(index) = usize::try_from(position) else {
+            return false;
+        };
+        if index >= entries.len() {
+            return false;
+        }
+        index == 0 || entries[index - 1].1 != entries[index].1
+    }
+
+    pub fn section_title(bucket: HistoryDateBucket) -> &'static str {
+        match bucket {
+            HistoryDateBucket::Today => "今天",
+            HistoryDateBucket::Yesterday => "昨天",
+            HistoryDateBucket::Earlier => "更早",
+        }
+    }
+
     pub fn format_view_time(&self, timestamp: i64) -> String {
         self.imp().snapshot.get().format_time(timestamp)
+    }
+}
+
+mod slot_imp {
+    use super::*;
+
+    pub struct HistorySlot {
+        pub(super) row: LibraryRow,
+        pub(super) header: RefCell<Option<gtk4::Label>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for HistorySlot {
+        const NAME: &'static str = "BilinuxHistorySlot";
+        type Type = super::HistorySlot;
+        type ParentType = gtk4::Box;
+
+        fn new() -> Self {
+            Self {
+                row: LibraryRow::new(),
+                header: RefCell::new(None),
+            }
+        }
+    }
+
+    impl ObjectImpl for HistorySlot {
+        fn constructed(&self) {
+            self.parent_constructed();
+            let obj = self.obj();
+            obj.set_orientation(gtk4::Orientation::Vertical);
+            obj.set_spacing(0);
+            obj.add_css_class(crate::theme::HISTORY_SLOT);
+            obj.append(&self.row);
+        }
+    }
+
+    impl WidgetImpl for HistorySlot {}
+    impl BoxImpl for HistorySlot {}
+}
+
+glib::wrapper! {
+    /// Virtual-list slot wrapping a [`LibraryRow`] with an optional section
+    /// header label mounted only on section-start rows.
+    pub struct HistorySlot(ObjectSubclass<slot_imp::HistorySlot>)
+        @extends gtk4::Box, gtk4::Widget,
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget, gtk4::Orientable;
+}
+
+impl Default for HistorySlot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HistorySlot {
+    pub fn new() -> Self {
+        glib::Object::new()
+    }
+
+    pub fn row(&self) -> &LibraryRow {
+        &self.imp().row
+    }
+
+    pub fn set_section_header(&self, header: Option<(&str, bool)>) {
+        match header {
+            Some((title, is_first)) => {
+                let label = {
+                    let mut slot = self.imp().header.borrow_mut();
+                    if let Some(existing) = slot.as_ref() {
+                        existing.clone()
+                    } else {
+                        let label = gtk4::Label::builder()
+                            .xalign(0.0)
+                            .css_classes([crate::theme::LIBRARY_SECTION_HEADER])
+                            .build();
+                        let click = gtk4::GestureClick::new();
+                        click.set_button(gtk4::gdk::BUTTON_PRIMARY);
+                        click.connect_pressed(|gesture, _, _, _| {
+                            gesture.set_state(gtk4::EventSequenceState::Claimed);
+                        });
+                        label.add_controller(click);
+                        self.prepend(&label);
+                        *slot = Some(label.clone());
+                        label
+                    }
+                };
+                crate::widgets::set_label_if_changed(&label, title);
+                if is_first {
+                    label.add_css_class(crate::theme::LIBRARY_SECTION_FIRST);
+                } else {
+                    label.remove_css_class(crate::theme::LIBRARY_SECTION_FIRST);
+                }
+            }
+            None => {
+                if let Some(label) = self.imp().header.borrow_mut().take() {
+                    self.remove(&label);
+                }
+            }
+        }
+    }
+
+    pub fn unbind(&self) {
+        self.row().unbind();
+        self.set_section_header(None);
     }
 }
 
@@ -471,26 +594,40 @@ pub(crate) mod section_tests {
         assert_eq!(model.section(1), (1, 2));
         assert_eq!(model.section(2), (2, 3));
         assert_eq!(model.section(3), (3, u32::MAX));
+        assert!(model.is_section_start(0));
+        assert!(model.is_section_start(1));
+        assert!(model.is_section_start(2));
+        assert!(!model.is_section_start(3));
 
         assert!(model.remove_at(1));
         assert_eq!(model.n_items(), 2);
         assert_eq!(model.section(0), (0, 2));
         assert_eq!(model.section(1), (0, 2));
         assert_eq!(model.section(2), (2, u32::MAX));
+        assert!(model.is_section_start(0));
+        assert!(!model.is_section_start(1));
 
         // Append same bucket merges with tail; remove head & tail works cleanly.
         model.append_batch(vec![item(now), item(now - 5 * 86_400)]);
         assert_eq!(model.n_items(), 4);
         assert_eq!(model.section(0), (0, 3));
         assert_eq!(model.section(3), (3, 4));
+        assert!(model.is_section_start(0));
+        assert!(!model.is_section_start(1));
+        assert!(!model.is_section_start(2));
+        assert!(model.is_section_start(3));
         assert!(model.remove_at(0));
         assert_eq!(model.section(0), (0, 2));
+        assert!(model.is_section_start(0));
+        assert!(!model.is_section_start(1));
+        assert!(model.is_section_start(2));
         assert!(model.remove_at(2));
         assert_eq!(model.section(0), (0, 2));
 
         model.remove_all();
         assert_eq!(model.n_items(), 0);
         assert_eq!(model.section(0), (0, u32::MAX));
+        assert!(!model.is_section_start(0));
 
         insertions_update_items_and_sections_at_every_boundary();
     }

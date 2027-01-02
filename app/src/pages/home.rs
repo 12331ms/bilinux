@@ -38,9 +38,11 @@ use crate::runtime;
 use crate::tab_open::TabOpenHooks;
 use crate::vod::{self, VodRequest};
 use crate::widgets::chips::group_chip;
+use crate::widgets::detached_stack::DetachedStack;
 use crate::widgets::dyn_card::DynObject;
 use crate::widgets::dyn_masonry_view::{DynMasonryCallbacks, DynMasonryView};
 use crate::widgets::feed_card::{CardMenu, FeedCard};
+use crate::widgets::feed_grid_view::FeedGridView;
 use crate::widgets::image_viewer::ImageViewer;
 use crate::widgets::page_chrome;
 
@@ -301,7 +303,7 @@ impl RecommendationItems {
         self.store.remove_all();
     }
 
-    pub(crate) fn show_loading(&self, grid: &gtk4::GridView) {
+    pub(crate) fn show_loading(&self, grid: &FeedGridView) {
         let n = self.videos.get();
         if n == 0 || grid.width() <= 0 {
             return;
@@ -348,7 +350,7 @@ pub struct Home {
     rec_retry: gtk4::Button,
     items: RecommendationItems,
     loading_update_queued: Cell<bool>,
-    grid: gtk4::GridView,
+    grid: FeedGridView,
     vadj: gtk4::Adjustment,
     dyn_refresh: gtk4::Button,
     dyn_spinner: gtk4::Spinner,
@@ -357,7 +359,7 @@ pub struct Home {
     /// Selected tab of the home dest.
     tab: Cell<HomeTab>,
     /// Home dest content: the recommend stack and the discovery tabs.
-    home_stack: gtk4::Stack,
+    home_stack: DetachedStack,
     discover: Rc<Discover>,
     /// The 直播 tab.
     live: Rc<LiveDiscover>,
@@ -400,7 +402,7 @@ impl Home {
 
         let handlers = Rc::new(RefCell::new(Handlers::default()));
         let items = RecommendationItems::new();
-        let grid = build_grid(
+        let grid = FeedGridView::new(
             &items.store,
             &cache,
             GridOptions {
@@ -553,7 +555,7 @@ impl Home {
         }
         tab_chips[0].set_active(true);
         install_home_tab_chips(&rec.header, &tab_chips);
-        let home_stack = gtk4::Stack::new();
+        let home_stack = DetachedStack::new();
         home_stack.add_named(&rec.stack, Some(HomeTab::Recommend.name()));
         for tab in &HomeTab::ALL[1..] {
             if let Some(d) = tab.discover() {
@@ -825,6 +827,7 @@ impl Home {
             HomeTab::Recommend => {}
         }
         if self.items.videos.get() > 0 {
+            self.rec_status_spinner.stop();
             self.rec_stack.set_visible_child_name("grid");
         } else if self.model.borrow().end() {
             self.show_rec_empty();
@@ -1223,6 +1226,7 @@ impl Home {
             self.show_rec_empty();
             return;
         }
+        self.rec_status_spinner.stop();
         self.rec_stack.set_visible_child_name("grid");
         // A grid shorter than the viewport never fires `value-changed`; the
         // next batch is pulled once layout has updated the adjustment.
@@ -1516,7 +1520,7 @@ pub(crate) fn host_viewer(content: &gtk4::Widget, viewer: &Rc<ImageViewer>) -> g
     overlay
 }
 
-/// Options for [`build_grid`].
+/// Options for [`FeedGridView`] and [`build_grid`].
 pub(crate) struct GridOptions {
     /// Called with `(mid, name)` when a card's owner line is clicked (home,
     /// search). `None` leaves the owner line inert.
@@ -1809,12 +1813,15 @@ gridview.bilinux-feed-grid > child {
   background-color: transparent; color: var(--window-fg-color);
   border-radius: var(--bilinux-radius-lg); padding: 0;
 }
-gridview.bilinux-feed-grid > child:focus:focus-visible .bilinux-feed-card {
+gridview.bilinux-feed-grid > child:focus:focus-visible .bilinux-feed-card,
+.bilinux-feed-grid > .bilinux-feed-grid-item:focus:focus-visible .bilinux-feed-card {
   outline: 2px solid var(--bilinux-focus-ring); outline-offset: 2px;
 }
-gridview.bilinux-feed-grid > child:focus:focus-visible .bilinux-feed-card.bilinux-media-card {
+gridview.bilinux-feed-grid > child:focus:focus-visible .bilinux-feed-card.bilinux-media-card,
+.bilinux-feed-grid > .bilinux-feed-grid-item:focus:focus-visible .bilinux-feed-card.bilinux-media-card {
   outline-offset: 6px;
 }
+.bilinux-feed-grid > .bilinux-feed-grid-item,
 .bilinux-dyn-masonry > .bilinux-masonry-item {
   outline: none;
 }
@@ -1822,11 +1829,15 @@ gridview.bilinux-feed-grid > child:focus:focus-visible .bilinux-feed-card.bilinu
   outline: 2px solid var(--bilinux-focus-ring); outline-offset: 2px;
 }
 .bilinux-cover {
-  background-color: color-mix(in srgb, currentColor 10%, var(--card-bg-color));
+  background-color: transparent;
+  color: color-mix(in srgb, var(--window-fg-color) 10%, var(--card-bg-color));
   border-radius: var(--bilinux-radius-lg);
 }
 .bilinux-feed-title {
   font-size: 14px; font-weight: 600; line-height: 1.4;
+}
+.bilinux-stats-row {
+  color: color-mix(in srgb, currentColor var(--dim-opacity), transparent);
 }
 .bilinux-feed-caption, .bilinux-feed-caption label {
   font-size: 12px; font-weight: 400; line-height: 16px;

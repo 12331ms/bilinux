@@ -4,7 +4,7 @@
 //! lists, second top bars and loading.
 //!
 //! Every list is a [`DiscoverList`]: its own `ListStore`, feed grid
-//! (`home::build_grid`), [`FeedModel`] and grid / status stack, so each keeps
+//! (`FeedGridView`), [`FeedModel`] and grid / status stack, so each keeps
 //! its content and scroll position while the user switches tabs or
 //! sub-items. A list loads the first time it is shown; a hidden list never
 //! requests (scroll / autofill entry points check `active`). Late responses
@@ -22,12 +22,13 @@ use libadwaita as adw;
 
 use crate::cover_cache::CoverCache;
 use crate::feed_model::{FeedModel, GRID_MARGIN, LoadTicket, content_shorter_than_viewport};
-use crate::pages::home::{FeedObject, GridOptions, build_grid, watch_later_menu};
+use crate::pages::home::{FeedObject, GridOptions, watch_later_menu};
 use crate::runtime;
 use crate::tab_open::TabOpenHooks;
 use crate::theme;
 use crate::watch_later::ToastSlot;
 use crate::widgets::chips::group_chip;
+use crate::widgets::feed_grid_view::FeedGridView;
 use crate::widgets::filter_bar::{self, FilterBar};
 use crate::widgets::grid_end::GridEndOverlay;
 
@@ -121,7 +122,7 @@ struct DiscoverList {
     toast_slot: ToastSlot,
     model: RefCell<FeedModel>,
     items: gio::ListStore,
-    grid: gtk4::GridView,
+    grid: FeedGridView,
     end_overlay: GridEndOverlay,
     vadj: gtk4::Adjustment,
     /// `grid` / `status`; the list's root widget.
@@ -154,7 +155,7 @@ impl DiscoverList {
         tab_open: Option<TabOpenHooks>,
     ) -> Rc<Self> {
         let items = gio::ListStore::new::<FeedObject>();
-        let grid = build_grid(
+        let grid = FeedGridView::new(
             &items,
             cache,
             GridOptions {
@@ -182,7 +183,7 @@ impl DiscoverList {
             .child(&status_spinner)
             .css_classes([theme::STATUS_PAGE])
             .build();
-        let end_overlay = GridEndOverlay::new(&scrolled, &grid);
+        let end_overlay = GridEndOverlay::for_widget(&scrolled, &grid);
         let stack = gtk4::Stack::new();
         stack.add_named(end_overlay.widget(), Some("grid"));
         stack.add_named(&status, Some("status"));

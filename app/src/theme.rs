@@ -281,6 +281,8 @@ pub const DYN_LIVE_NAME: &str = "bilinux-dyn-live-name";
 pub const DYN_LIVE_SUB: &str = "bilinux-dyn-live-sub";
 pub const DYN_CARD_NARROW: &str = "bilinux-dyn-card-narrow";
 pub const DYN_MASONRY: &str = "bilinux-dyn-masonry";
+pub const FEED_GRID_ITEM: &str = "bilinux-feed-grid-item";
+pub const STATS_ROW: &str = "bilinux-stats-row";
 pub const DYN_MASONRY_ITEM: &str = "bilinux-masonry-item";
 pub const DYN_TITLE: &str = "bilinux-dyn-title";
 pub const DYN_TOPIC: &str = "bilinux-dyn-topic";
@@ -497,6 +499,7 @@ pub const LIBRARY_BANNER: &str = "bilinux-library-banner";
 pub const LIBRARY_CHIP_BAR: &str = "bilinux-library-chip-bar";
 pub const LIBRARY_SECTION_HEADER: &str = "bilinux-library-section-header";
 pub const LIBRARY_SECTION_FIRST: &str = "bilinux-library-section-first";
+pub const HISTORY_SLOT: &str = "bilinux-history-slot";
 pub const FAV_HEADER_TITLE: &str = "bilinux-fav-header-title";
 pub const FAV_BATCH_BAR: &str = "bilinux-fav-batch-bar";
 pub const FAV_CARD_SELECTED: &str = "bilinux-fav-card-selected";
@@ -1983,10 +1986,11 @@ button.{ARTICLE_ACT_BTN}.{INTERACT_DONE} label {{
 
 pub(crate) fn messages_css() -> String {
     format!(
-        r"listview.{MSG_LIST} {{
+        r".{MSG_LIST} {{
   background: transparent;
   padding: 12px 12px 24px;
 }}
+.{MSG_LIST} > .bilinux-vlist-row {{ margin-bottom: 4px; }}
 listview.{MSG_LIST} > row {{
   padding: 0;
   margin-bottom: 4px;
@@ -2000,13 +2004,16 @@ listview.{MSG_LIST} > row {{
   border-radius: var(--bilinux-radius-2xl);
   background: transparent;
 }}
+.{MSG_LIST} > .bilinux-vlist-row:hover,
 listview.{MSG_LIST} > row:hover .{MSG_ROW},
 .{MSG_ROW}.{MSG_ROW_POPOVER_OPEN} {{
   background-color: var(--bilinux-fill-hover);
 }}
+.{MSG_LIST} > .bilinux-vlist-row:active,
 listview.{MSG_LIST} > row:active .{MSG_ROW} {{
   background-color: var(--bilinux-fill-press);
 }}
+.{MSG_LIST} > .bilinux-vlist-row:focus:focus-visible,
 listview.{MSG_LIST} > row:focus:focus-visible .{MSG_ROW} {{
   box-shadow: inset 0 0 0 2px var(--bilinux-focus-ring);
 }}
@@ -2072,10 +2079,11 @@ listview.{MSG_LIKE_LIST} > row:focus:focus-visible .{MSG_LIKE_ROW} {{
   padding: 6px 12px;
   border: 0;
 }}
-listview.{WHISPER_SESSION_LIST} {{
+.{WHISPER_SESSION_LIST} {{
   background: transparent;
   padding: 6px 8px 16px;
 }}
+.{WHISPER_SESSION_LIST} > .bilinux-vlist-row {{ margin-bottom: 2px; }}
 listview.{WHISPER_SESSION_LIST} > row {{
   padding: 0;
   margin-bottom: 2px;
@@ -2089,16 +2097,20 @@ listview.{WHISPER_SESSION_LIST} > row {{
   border-radius: var(--bilinux-radius-xl);
   background: transparent;
 }}
+.{WHISPER_SESSION_LIST} > .bilinux-vlist-row:hover,
 listview.{WHISPER_SESSION_LIST} > row:hover .{WHISPER_SESSION_ROW} {{
   background-color: var(--bilinux-fill-hover);
 }}
+.{WHISPER_SESSION_LIST} > .bilinux-vlist-row:active,
 listview.{WHISPER_SESSION_LIST} > row:active .{WHISPER_SESSION_ROW} {{
   background-color: var(--bilinux-fill-press);
 }}
+.{WHISPER_SESSION_LIST} > .bilinux-vlist-row:focus:focus-visible,
 listview.{WHISPER_SESSION_LIST} > row:focus:focus-visible .{WHISPER_SESSION_ROW} {{
   box-shadow: inset 0 0 0 2px var(--bilinux-focus-ring);
 }}
 .{WHISPER_SESSION_ROW}.{WHISPER_SESSION_SELECTED},
+.{WHISPER_SESSION_LIST} > .bilinux-vlist-row:hover.{WHISPER_SESSION_SELECTED},
 listview.{WHISPER_SESSION_LIST} > row:hover .{WHISPER_SESSION_ROW}.{WHISPER_SESSION_SELECTED} {{
   background-color: var(--bilinux-fill-select);
 }}
@@ -2124,13 +2136,14 @@ button.{WHISPER_SESSION_MENU_BTN} {{
   min-height: 28px;
   padding: 0;
   border-radius: var(--bilinux-radius-md);
-  opacity: 0.65;
+  color: color-mix(in srgb, var(--window-fg-color) 65%, transparent);
 }}
+.{WHISPER_SESSION_LIST} > .bilinux-vlist-row:hover button.{WHISPER_SESSION_MENU_BTN},
 listview.{WHISPER_SESSION_LIST} > row:hover button.{WHISPER_SESSION_MENU_BTN},
+.{WHISPER_SESSION_LIST} > .bilinux-vlist-row:focus-within button.{WHISPER_SESSION_MENU_BTN},
 listview.{WHISPER_SESSION_LIST} > row:focus-within button.{WHISPER_SESSION_MENU_BTN},
 button.{WHISPER_SESSION_MENU_BTN}:hover,
 button.{WHISPER_SESSION_MENU_BTN}:focus:focus-visible {{
-  opacity: 1;
   color: var(--window-fg-color);
 }}
 .{WHISPER_BIZ_DOT} {{
@@ -2160,7 +2173,7 @@ button.{WHISPER_SESSION_MENU_BTN}:focus:focus-visible {{
   line-height: 20px;
   color: var(--window-fg-color);
 }}
-listview.{WHISPER_MSG_LIST} {{
+.{WHISPER_MSG_LIST} {{
   background: transparent;
   padding: 12px 16px 20px;
 }}
@@ -2263,6 +2276,9 @@ button.{WHISPER_NOTIFY_LINK} {{
 }}
 button.{WHISPER_NOTIFY_LINK}:hover {{
   background-color: var(--bilinux-fill-hover);
+}}
+.{WHISPER_SYSTEM_TIP}:not(label) {{
+  color: color-mix(in srgb, currentColor var(--dim-opacity), transparent);
 }}
 .{WHISPER_SYSTEM_TIP} {{
   font-size: 12px;
@@ -2467,6 +2483,13 @@ paned.{DYN_PANED} > separator {{
   margin: 0;
   padding: 0;
 }}
+.{DYN_ACTION_BAR} button.{DYN_ACTION},
+.{DYN_ACTION_BAR} .{DYN_ACTION_COMMENT} {{
+  color: color-mix(in srgb, var(--card-fg-color) var(--dim-opacity), transparent);
+}}
+.{DYN_ACTION_BAR} button.{DYN_ACTION}.{INTERACT_DONE} {{
+  color: var(--accent-color);
+}}
 .{DYN_ACTION_BAR} button.{DYN_ACTION} {{
   min-height: 40px;
   min-width: 0;
@@ -2601,6 +2624,10 @@ dropdown.{FILTER_DROP} > button {{
   color: var(--window-fg-color);
   background-color: transparent;
   transition: background-color 140ms ease-in;
+}}
+dropdown.{FILTER_DROP} > button:disabled {{
+  filter: none;
+  color: color-mix(in srgb, var(--window-fg-color) var(--disabled-opacity), transparent);
 }}
 dropdown.{FILTER_DROP} > button image {{
   color: color-mix(in srgb, currentColor 55%, transparent);
@@ -2740,6 +2767,28 @@ button.{STATUS_PILL}:focus:focus-visible {{
 // Text and fill share `--destructive-color` as the hue; fill is mixed
 // paler. Selectors stay on bilinux-* / fav-delete-dialog (not logout).
 const CSS: &str = "\
+/* Avoid grouping the animated overlay thumb with a second outline node. */
+@media (prefers-contrast: no-preference) {
+  scrollbar.overlay-indicator:not(.hovering) slider {
+    outline: none;
+    box-shadow: none;
+    border-color: transparent;
+  }
+}
+button.suggested-action.bilinux-fav-play:disabled,
+.bilinux-whisper-composer button.suggested-action.bilinux-reply-send:disabled {
+  filter: none;
+  opacity: 1;
+  background-color: color-mix(in srgb, var(--accent-bg-color) var(--disabled-opacity), var(--window-bg-color));
+  color: color-mix(in srgb, var(--accent-fg-color) var(--disabled-opacity), var(--window-bg-color));
+}
+label.dim-label,
+label.dimmed,
+image.dim-label,
+image.dimmed {
+  opacity: 1;
+  color: color-mix(in srgb, currentColor var(--dim-opacity), transparent);
+}
 .bilinux-destructive-label,
 button.bilinux-destructive-item,
 button.bilinux-destructive-item label {
@@ -2857,16 +2906,6 @@ overlay.bilinux-reply-overlay:focus {
   --bilinux-sc-avatar-bg: rgb(255 255 255 / 0.22);
   border-radius: var(--bilinux-radius-md);
   box-shadow: 0 6px 18px -2px var(--card-shade-color), 0 2px 6px var(--card-shade-color);
-}
-@keyframes bilinux-avatar-fade {
-  from { opacity: 0.2; }
-  to { opacity: 1; }
-}
-avatar.image {
-  animation: bilinux-avatar-fade 240ms ease-in-out;
-}
-.bilinux-sc-card avatar.image {
-  animation: none;
 }
 .bilinux-sc-card avatar {
   background-color: var(--bilinux-sc-avatar-bg);
@@ -3163,7 +3202,7 @@ separator.bilinux-space-stat-sep {
   background-color: var(--bilinux-fill-select);
   color: var(--window-fg-color);
 }
-listview.bilinux-library-list {
+.bilinux-library-list {
   background: transparent;
   padding: 8px;
 }
@@ -3177,12 +3216,18 @@ listview.bilinux-library-list > row {
   padding: 8px;
   border-radius: var(--bilinux-radius-2xl);
 }
+.bilinux-library-list > .bilinux-vlist-row:not(.bilinux-history-slot):hover,
+.bilinux-library-list > .bilinux-history-slot > .bilinux-library-row:hover,
 listview.bilinux-library-list > row:hover .bilinux-library-row {
   background-color: var(--bilinux-fill-hover);
 }
+.bilinux-library-list > .bilinux-vlist-row:not(.bilinux-history-slot):active,
+.bilinux-library-list > .bilinux-history-slot > .bilinux-library-row:active,
 listview.bilinux-library-list > row:active .bilinux-library-row {
   background-color: var(--bilinux-fill-press);
 }
+.bilinux-library-list > .bilinux-vlist-row:not(.bilinux-history-slot):focus:focus-visible,
+.bilinux-library-list > .bilinux-history-slot:focus:focus-visible > .bilinux-library-row,
 listview.bilinux-library-list > row:focus:focus-visible .bilinux-library-row {
   box-shadow: inset 0 0 0 2px var(--bilinux-focus-ring);
 }
@@ -3190,8 +3235,12 @@ listview.bilinux-library-list > row:focus:focus-visible .bilinux-library-row {
   background-color: var(--bilinux-accent-tint);
 }
 .bilinux-library-row.bilinux-library-row-invalid .bilinux-cover,
-.bilinux-library-row.bilinux-library-row-invalid .bilinux-library-title {
+.bilinux-fav-card-invalid .bilinux-cover {
   opacity: 0.55;
+}
+.bilinux-library-row.bilinux-library-row-invalid .bilinux-library-title,
+.bilinux-fav-card-invalid .bilinux-feed-title {
+  color: color-mix(in srgb, currentColor 55%, transparent);
 }
 .bilinux-library-title {
   font-size: 14px;
@@ -3207,18 +3256,25 @@ menubutton.bilinux-library-action > button {
   min-height: 32px;
   padding: 0;
   border-radius: var(--bilinux-radius-md);
-  opacity: 0.7;
+  color: color-mix(in srgb, var(--window-fg-color) 70%, transparent);
 }
+.bilinux-library-list > .bilinux-vlist-row:not(.bilinux-history-slot):hover button.bilinux-library-action,
+.bilinux-library-list > .bilinux-history-slot > .bilinux-library-row:hover button.bilinux-library-action,
 listview.bilinux-library-list > row:hover button.bilinux-library-action,
+.bilinux-library-list > .bilinux-vlist-row:not(.bilinux-history-slot):focus-within button.bilinux-library-action,
+.bilinux-library-list > .bilinux-history-slot > .bilinux-library-row:focus-within button.bilinux-library-action,
 listview.bilinux-library-list > row:focus-within button.bilinux-library-action,
+.bilinux-library-list > .bilinux-vlist-row:not(.bilinux-history-slot):hover menubutton.bilinux-library-action > button,
+.bilinux-library-list > .bilinux-history-slot > .bilinux-library-row:hover menubutton.bilinux-library-action > button,
 listview.bilinux-library-list > row:hover menubutton.bilinux-library-action > button,
+.bilinux-library-list > .bilinux-vlist-row:not(.bilinux-history-slot):focus-within menubutton.bilinux-library-action > button,
+.bilinux-library-list > .bilinux-history-slot > .bilinux-library-row:focus-within menubutton.bilinux-library-action > button,
 listview.bilinux-library-list > row:focus-within menubutton.bilinux-library-action > button,
 button.bilinux-library-action:hover,
 button.bilinux-library-action:focus:focus-visible,
 menubutton.bilinux-library-action > button:hover,
 menubutton.bilinux-library-action > button:focus:focus-visible,
 menubutton.bilinux-library-action > button:checked {
-  opacity: 1;
   color: var(--window-fg-color);
 }
 entry.bilinux-library-search {
@@ -3301,8 +3357,8 @@ listview.bilinux-library-list > header { padding: 0; }
   outline: 2px solid var(--accent-color);
   outline-offset: 4px;
 }
-.bilinux-fav-card-invalid {
-  opacity: 0.55;
+.bilinux-fav-card-invalid .bilinux-feed-caption {
+  color: color-mix(in srgb, currentColor calc(var(--dim-opacity) * 0.55), transparent);
 }
 .bilinux-fav-card-check {
   padding: 2px;
@@ -3381,7 +3437,7 @@ menubutton.bilinux-fav-sidebar-action > button {
   min-height: 32px;
   padding: 0;
   border-radius: var(--bilinux-radius-md);
-  opacity: 0.7;
+  color: color-mix(in srgb, var(--window-fg-color) 70%, transparent);
 }
 listview.bilinux-fav-sidebar-list > row:hover button.bilinux-fav-sidebar-action,
 listview.bilinux-fav-sidebar-list > row:focus-within button.bilinux-fav-sidebar-action,
@@ -3392,7 +3448,6 @@ button.bilinux-fav-sidebar-action:focus:focus-visible,
 menubutton.bilinux-fav-sidebar-action > button:hover,
 menubutton.bilinux-fav-sidebar-action > button:focus:focus-visible,
 menubutton.bilinux-fav-sidebar-action > button:checked {
-  opacity: 1;
   color: var(--window-fg-color);
 }
 ";

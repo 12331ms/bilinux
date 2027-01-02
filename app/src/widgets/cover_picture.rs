@@ -5,8 +5,7 @@
 //! inside a `gsk::RoundedRect` clip itself. The 16:9 box is part of the
 //! size request: height-for-width derives the height from the assigned
 //! width, and the cover-fit crop in `snapshot` handles any other
-//! allocation. With no texture it paints only its CSS background (feed
-//! cards give it `.bilinux-cover`, a placeholder tint).
+//! allocation. The loading tint shares the texture clip during fade-in.
 //!
 //! Feed-card motion: [`CoverPicture::set_zoom`] scales the texture about the
 //! centre inside the rounded clip. Only the texture fades on first draw.
@@ -159,14 +158,27 @@ mod imp {
                     cb(w);
                 }
             }
-            let texture = self.texture.borrow().clone();
-            let Some(texture) = texture else {
-                return;
-            };
             let w = self.obj().width() as f32;
             let h = self.obj().height() as f32;
+            if w <= 0.0 || h <= 0.0 {
+                return;
+            }
+            let bounds = graphene::Rect::new(0.0, 0.0, w, h);
+            snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(bounds, self.radius.get()));
+            let texture = self.texture.borrow().clone();
+            if (texture.is_none() || !self.fade.is_opaque())
+                && self.obj().has_css_class("bilinux-cover")
+            {
+                let tint = self.obj().color();
+                snapshot.append_color(&tint, &bounds);
+            }
+            let Some(texture) = texture else {
+                snapshot.pop();
+                return;
+            };
             let (tw, th) = (texture.width() as f32, texture.height() as f32);
-            if w <= 0.0 || h <= 0.0 || tw <= 0.0 || th <= 0.0 {
+            if tw <= 0.0 || th <= 0.0 {
+                snapshot.pop();
                 return;
             }
             // Cover-fit: fill the box, center, crop the overflow.
@@ -175,8 +187,6 @@ mod imp {
             let dh = th * scale;
             let x = (w - dw) / 2.0;
             let y = (h - dh) / 2.0;
-            let bounds = graphene::Rect::new(0.0, 0.0, w, h);
-            snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(bounds, self.radius.get()));
             let zoom = (1.0 + ZOOM_GAIN * self.zoom.get()) as f32;
             let zoomed = zoom != 1.0;
             if zoomed {

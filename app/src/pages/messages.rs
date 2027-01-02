@@ -23,12 +23,14 @@ use crate::msg_model::{
 use crate::runtime;
 use crate::theme;
 use crate::widgets::chips::group_chip;
+use crate::widgets::detached_stack::DetachedStack;
 use crate::widgets::grid_end::GridEndOverlay;
 use crate::widgets::image_viewer::ImageViewer;
 use crate::widgets::like_detail_popover::LikeDetailPopover;
 use crate::widgets::msg_row::{MsgObject, MsgRow};
 use crate::widgets::sys_msg_row::{SysMsgObject, SysMsgRow};
 use crate::widgets::unread_badge;
+use crate::widgets::virtual_list_view::{HeightMode, VirtualListView};
 use crate::widgets::whisper_view::WhisperView;
 
 /// Widest the message column gets on a wide window.
@@ -95,7 +97,7 @@ pub struct MessagesPage {
     like_detail: Rc<LikeDetailPopover>,
     refresh_btn: gtk4::Button,
     /// Tab pages + `login`.
-    outer: gtk4::Stack,
+    outer: DetachedStack,
     current: Cell<MsgTab>,
     shown: Cell<bool>,
     logged_in: Cell<bool>,
@@ -178,8 +180,7 @@ impl MessagesPage {
         header.pack_start(&chip_box);
         header.pack_end(&refresh_btn);
 
-        let outer = gtk4::Stack::new();
-        outer.set_transition_type(gtk4::StackTransitionType::None);
+        let outer = DetachedStack::new();
         let tabs = MsgKind::ALL.map(|kind| build_tab(kind, &cache, &handlers));
         for tab in &tabs {
             outer.add_named(&tab.stack, Some(tab_of(tab.kind).key()));
@@ -1156,7 +1157,7 @@ fn build_sys_tab(handlers: &Rc<RefCell<Handlers>>) -> SysTab {
 }
 
 fn build_tab_shell(
-    list: &gtk4::ListView,
+    list: &VirtualListView,
 ) -> (
     gtk4::Stack,
     adw::StatusPage,
@@ -1203,15 +1204,19 @@ fn build_list(
     items: &gio::ListStore,
     cache: &Rc<CoverCache>,
     handlers: &Rc<RefCell<Handlers>>,
-) -> gtk4::ListView {
-    let selection = gtk4::NoSelection::new(Some(items.clone()));
-    let factory = gtk4::SignalListItemFactory::new();
-    factory.connect_setup({
-        let handlers = Rc::downgrade(handlers);
-        move |_, object| {
-            let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-                return;
-            };
+) -> VirtualListView {
+    let list = VirtualListView::new(
+        items,
+        HeightMode::Variable {
+            estimated_height: 112,
+        },
+        true,
+    );
+    let cache = Rc::downgrade(cache);
+    let callbacks = Rc::downgrade(handlers);
+    list.set_factory(
+        move |_| {
+            let handlers = &callbacks;
             let row = MsgRow::new();
             let owners = handlers.clone();
             row.connect_owner_activated(move |mid, name| {
@@ -1232,37 +1237,15 @@ fn build_list(
                     }
                 }
             });
-            list_item.set_child(Some(&row));
-        }
-    });
-    {
-        let cache = Rc::downgrade(cache);
-        factory.connect_bind(move |_, object| {
-            let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-                return;
-            };
-            if let (Some(row), Some(obj)) = (
-                list_item.child().and_downcast::<MsgRow>(),
-                list_item.item().and_downcast::<MsgObject>(),
-            ) && let Some(cache) = cache.upgrade()
-            {
-                row.bind(&obj, &cache);
+            row
+        },
+        move |row, obj: &MsgObject, _| {
+            if let Some(cache) = cache.upgrade() {
+                row.bind(obj, &cache);
             }
-        });
-    }
-    factory.connect_unbind(|_, object| {
-        if let Some(row) = object
-            .downcast_ref::<gtk4::ListItem>()
-            .and_then(|li| li.child())
-            .and_downcast::<MsgRow>()
-        {
-            row.unbind();
-        }
-    });
-    let list = gtk4::ListView::new(Some(selection), Some(factory));
-    list.set_single_click_activate(true);
-    list.set_hexpand(true);
-    list.set_vexpand(true);
+        },
+        MsgRow::unbind,
+    );
     list.add_css_class(theme::MSG_LIST);
     {
         let items = items.downgrade();
@@ -1283,45 +1266,28 @@ fn build_list(
     list
 }
 
-fn build_sys_list(items: &gio::ListStore, handlers: &Rc<RefCell<Handlers>>) -> gtk4::ListView {
-    let selection = gtk4::NoSelection::new(Some(items.clone()));
-    let factory = gtk4::SignalListItemFactory::new();
-    factory.connect_setup(|_, object| {
-        let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-            return;
-        };
-        list_item.set_child(Some(&SysMsgRow::new()));
+fn build_sys_list(items: &gio::ListStore, handlers: &Rc<RefCell<Handlers>>) -> VirtualListView {
+    let list = VirtualListView::new(
+        items,
+        HeightMode::Variable {
+            estimated_height: 132,
+        },
+        false,
+    );
+    let handlers = Rc::downgrade(handlers);
+    list.set_factory(
+        |_| SysMsgRow::new(),
+        move |row, obj: &SysMsgObject, _| {
+            let on_link = handlers
+                .upgrade()
+                .and_then(|h| h.borrow().open_link.clone());
+            row.bind(obj, on_link);
+        },
+        SysMsgRow::unbind,
+    );
+    list.set_menu(|row: &SysMsgRow| {
+        row.popup_menu(f64::from(row.width()) / 2.0, f64::from(row.height()) / 2.0);
     });
-    {
-        let handlers = Rc::downgrade(handlers);
-        factory.connect_bind(move |_, object| {
-            let Some(list_item) = object.downcast_ref::<gtk4::ListItem>() else {
-                return;
-            };
-            if let (Some(row), Some(obj)) = (
-                list_item.child().and_downcast::<SysMsgRow>(),
-                list_item.item().and_downcast::<SysMsgObject>(),
-            ) {
-                let on_link = handlers
-                    .upgrade()
-                    .and_then(|h| h.borrow().open_link.clone());
-                row.bind(&obj, on_link);
-            }
-        });
-    }
-    factory.connect_unbind(|_, object| {
-        if let Some(row) = object
-            .downcast_ref::<gtk4::ListItem>()
-            .and_then(|li| li.child())
-            .and_downcast::<SysMsgRow>()
-        {
-            row.unbind();
-        }
-    });
-    let list = gtk4::ListView::new(Some(selection), Some(factory));
-    list.set_single_click_activate(false);
-    list.set_hexpand(true);
-    list.set_vexpand(true);
     list.add_css_class(theme::MSG_LIST);
     list
 }
@@ -1459,7 +1425,7 @@ mod tests {
         found
     }
 
-    fn list_from(end: &GridEndOverlay) -> gtk4::ListView {
+    fn list_from(end: &GridEndOverlay) -> VirtualListView {
         end.widget()
             .child()
             .and_downcast::<gtk4::ScrolledWindow>()
@@ -1469,7 +1435,7 @@ mod tests {
                 assert_eq!(c.maximum_size(), 860);
                 c.child()
             })
-            .and_downcast::<gtk4::ListView>()
+            .and_downcast::<VirtualListView>()
             .expect("virtualized clamped list")
     }
 
@@ -1734,7 +1700,10 @@ mod tests {
             seed(&page, kind);
             let list = list_from(&page.tab(kind).list_end);
             assert!(list.has_css_class(theme::MSG_LIST));
-            assert!(list.model().unwrap().is::<gtk4::NoSelection>());
+            assert_eq!(
+                list.model(),
+                page.tab(kind).items.upcast_ref::<gio::ListModel>()
+            );
             assert!(list.is_single_click_activate());
             assert!(page.tab(kind).status.has_css_class(theme::STATUS_PAGE));
             assert!(page.tab(kind).retry_btn.has_css_class(theme::STATUS_PILL));
@@ -1746,7 +1715,10 @@ mod tests {
         seed_sys(&page);
         let sys_list = list_from(&page.sys_tab.list_end);
         assert!(sys_list.has_css_class(theme::MSG_LIST));
-        assert!(sys_list.model().unwrap().is::<gtk4::NoSelection>());
+        assert_eq!(
+            sys_list.model(),
+            page.sys_tab.items.upcast_ref::<gio::ListModel>()
+        );
         assert!(!sys_list.is_single_click_activate());
         assert!(page.sys_tab.status.has_css_class(theme::STATUS_PAGE));
         assert!(page.sys_tab.retry_btn.has_css_class(theme::STATUS_PILL));
@@ -1766,7 +1738,7 @@ mod tests {
             .unwrap();
         let tail = page.tab(MsgKind::Reply).items.item(2).unwrap();
         page.apply_unread_snapshot(MsgTab::Reply, 2);
-        drain();
+        tick_layout(60);
         let marked = page
             .tab(MsgKind::Reply)
             .items
@@ -1812,7 +1784,7 @@ mod tests {
             .unwrap();
         let sys_tail = page.sys_tab.items.item(2).unwrap();
         page.apply_unread_snapshot(MsgTab::SysMsg, 2);
-        drain();
+        tick_layout(60);
         let sys_marked = page
             .sys_tab
             .items
@@ -1855,7 +1827,7 @@ mod tests {
         assert!(!page.sys_tab.spinner.is_spinning());
 
         page.on_tab(MsgTab::Like);
-        drain();
+        tick_layout(60);
         assert!(
             !page
                 .tab(MsgKind::Reply)
@@ -1963,7 +1935,7 @@ mod tests {
         page.on_failed(MsgKind::Reply, ticket, "fixture-error");
         assert!(!tab.spinner.is_spinning());
         page.on_tab(MsgTab::Like);
-        drain();
+        tick_layout(60);
         let row = rows(list_from(&page.tab(MsgKind::Like).list_end).upcast_ref())
             .into_iter()
             .next()
@@ -2022,7 +1994,7 @@ mod tests {
             next_end_ts: None,
         });
         assert_eq!(page.whisper.session_store().n_items(), 2);
-        drain();
+        tick_layout(60);
         let bound_sessions = whisper_session_rows(page.whisper.widget().upcast_ref());
         assert_eq!(bound_sessions.len(), 2);
         assert_eq!(bound_sessions[0].name_text(), "官方系统通知");
@@ -2127,7 +2099,7 @@ mod tests {
                 max_seqno: Some(3),
             },
         );
-        drain();
+        tick_layout(60);
         assert!(!page.whisper.composer().is_readonly());
         assert!(!page.whisper.composer().readonly_bar_visible());
         assert!(page.whisper.composer().editor_visible());
