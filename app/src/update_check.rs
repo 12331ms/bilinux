@@ -522,6 +522,7 @@ pub enum InstallChannel {
     AptRepo,
     DnfRepo,
     ArchPkgbuild,
+    ArchPkg,
     Deb,
     Rpm,
     Unknown,
@@ -539,10 +540,26 @@ impl InstallChannel {
             Some("apt-repo") => Self::AptRepo,
             Some("dnf-repo") => Self::DnfRepo,
             Some("arch-pkgbuild") => Self::ArchPkgbuild,
+            Some("arch-pkg") => Self::ArchPkg,
             Some("deb") => Self::Deb,
             Some("rpm") => Self::Rpm,
             _ => Self::Unknown,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConfiguredRepos {
+    pub apt: bool,
+    pub dnf: bool,
+}
+
+pub fn detect_configured_repos() -> ConfiguredRepos {
+    use std::path::Path;
+    ConfiguredRepos {
+        apt: Path::new("/etc/apt/sources.list.d/bilinux.sources").exists()
+            || Path::new("/etc/apt/sources.list.d/bilinux.list").exists(),
+        dnf: Path::new("/etc/yum.repos.d/bilinux.repo").exists(),
     }
 }
 
@@ -620,6 +637,16 @@ fn contains_token_not_followed_by_digit(haystack: &str, needle: &str) -> bool {
     false
 }
 
+fn match_arch_asset<'a>(arch: &str, assets: &'a [ReleaseAsset]) -> Option<&'a ReleaseAsset> {
+    if arch != "x86_64" {
+        return None;
+    }
+    assets.iter().find(|asset| {
+        let name = asset.name.to_ascii_lowercase();
+        name.starts_with("bilinux-") && name.ends_with("-x86_64.pkg.tar.zst")
+    })
+}
+
 pub fn match_release_asset<'a>(
     distro: &DistroInfo,
     arch: &str,
@@ -627,6 +654,10 @@ pub fn match_release_asset<'a>(
 ) -> Option<&'a ReleaseAsset> {
     if arch != "x86_64" {
         return None;
+    }
+
+    if distro.is_arch_family() {
+        return match_arch_asset(arch, assets);
     }
 
     if distro.id == "ubuntu" {
@@ -678,6 +709,7 @@ pub struct UpdateGuidance {
 pub fn build_guidance(
     channel: InstallChannel,
     distro: &DistroInfo,
+    repos: ConfiguredRepos,
     arch: &str,
     release: &ReleaseInfo,
 ) -> UpdateGuidance {
@@ -696,24 +728,20 @@ pub fn build_guidance(
             primary_url: release.html_url.clone(),
             release_page_url: None,
         },
-        InstallChannel::AptRepo => UpdateGuidance {
-            hint: "当前通过 APT 软件源安装，可使用系统包管理器更新：".to_owned(),
-            command: Some("sudo apt update && sudo apt upgrade".to_owned()),
-            primary_label: "前往发布页".to_owned(),
-            primary_url: release.html_url.clone(),
-            release_page_url: None,
-        },
-        InstallChannel::DnfRepo => UpdateGuidance {
-            hint: "当前通过 DNF 软件源安装，可使用系统包管理器更新：".to_owned(),
-            command: Some("sudo dnf upgrade bilinux".to_owned()),
-            primary_label: "前往发布页".to_owned(),
-            primary_url: release.html_url.clone(),
-            release_page_url: None,
-        },
-        InstallChannel::ArchPkgbuild => arch_guidance(release),
+        InstallChannel::AptRepo => apt_repo_guidance(release),
+        InstallChannel::DnfRepo => dnf_repo_guidance(release),
+        InstallChannel::ArchPkgbuild | InstallChannel::ArchPkg => {
+            arch_pkg_or_fallback(arch, release)
+        }
         InstallChannel::Deb | InstallChannel::Rpm | InstallChannel::Unknown => {
+            if repos.apt && !distro.is_arch_family() {
+                return apt_repo_guidance(release);
+            }
+            if repos.dnf && !distro.is_arch_family() {
+                return dnf_repo_guidance(release);
+            }
             if distro.is_arch_family() {
-                return arch_guidance(release);
+                return arch_pkg_or_fallback(arch, release);
             }
             if let Some(asset) = match_release_asset(distro, arch, &release.assets) {
                 let name_lower = asset.name.to_ascii_lowercase();
@@ -753,6 +781,42 @@ pub fn build_guidance(
     }
 }
 
+fn apt_repo_guidance(release: &ReleaseInfo) -> UpdateGuidance {
+    UpdateGuidance {
+        hint: "当前通过 APT 软件源安装，可使用系统包管理器更新：".to_owned(),
+        command: Some("sudo apt update && sudo apt upgrade".to_owned()),
+        primary_label: "前往发布页".to_owned(),
+        primary_url: release.html_url.clone(),
+        release_page_url: None,
+    }
+}
+
+fn dnf_repo_guidance(release: &ReleaseInfo) -> UpdateGuidance {
+    UpdateGuidance {
+        hint: "当前通过 DNF 软件源安装，可使用系统包管理器更新：".to_owned(),
+        command: Some("sudo dnf upgrade bilinux".to_owned()),
+        primary_label: "前往发布页".to_owned(),
+        primary_url: release.html_url.clone(),
+        release_page_url: None,
+    }
+}
+
+fn arch_pkg_or_fallback(arch: &str, release: &ReleaseInfo) -> UpdateGuidance {
+    if let Some(asset) = match_arch_asset(arch, &release.assets) {
+        return UpdateGuidance {
+            hint: format!(
+                "已匹配 Arch 预编译安装包：{}，下载后在下载目录执行以下命令安装：",
+                asset.name
+            ),
+            command: Some(format!("sudo pacman -U ./{}", asset.name)),
+            primary_label: "下载 Arch 安装包".to_owned(),
+            primary_url: asset.download_url.clone(),
+            release_page_url: Some(release.html_url.clone()),
+        };
+    }
+    arch_guidance(release)
+}
+
 fn arch_guidance(release: &ReleaseInfo) -> UpdateGuidance {
     UpdateGuidance {
         hint: "Arch 系可通过 AUR 或最新 PKGBUILD（makepkg -si）更新。".to_owned(),
@@ -788,6 +852,10 @@ mod tests {
             ReleaseAsset {
                 name: format!("bilinux-{ver}-1.fc42.x86_64.rpm"),
                 download_url: format!("{base}/bilinux-{ver}-1.fc42.x86_64.rpm"),
+            },
+            ReleaseAsset {
+                name: format!("bilinux-{ver}-1-x86_64.pkg.tar.zst"),
+                download_url: format!("{base}/bilinux-{ver}-1-x86_64.pkg.tar.zst"),
             },
         ]
     }
@@ -897,13 +965,30 @@ mod tests {
 
         let cachyos = parse_os_release("# comment\nID=cachyos\nID_LIKE=\"arch\"\n");
         assert!(cachyos.is_arch_family());
-        assert!(match_release_asset(&cachyos, "x86_64", &assets).is_none());
+        assert_eq!(
+            match_release_asset(&cachyos, "x86_64", &assets).map(|a| a.name.as_str()),
+            Some("bilinux-0.3.0-1-x86_64.pkg.tar.zst")
+        );
+        assert!(match_release_asset(&cachyos, "aarch64", &assets).is_none());
     }
 
     #[test]
     fn build_guidance_covers_channels_and_fallbacks() {
         let release = sample_release("0.3.0");
+        let mut release_no_arch = release.clone();
+        release_no_arch
+            .assets
+            .retain(|a| !a.name.ends_with(".pkg.tar.zst"));
         let unknown_distro = DistroInfo::default();
+        let no_repos = ConfiguredRepos::default();
+        let apt_repo = ConfiguredRepos {
+            apt: true,
+            dnf: false,
+        };
+        let dnf_repo = ConfiguredRepos {
+            apt: false,
+            dnf: true,
+        };
         let ubuntu24 = parse_os_release("ID=ubuntu\nVERSION_ID=\"24.04\"\n");
         let fedora42 = parse_os_release("ID=fedora\nVERSION_ID=42\n");
         let arch = parse_os_release("ID=arch\n");
@@ -913,40 +998,135 @@ mod tests {
             InstallChannel::AurBin
         );
         assert_eq!(
+            InstallChannel::from_env(Some("arch-pkg")),
+            InstallChannel::ArchPkg
+        );
+        assert_eq!(
             InstallChannel::from_env(Some("other")),
             InstallChannel::Unknown
         );
 
-        let aur = build_guidance(InstallChannel::Aur, &unknown_distro, "x86_64", &release);
+        let aur = build_guidance(
+            InstallChannel::Aur,
+            &unknown_distro,
+            no_repos,
+            "x86_64",
+            &release,
+        );
         assert_eq!(aur.command.as_deref(), Some("yay -Syu bilinux"));
         assert_eq!(aur.release_page_url, None);
 
-        let aur_bin = build_guidance(InstallChannel::AurBin, &unknown_distro, "x86_64", &release);
+        let aur_bin = build_guidance(
+            InstallChannel::AurBin,
+            &unknown_distro,
+            no_repos,
+            "x86_64",
+            &release,
+        );
         assert_eq!(aur_bin.command.as_deref(), Some("yay -Syu bilinux-bin"));
 
-        let apt = build_guidance(InstallChannel::AptRepo, &ubuntu24, "x86_64", &release);
+        let apt = build_guidance(
+            InstallChannel::AptRepo,
+            &ubuntu24,
+            no_repos,
+            "x86_64",
+            &release,
+        );
         assert_eq!(
             apt.command.as_deref(),
             Some("sudo apt update && sudo apt upgrade")
         );
 
-        let dnf = build_guidance(InstallChannel::DnfRepo, &fedora42, "x86_64", &release);
-        assert_eq!(dnf.command.as_deref(), Some("sudo dnf upgrade bilinux"));
+        let apt_override_deb =
+            build_guidance(InstallChannel::Deb, &ubuntu24, apt_repo, "x86_64", &release);
+        assert_eq!(
+            apt_override_deb.command.as_deref(),
+            Some("sudo apt update && sudo apt upgrade")
+        );
+        assert_eq!(apt_override_deb.release_page_url, None);
 
-        let pkgbuild = build_guidance(
-            InstallChannel::ArchPkgbuild,
-            &unknown_distro,
+        let apt_override_unknown = build_guidance(
+            InstallChannel::Unknown,
+            &ubuntu24,
+            apt_repo,
             "x86_64",
             &release,
         );
-        assert_eq!(pkgbuild.command, None);
-        assert!(pkgbuild.hint.contains("PKGBUILD"));
+        assert_eq!(
+            apt_override_unknown.command.as_deref(),
+            Some("sudo apt update && sudo apt upgrade")
+        );
 
-        let arch_fallback = build_guidance(InstallChannel::Unknown, &arch, "x86_64", &release);
+        let dnf = build_guidance(
+            InstallChannel::DnfRepo,
+            &fedora42,
+            no_repos,
+            "x86_64",
+            &release,
+        );
+        assert_eq!(dnf.command.as_deref(), Some("sudo dnf upgrade bilinux"));
+
+        let dnf_override_rpm =
+            build_guidance(InstallChannel::Rpm, &fedora42, dnf_repo, "x86_64", &release);
+        assert_eq!(
+            dnf_override_rpm.command.as_deref(),
+            Some("sudo dnf upgrade bilinux")
+        );
+        assert_eq!(dnf_override_rpm.release_page_url, None);
+
+        let dnf_override_unknown = build_guidance(
+            InstallChannel::Unknown,
+            &fedora42,
+            dnf_repo,
+            "x86_64",
+            &release,
+        );
+        assert_eq!(
+            dnf_override_unknown.command.as_deref(),
+            Some("sudo dnf upgrade bilinux")
+        );
+
+        let arch_pkg = build_guidance(InstallChannel::ArchPkg, &arch, no_repos, "x86_64", &release);
+        assert_eq!(arch_pkg.primary_label, "下载 Arch 安装包");
+        assert_eq!(
+            arch_pkg.command.as_deref(),
+            Some("sudo pacman -U ./bilinux-0.3.0-1-x86_64.pkg.tar.zst")
+        );
+        assert_eq!(
+            arch_pkg.release_page_url.as_deref(),
+            Some(release.html_url.as_str())
+        );
+
+        let pkgbuild_with_pkg = build_guidance(
+            InstallChannel::ArchPkgbuild,
+            &unknown_distro,
+            no_repos,
+            "x86_64",
+            &release,
+        );
+        assert_eq!(pkgbuild_with_pkg.primary_label, "下载 Arch 安装包");
+
+        let pkgbuild_fallback = build_guidance(
+            InstallChannel::ArchPkgbuild,
+            &unknown_distro,
+            no_repos,
+            "x86_64",
+            &release_no_arch,
+        );
+        assert_eq!(pkgbuild_fallback.command, None);
+        assert!(pkgbuild_fallback.hint.contains("PKGBUILD"));
+
+        let arch_fallback = build_guidance(
+            InstallChannel::Unknown,
+            &arch,
+            no_repos,
+            "x86_64",
+            &release_no_arch,
+        );
         assert_eq!(arch_fallback.command, None);
         assert!(arch_fallback.hint.contains("AUR"));
 
-        let deb = build_guidance(InstallChannel::Deb, &ubuntu24, "x86_64", &release);
+        let deb = build_guidance(InstallChannel::Deb, &ubuntu24, no_repos, "x86_64", &release);
         assert_eq!(deb.primary_label, "下载 .deb 安装包");
         assert_eq!(
             deb.command.as_deref(),
@@ -957,7 +1137,7 @@ mod tests {
             Some(release.html_url.as_str())
         );
 
-        let rpm = build_guidance(InstallChannel::Rpm, &fedora42, "x86_64", &release);
+        let rpm = build_guidance(InstallChannel::Rpm, &fedora42, no_repos, "x86_64", &release);
         assert_eq!(rpm.primary_label, "下载 .rpm 安装包");
         assert_eq!(
             rpm.command.as_deref(),
@@ -968,7 +1148,13 @@ mod tests {
             Some(release.html_url.as_str())
         );
 
-        let fallback = build_guidance(InstallChannel::Unknown, &unknown_distro, "x86_64", &release);
+        let fallback = build_guidance(
+            InstallChannel::Unknown,
+            &unknown_distro,
+            no_repos,
+            "x86_64",
+            &release,
+        );
         assert_eq!(fallback.primary_label, "前往发布页");
         assert_eq!(fallback.command, None);
         assert_eq!(fallback.release_page_url, None);

@@ -265,6 +265,7 @@ fn build_update_row(toast: Rc<dyn Fn(&str)>, checker: UpdateChecker) -> adw::Act
                         let guidance = update_check::build_guidance(
                             InstallChannel::current(),
                             &update_check::detect_distro(),
+                            update_check::detect_configured_repos(),
                             std::env::consts::ARCH,
                             &release,
                         );
@@ -686,6 +687,7 @@ mod tests {
         let aur_guidance = update_check::build_guidance(
             InstallChannel::Aur,
             &update_check::DistroInfo::default(),
+            update_check::ConfiguredRepos::default(),
             "x86_64",
             &release,
         );

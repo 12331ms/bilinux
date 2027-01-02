@@ -1,5 +1,6 @@
-# Build and verify multi-distro packages (.deb and .rpm) with the same scripts
-# used locally, and publish a GitHub Release with SHA256SUMS on v* tags.
+# Build and verify multi-distro packages (.deb, .rpm, and Arch .pkg.tar.zst)
+# with the same scripts used locally, publish a GitHub Release with SHA256SUMS
+# on v* tags, and publish signed static APT/DNF repositories to GitHub Pages.
 name: release
 
 on:
@@ -90,8 +91,40 @@ jobs:
           path: dist/*.rpm
           if-no-files-found: error
 
+  arch:
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Arch package (.pkg.tar.zst)
+        run: scripts/package/build-arch.sh
+
+      - name: Verify Arch package in fresh container
+        run: scripts/package/verify-arch.sh
+
+      - name: Validate tag matches Arch package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          pkg_file=$(ls -t dist/bilinux-*-x86_64.pkg.tar.zst | head -n 1)
+          full_ver=$(docker run --rm -v "$PWD/$pkg_file:/pkg/out.pkg.tar.zst:ro" archlinux:latest \
+            pacman -Qp /pkg/out.pkg.tar.zst | awk '{print $2}')
+          pkg_ver="${full_ver%-*}"
+          tag_ver="${GITHUB_REF_NAME#v}"
+          echo "tag=${GITHUB_REF_NAME} arch=${full_ver} pkg=${pkg_ver}"
+          if [[ "$pkg_ver" != "$tag_ver" ]]; then
+            echo "ERROR: tag version ($tag_ver) does not match Arch package version ($pkg_ver)" >&2
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bilinux-arch-x86_64
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error
+
   release:
-    needs: [deb, rpm]
+    needs: [deb, rpm, arch]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -109,7 +142,7 @@ jobs:
           for f in dist/*~*.deb; do
             [ -e "$f" ] && mv -- "$f" "${f//\~/.}"
           done
-          (cd dist && sha256sum *.deb *.rpm > SHA256SUMS)
+          (cd dist && sha256sum *.deb *.rpm *.pkg.tar.zst > SHA256SUMS)
           cat dist/SHA256SUMS
 
       - name: Create or update GitHub Release
@@ -135,13 +168,17 @@ jobs:
 
           ---
 
+          ### 软件源（支持包管理器自动更新）
+
+          Ubuntu / Debian (APT) 与 Fedora 42 (DNF) 静态软件源说明见：<https://12331ms.github.io/bilinux/>
+
           ### 预编译安装包
 
           - **Ubuntu 24.04 LTS**：`bilinux_{ver}-1.ubuntu24.04_amd64.deb`
           - **Ubuntu 26.04**：`bilinux_{ver}-1.ubuntu26.04_amd64.deb`
           - **Debian 13 (Trixie)**：`bilinux_{ver}-1.debian13_amd64.deb`
           - **Fedora 42**：`bilinux-{ver}-1.fc42.x86_64.rpm`（安装前需启用 RPM Fusion Free 以获取 `mpv-libs`）
-          - **Arch Linux / CachyOS**：使用仓库内 `packaging/arch/PKGBUILD` 执行 `makepkg -si`
+          - **Arch Linux / CachyOS**：`bilinux-{ver}-1-x86_64.pkg.tar.zst`（也可使用仓库内 `packaging/arch/PKGBUILD` 执行 `makepkg -si`）
 
           ### 校验与安装示例
 
@@ -151,16 +188,93 @@ jobs:
           sudo apt install ./bilinux_{ver}-1.ubuntu24.04_amd64.deb
           # Fedora 42
           sudo dnf install ./bilinux-{ver}-1.fc42.x86_64.rpm
+          # Arch Linux / CachyOS
+          sudo pacman -U ./bilinux-{ver}-1-x86_64.pkg.tar.zst
           ```"""
           print(body)
           PY
           )
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/*.deb dist/*.rpm dist/SHA256SUMS --clobber
+            gh release upload "$tag" dist/*.deb dist/*.rpm dist/*.pkg.tar.zst dist/SHA256SUMS --clobber
             gh release edit "$tag" --title "bilinux ${tag}" --notes "$notes"
           else
-            gh release create "$tag" dist/*.deb dist/*.rpm dist/SHA256SUMS \
+            gh release create "$tag" dist/*.deb dist/*.rpm dist/*.pkg.tar.zst dist/SHA256SUMS \
               --verify-tag \
               --title "bilinux ${tag}" \
               --notes "$notes"
           fi
+
+  publish-repos:
+    needs: [deb, rpm]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check GPG signing secret
+        id: check_key
+        env:
+          REPO_GPG_PRIVATE_KEY: ${{ secrets.REPO_GPG_PRIVATE_KEY }}
+        run: |
+          if [[ -n "$REPO_GPG_PRIVATE_KEY" ]]; then
+            echo "configured=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >>"$GITHUB_OUTPUT"
+            echo "INFO: REPO_GPG_PRIVATE_KEY secret is not configured; skipping APT/DNF GitHub Pages repository publish."
+            echo "INFO: To enable it, enable GitHub Pages (Source: GitHub Actions) and add the REPO_GPG_PRIVATE_KEY (and optional REPO_GPG_PASSPHRASE) repository secret."
+          fi
+
+      - name: Download .deb artifacts
+        if: steps.check_key.outputs.configured == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bilinux-deb-*
+          path: dist
+          merge-multiple: true
+
+      - name: Download .rpm artifacts
+        if: steps.check_key.outputs.configured == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: bilinux-rpm-fedora42
+          path: dist
+
+      - name: Build signed APT and DNF repositories
+        if: steps.check_key.outputs.configured == 'true'
+        env:
+          REPO_GPG_PRIVATE_KEY: ${{ secrets.REPO_GPG_PRIVATE_KEY }}
+          REPO_GPG_PASSPHRASE: ${{ secrets.REPO_GPG_PASSPHRASE }}
+        run: |
+          scripts/package/build-repos.sh \
+            --input dist \
+            --output dist/pages \
+            --base-url "https://12331ms.github.io/bilinux"
+
+      - name: Verify signed APT and DNF repositories in fresh containers
+        if: steps.check_key.outputs.configured == 'true'
+        run: |
+          scripts/package/verify-repos.sh \
+            --dir dist/pages \
+            --base-url "https://12331ms.github.io/bilinux"
+
+      - name: Configure GitHub Pages
+        if: steps.check_key.outputs.configured == 'true'
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages artifact
+        if: steps.check_key.outputs.configured == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/pages
+
+      - name: Deploy GitHub Pages
+        id: deployment
+        if: steps.check_key.outputs.configured == 'true'
+        uses: actions/deploy-pages@v4
