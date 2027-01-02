@@ -43,6 +43,7 @@ python3 -B -m unittest scripts/dev/test_ui_audit.py
    - Ensure all intended feature/fix PRs are merged into `main` with green CI.
    - Cut `chore/release-vX.Y.Z` from `main`: bump all 5 workspace `Cargo.toml` versions, update `Cargo.lock`, update `packaging/arch/PKGBUILD` (`pkgver`, `sha256sums=('SKIP')`), and add the `## [X.Y.Z] - YYYY-MM-DD` section to `CHANGELOG.md`.
    - **User-facing `CHANGELOG.md` only**: write every release entry strictly for end users (what new features, visible improvements, or bug fixes they actually experience). Never include developer/maintainer internals such as UI design-spec/standard updates, CSS token/class names, `ui_audit.py` / CI script changes, refactors, or test fixes.
+   - **User review before publishing `CHANGELOG.md` / `README.md`**: whenever `CHANGELOG.md` or `README.md` is modified, present the full diff or draft to the user and wait for explicit approval before publishing changes, opening/merging a Release PR, or pushing a release tag.
    - Run all verification commands locally, open a Release PR to `main`, wait for CI + `.deb` checks to pass, and merge the Release PR.
    - Pull updated `main`, create an annotated tag `git tag -a vX.Y.Z -m "bilinux vX.Y.Z"` on the merged commit, and push only the tag (`git push origin vX.Y.Z`) to trigger `.github/workflows/release.yml`.
    - Once the GitHub Release succeeds, open a follow-up PR (`chore/pin-pkgbuild-vX.Y.Z`) to pin the `vX.Y.Z.tar.gz` SHA-256 in `packaging/arch/PKGBUILD`.
