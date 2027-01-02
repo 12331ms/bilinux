@@ -91,7 +91,7 @@ CPU 占用以单个逻辑核心为 100%。GPU 功耗为整张独显的读数，�
 
 - **Arch Linux / CachyOS / EndeavourOS（预编译 `.pkg.tar.zst` 或本地打包）**
 
-  AUR 当前暂停新账号注册，恢复后将补充上架；现可直接下载预编译包安装：
+  直接下载预编译包安装：
 
   ```bash
   sha256sum -c --ignore-missing SHA256SUMS
